@@ -34,7 +34,7 @@ import requests
 # 将 scripts 目录加入 path
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
-from agnes_client import AgnesClient
+from agnes_client import AgnesClient, download_image
 
 
 # ===================== 配置 =====================
@@ -67,6 +67,13 @@ STYLE_PRESETS = {
         "palette": "明亮动漫配色，天空蓝与樱花粉",
         "quality": "masterpiece, anime style, Makoto Shinkai quality, vibrant colors, detailed background",
         "negative": "low quality, blurry, realistic style, dark atmosphere",
+    },
+    "古风权谋写实": {
+        "prefix": "古风权谋仙侠动画风格，写实厚重，江湖肃杀感，工笔与写实结合的角色设计，乱世烟火气，非唯美飘逸",
+        "lighting": "电影级低照度光影，强光手电的硬质冷光，地宫体积尘雾，青铜与石壁的高光反射，明暗对比强烈",
+        "palette": "青灰与玄黑为主，古铜、赭石为辅，暗红点缀（仅用于少量局部强调），整体低饱和、去霓虹、去仙气",
+        "quality": "masterpiece, cinematic, ultra detailed, realistic material texture, film grain, sharp focus, professional animation, 8K",
+        "negative": "low quality, blurry, deformed, ugly, bad anatomy, watermark, text, overexposed, neon glow, magical light pollution, excessive particles, floating aura, chibi, cartoonish, ethereal fairyland, over-the-top VFX, lens flare spam",
     },
 }
 
@@ -258,7 +265,7 @@ def generate_script(client: AgnesClient, theme: str, style: str, genre: str,
 {{
   "title": "剧名（四或五字，有诗意）",
   "characters": [
-    {{"id": "C1", "name": "角色名", "visual": "详细外观（服装/发色/体型/标志性配饰武器）≥40字", "personality": "性格2-3词", "age": "年龄"}}
+    {{"id": "C1", "name": "角色名", "visual": "详细外观（服装/发色/体型/标志性配饰武器）≥40字", "personality": "性格2-3词", "age": "年龄", "voice": "声音特质（音色/年龄感/语气，如：低沉醇厚、从容带笑的中年男声）"}}
   ],
   "scenes": [
     {{
@@ -291,9 +298,9 @@ def generate_script(client: AgnesClient, theme: str, style: str, genre: str,
         try:
             result = client.chat(
                 messages=[{"role": "user", "content": prompt}],
-                model="agnes-2.0-flash",
+                model="agnes-3.0-flash",  # agnes-2.0-flash 已下线
                 temperature=0.85,
-                max_tokens=16000,
+                max_tokens=32000,
             )
         except Exception as e:
             last_err = e
@@ -389,7 +396,7 @@ def _improve_chunk(client: AgnesClient, rate_limiter: RateLimiter,
         try:
             result = client.chat(
                 messages=[{"role": "user", "content": prompt}],
-                model="agnes-2.0-flash",
+                model="agnes-3.0-flash",  # agnes-2.0-flash 已下线
                 temperature=0.7,
                 max_tokens=8000,
             )
@@ -459,8 +466,8 @@ def improve_existing_script(client: AgnesClient, script: dict, rate_limiter: Rat
 
 def generate_characters(client: AgnesClient, script: dict, style: str,
                         char_dir: pathlib.Path, cp: Checkpoint,
-                        rate_limiter: RateLimiter) -> dict:
-    """用 agnes-image-2.1-flash 为每个角色生成 3 张图。"""
+                        rate_limiter: RateLimiter, aspect: str = "portrait") -> dict:
+    """用 agnes-image-2.1-flash 为每个角色生成 3 张图。aspect: portrait(默认)/landscape。"""
 
     if cp.is_done("characters"):
         print("✅ 角色卡已存在，跳过")
@@ -532,7 +539,7 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
                 client.generate_image_to_file(
                     prompt=prompt,
                     out_path=out_path,
-                    size=IMAGE_SIZES["landscape"],
+                    size=image_size_for(aspect),
                     reference_images=ref,
                     response_format="url",
                 )
@@ -559,8 +566,9 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
 
 def generate_storyboard(client: AgnesClient, script: dict, style: str,
                         char_manifest: dict, sb_dir: pathlib.Path,
-                        cp: Checkpoint, rate_limiter: RateLimiter) -> dict:
-    """用 agnes-image-2.1-flash 图生图生成分镜关键帧。"""
+                        cp: Checkpoint, rate_limiter: RateLimiter,
+                        aspect: str = "portrait") -> dict:
+    """用 agnes-image-2.1-flash 图生图生成分镜关键帧。aspect: portrait(默认)/landscape。"""
 
     if cp.is_done("storyboard"):
         print("✅ 分镜关键帧已存在，跳过")
@@ -574,6 +582,14 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
 
     style_info = STYLE_PRESETS.get(style, STYLE_PRESETS["三渲二国风"])
     manifest = {}
+    # 已有的 manifest：跳过已存在的分镜时沿用其记录（含 Agnes 图片 url，视频首帧必须用它）
+    old_manifest = {}
+    old_manifest_path = sb_dir / "manifest.json"
+    if old_manifest_path.exists():
+        try:
+            old_manifest = json.loads(old_manifest_path.read_text())
+        except Exception:
+            old_manifest = {}
 
     for scene in script["scenes"]:
         sid = scene["id"]
@@ -581,7 +597,7 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
 
         if out_path.exists():
             print(f"  {sid} 已存在，跳过")
-            manifest[sid] = {"path": str(out_path), "prompt": ""}
+            manifest[sid] = old_manifest.get(sid) or {"path": str(out_path), "prompt": ""}
             continue
 
         quality_tags = style_info.get("quality", "masterpiece, best quality")
@@ -592,6 +608,7 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
 
         # 收集该镜出场角色的参考图（优先全身立绘），用于锁定角色外观一致性
         ref_images = []
+        missing = []
         for cid in scene.get("characters", []):
             if cid in char_manifest:
                 imgs = char_manifest[cid].get("images", [])
@@ -610,36 +627,25 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
                 "发型、服饰、五官与配色不得改变，保持同一角色形象"
             )
 
-        # 构建提示词——层次化：风格→环境→主体→站位→镜头→氛围→品质
-        prompt = (
-            f"{style_info['prefix']}，"
-            f"场景：{scene['location']}，{scene['time']}，"
-            f"画面主体：{scene['action']}，"
-            f"视觉细节：{visual}，"
-            f"人物站位与构图：{blocking}，"
-            f"镜头语言：{scene['camera']}，"
-            f"景深层次，前中后景分明，"
-            f"{scene['mood']}氛围，{style_info['lighting']}，{style_info['palette']}，"
-            f"cinematic composition，dramatic lighting"
-            f"{consistency_hint}，{quality_tags}{avoid_hint}"
-        )
+        prompt = build_storyboard_prompt(scene, style_info, bool(ref_images))
+        if missing:
+            # 缺参考图时本镜失败，不静默退化为文生图（否则会画出错误的角色）
+            print(f"  ❌ {sid} 失败：出场角色 {missing} 缺少全身立绘参考图")
+            manifest[sid] = {"path": "", "prompt": prompt, "error": f"missing reference for {missing}"}
+            continue
 
         rate_limiter.wait()
         try:
             # 先获取图片 URL，再下载到本地
             img_url = client.generate_image(
                 prompt=prompt,
-                size=IMAGE_SIZES["landscape"],
+                size=image_size_for(aspect),
                 reference_images=ref_images if ref_images else None,
                 response_format="url",
             )
             # 下载到本地
             out_path.parent.mkdir(parents=True, exist_ok=True)
-            r = requests.get(img_url, stream=True, timeout=120)
-            r.raise_for_status()
-            with open(out_path, "wb") as f:
-                for chunk in r.iter_content(8192):
-                    f.write(chunk)
+            download_image(img_url, out_path)  # 临时文件 + 校验 + 原子替换
             manifest[sid] = {"path": str(out_path), "url": img_url, "prompt": prompt}
             print(f"  ✅ {sid}")
         except Exception as e:
@@ -678,80 +684,42 @@ def generate_videos(client: AgnesClient, script: dict, sb_manifest: dict,
         return manifest
 
     style_info = STYLE_PRESETS.get(style, STYLE_PRESETS["三渲二国风"])
-    quality_tags = style_info.get("quality", "cinematic quality")
-    num_frames = SCENE_DURATION_MAP.get(scene_duration, 121)
-    print(f"\n📹 步骤 4/5：图生视频（{len(script['scenes'])} 个镜头，每镜头 ~{scene_duration}s / {num_frames}帧）...")
+    print(f"\n📹 步骤 4/5：图生视频（{len(script['scenes'])} 个镜头，{len(clients)} 个 API Key）...")
     cp.mark_running("videos")
 
     manifest = {}
-
+    todo = collections.deque()
     for scene in script["scenes"]:
         sid = scene["id"]
         out_path = vid_dir / f"{sid}.mp4"
-
-        # 镜头级 checkpoint
-        if cp.data.get(f"videos.{sid}") == "done" and out_path.exists():
+        if out_path.exists():
             print(f"  {sid} 已存在，跳过")
             manifest[sid] = str(out_path)
+            cp.data[f"videos.{sid}"] = "done"
             continue
-
-        # 检查关键帧是否存在
         frame_info = sb_manifest.get(sid, {})
-        frame_url = frame_info.get("url", "")  # 优先用远程 URL
-        frame_path = frame_info.get("path", "")
-        if not frame_url and not (frame_path and pathlib.Path(frame_path).exists()):
+        if not frame_info.get("url") and not (frame_info.get("path") and pathlib.Path(frame_info["path"]).exists()):
             print(f"  ⚠️ {sid} 关键帧不存在，跳过视频生成")
             continue
+        todo.append((scene, 0))  # (镜头, 已失败次数)
 
-        # 构建视频提示词——强调动态、运镜、站位、氛围
-        action = scene.get('action', '')
-        visual = scene.get('visual', '')
-        blocking = scene.get('blocking', '')
-        camera = scene.get('camera', '')
-        mood = scene.get('mood', '')
-        location = scene.get('location', '')
-        video_prompt = (
-            f"{action}，{visual}，"
-            f"人物站位与构图：{blocking}，{camera}，"
-            f"smooth fluid motion，natural character movement，"
-            f"hair and clothing dynamics，environmental particle effects，"
-            f"keep the character's appearance strictly identical to the reference frame: "
-            f"same hairstyle, outfit, and facial features,"
-            f"{mood}氛围，{location}，"
-            f"cinematic animation，professional quality，{quality_tags}"
-        )
-
-        # 图生视频：优先用 URL，否则用本地文件
-        image_input = frame_url if frame_url else frame_path
-
-        rate_limiter.wait()
-        try:
-            client.generate_video_full(
-                prompt=video_prompt,
-                out_path=out_path,
-                image=image_input,
-                height=768,
-                width=1344,
-                num_frames=num_frames,
-                frame_rate=24,
-            )
-            manifest[sid] = str(out_path)
-            cp.data[f"videos.{sid}"] = "done"
-            cp.path.write_text(json.dumps(cp.data, ensure_ascii=False, indent=2))
-            print(f"  ✅ {sid}")
-        except Exception as e:
-            print(f"  ❌ {sid} 失败：{e}")
+    lock = threading.Lock()  # 保护 todo / manifest / checkpoint 文件
 
     cp.mark_done("videos")
-    print(f"  ✅ 视频已保存：{vid_dir}")
+    print(f"  ✅ 视频已保存：{vid_dir}（完成 {len(manifest)}/{len(script['scenes'])} 镜）")
     return manifest
 
 
 # ===================== 步骤 5：成片拼接 =====================
 
 def edit_final(project_dir: pathlib.Path, script: dict, vid_manifest: dict,
-               cp: Checkpoint, scene_duration: int = 5) -> pathlib.Path | None:
-    """用 ffmpeg 拼接视频 + 转场 + 烧字幕。"""
+               cp: Checkpoint, scene_duration: int = 5,
+               keep_audio: bool = False,
+               transition: float = DEFAULT_TRANSITION) -> pathlib.Path | None:
+    """用 ffmpeg 拼接视频 + 转场 + 烧字幕。
+
+    keep_audio=True（原声模式）：保留每个镜头 Agnes 生成的人声/音效，音频随转场交叉淡化并做响度标准化。
+    """
 
     if cp.is_done("edit"):
         final = project_dir / "final.mp4"
@@ -838,7 +806,10 @@ def edit_final(project_dir: pathlib.Path, script: dict, vid_manifest: dict,
 
     # 生成 SRT（字幕烧录统一在 main 末尾对所有最终成片执行，避免重复烧录）
     srt_path = project_dir / "subtitle.srt"
-    generate_srt(script, srt_path, scene_duration=scene_duration, vid_manifest=vid_manifest)
+    generate_srt(script, srt_path, scene_duration=scene_duration, vid_manifest=vid_manifest,
+                 transition=transition,
+                 speech_clips=({s["id"]: str(vid_dir / f"{s['id']}.mp4") for s in script["scenes"]}
+                               if keep_audio else None))
 
     if not final.exists():
         return None
@@ -859,6 +830,18 @@ def _simple_concat(video_files: list, project_dir: pathlib.Path, final: pathlib.
            "-c:v", "libx264", "-preset", "medium", "-crf", "23",
            "-c:a", "aac", "-b:a", "128k", str(final)]
     subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+
+
+def _get_video_size(path: pathlib.Path) -> tuple[int, int]:
+    """返回视频 (宽, 高)，失败返回 (0, 0)。"""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                            "-show_entries", "stream=width,height", "-of", "csv=p=0", str(path)],
+                           capture_output=True, text=True, timeout=30)
+        w, h = r.stdout.strip().split(",")[:2]
+        return int(w), int(h)
+    except Exception:
+        return 0, 0
 
 
 def get_video_duration(path: pathlib.Path) -> float:
@@ -905,7 +888,11 @@ def _detect_cjk_font() -> str | None:
     优先返回 TTF/OTF（libass 的 FontFile 对 .ttc 支持不稳定）；
     找不到时返回 None，由调用方决定是否回退到 fontconfig 字体名。
     """
-    if sys.platform == "darwin":
+    if sys.platform == "win32":
+        windir = os.environ.get("WINDIR", "C:/Windows")
+        candidates = [os.path.join(windir, "Fonts", f) for f in
+                      ("msyh.ttc", "msyhbd.ttc", "simhei.ttf", "simsun.ttc")]
+    elif sys.platform == "darwin":
         candidates = [
             "/Library/Fonts/Arial Unicode.ttf",
             "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
@@ -935,15 +922,34 @@ def burn_subtitles(project_dir: pathlib.Path, srt_path: pathlib.Path,
         print("     请安装完整版：brew install ffmpeg-full")
         return video_path
 
+    def _ff_path(p) -> str:
+        # ffmpeg 滤镜参数里 '\' 是转义符、':' 是选项分隔符：Windows 路径先转正斜杠再转义冒号
+        return str(p).replace("\\", "/").replace(":", "\\:")
+
     font_path = _detect_cjk_font()
-    if font_path:
+    fontsdir_opt = ""
+    if font_path and sys.platform == "win32":
+        # libass 通过 fontsdir + 字体族名查找字体（FontFile 不是合法的 ASS 样式字段）
+        win_names = {"msyh.ttc": "Microsoft YaHei", "msyhbd.ttc": "Microsoft YaHei",
+                     "simhei.ttf": "SimHei", "simsun.ttc": "SimSun"}
+        font_arg = f"FontName={win_names.get(os.path.basename(font_path).lower(), 'Microsoft YaHei')}"
+        fontsdir_opt = f":fontsdir='{_ff_path(os.path.dirname(font_path))}'"
+    elif font_path:
         font_arg = f"FontFile={font_path}"
     else:
         font_arg = "FontName=WenQuanYi Micro Hei"
         print("  ⚠️ 未检测到中文字体，回退到 WenQuanYi（可能无效果）")
 
-    # 转义路径中的冒号（subtitles 滤镜把 ':' 当作选项分隔符）
-    srt_escaped = str(srt_path).replace(":", "\\:")
+    # 字号按画面尺寸计算（libass 以 288 行高为基准缩放）：横屏约等于原来的 22，竖屏自动缩小，
+    # 保证一行约 18 个汉字放得下；竖屏底边距加大，避开短视频平台底部的按钮/文案区。
+    vw, vh = _get_video_size(video_path)
+    if vw and vh:
+        font_px = min(vw / 18.0, vh * 0.075)
+        font_size = max(8, round(font_px * 288 / vh))
+        margin_v = 40 if vh > vw else 18
+    else:
+        font_size, margin_v = 22, 18
+
     out = video_path.with_name(video_path.stem + "_sub.mp4")
     vf = (f"subtitles={srt_escaped}"
           f":force_style='{font_arg},FontSize=22,"
@@ -968,10 +974,76 @@ def burn_subtitles(project_dir: pathlib.Path, srt_path: pathlib.Path,
     return video_path
 
 
-def _align_subtitle_windows(sid, dialogues, tts_manifest, scene_start, scene_dur):
+def _speech_segments(path: pathlib.Path, win: float = 0.05) -> list:
+    """在视频原声的人声频段（300–3400Hz）里检测说话区间，返回 [(start, end), ...]（相对片段开头，秒）。
+
+    以片段内最安静的 20% 能量为底噪、95% 分位为峰值，高于 底噪+max(6dB, 45%动态范围) 视为人声；
+    间隔 ≤0.3s 的合并，短于 0.2s 的（脚步/金属碰撞等瞬时声响）丢弃。
+    """
+    sr = 16000
+    try:
+        r = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-i", str(path), "-vn", "-ac", "1",
+             "-af", f"aresample={sr},highpass=f=300,lowpass=f=3400,"
+                    f"asetnsamples=n={int(sr * win)}:p=0,astats=metadata=1:reset=1,"
+                    "ametadata=print:key=lavfi.astats.Overall.RMS_level",
+             "-f", "null", "-"],
+            capture_output=True, text=True, timeout=120)
+    except Exception:
+        return []
+    vals = [(-120.0 if v == "-inf" else float(v))
+            for v in re.findall(r"RMS_level=(-?[0-9.]+|-inf)", r.stderr)]
+    if len(vals) < 5:
+        return []
+    srt_vals = sorted(vals)
+    floor, peak = srt_vals[int(len(vals) * 0.2)], srt_vals[int(len(vals) * 0.95)]
+    if peak - floor < 6:
+        return []
+    thr = floor + max(6.0, (peak - floor) * 0.45)
+    segs = []
+    for i, v in enumerate(vals):
+        if v <= thr:
+            continue
+        st, en = i * win, (i + 1) * win
+        if segs and st - segs[-1][1] <= 0.3:
+            segs[-1][1] = en
+        else:
+            segs.append([st, en])
+    return [(a, b) for a, b in segs if b - a >= 0.2]
+
+
+def _speech_subtitle_windows(clip_path: pathlib.Path, dialogues: list) -> list | None:
+    """原声模式下按人声检测为每句台词估算字幕区间（相对片段开头）。检测不到人声返回 None。
+
+    起点 = 第一段持续人声；终点 = 起点 + 字数×0.23s（落在人声段内则延到该段结束）+ 0.3s 余量；
+    多句台词依次排在后续人声段上。
+    """
+    segs = _speech_segments(clip_path)
+    if not segs:
+        return None
+    clip_dur = get_video_duration(clip_path) or segs[-1][1]
+    t = segs[0][0]
+    wins = []
+    for d in dialogues:
+        n_chars = len(re.findall(r"[一-鿿A-Za-z0-9]", d.get("text", "")))
+        end = t + max(0.8, n_chars * 0.23)
+        for st, en in segs:
+            if st <= end <= en:
+                end = en
+                break
+        end = min(clip_dur, end + 0.3)
+        wins.append((t, end))
+        nxt = [st for st, en in segs if st >= end - 0.3]
+        t = nxt[0] if nxt else end
+    return wins
+
+
+def _align_subtitle_windows(sid, dialogues, tts_manifest, scene_start, scene_dur,
+                            speech_rel: list | None = None, clip_origin: float | None = None):
     """计算每段对白字幕的 [start, end]，优先对齐真实 TTS 音频时长。
 
     有 TTS 清单时，用每句配音真实的 start / tts_duration，使字幕与声音同步；
+    原声模式下有人声检测结果（speech_rel，相对片段开头；clip_origin 为片段在成片中的起点）时按人声对齐；
     否则回退到按场景时长平均切分。同时避免同场景内相邻字幕重叠、且不超出场景结尾。
     """
     n = len(dialogues)
@@ -985,6 +1057,10 @@ def _align_subtitle_windows(sid, dialogues, tts_manifest, scene_start, scene_dur
         if info and info.get("tts_duration"):
             st = float(info.get("start", scene_start + i * per))
             en = st + float(info["tts_duration"])
+        elif speech_rel and i < len(speech_rel) and clip_origin is not None:
+            # 不早于本镜可见起点（转场重叠期间上一镜字幕可能仍在显示）
+            st = max(scene_start, clip_origin + speech_rel[i][0])
+            en = max(st + 0.5, clip_origin + speech_rel[i][1])
         else:
             st = scene_start + i * per
             en = st + per
@@ -1005,9 +1081,11 @@ def _align_subtitle_windows(sid, dialogues, tts_manifest, scene_start, scene_dur
 
 
 def generate_srt(script: dict, out_path: pathlib.Path, scene_duration: int = 5,
-                 vid_manifest: dict | None = None, transition: float = 0.5,
-                 tts_manifest: dict | None = None):
+                 vid_manifest: dict | None = None, transition: float = DEFAULT_TRANSITION,
+                 tts_manifest: dict | None = None, speech_clips: dict | None = None):
     """从剧本生成 SRT 字幕。
+
+    speech_clips：{sid: 视频路径}。原声模式下传入，按各镜原声的人声检测对齐字幕。
 
     时间轴与 TTS 配音严格一致：基于成片真实时间轴（xfade 拼接），
     避免字幕与声音错位。
@@ -1032,9 +1110,15 @@ def generate_srt(script: dict, out_path: pathlib.Path, scene_duration: int = 5,
             continue
 
         seg = tl.get(sid, {"start": 0.0, "duration": float(scene_duration)})
+        # 原声模式：按片段原声的人声区间对齐（片段在成片中的起点 = 可见起点 - 转场重叠）
+        speech_rel, clip_origin = None, None
+        if speech_clips and speech_clips.get(sid) and not tts_manifest:
+            speech_rel = _speech_subtitle_windows(pathlib.Path(speech_clips[sid]), dialogues)
+            clip_origin = seg["start"] - transition if seg["start"] > 0 else 0.0
         # 字幕计时优先对齐真实 TTS 音频时长（声音-文字同步）
         wins = _align_subtitle_windows(sid, dialogues, tts_manifest,
-                                       seg["start"], seg["duration"])
+                                       seg["start"], seg["duration"],
+                                       speech_rel=speech_rel, clip_origin=clip_origin)
 
         for d_idx, d in enumerate(dialogues):
             text = d.get("text", "")
@@ -1067,9 +1151,9 @@ def format_srt_time(seconds: float) -> str:
 # edge-tts 语音映射 — 每个角色分配不同语音
 EDGE_TTS_VOICES = {
     "male": [
-        "zh-CN-YunxiNeural",      # 阳光男声（首选）
-        "zh-CN-YunjianNeural",    # 沉稳男声
-        "zh-CN-YunyangNeural",    # 新闻男声
+        "zh-CN-YunjianNeural",    # 沉稳男声（首选：青年到中年，小说演播，有张力）
+        "zh-CN-YunyangNeural",    # 新闻男声（专业平直，适合冷面寡言角色）
+        "zh-CN-YunxiNeural",      # 阳光男声
         "zh-HK-WanLungNeural",    # 港式男声
         "zh-TW-YunJheNeural",     # 台式男声
     ],
@@ -1184,7 +1268,7 @@ def _compute_scene_offsets(script: dict, vid_manifest: dict,
 
 
 def _composition_timeline(script: dict, vid_manifest: dict,
-                          scene_duration: int = 5, transition: float = 0.5) -> dict:
+                          scene_duration: int = 5, transition: float = DEFAULT_TRANSITION) -> dict:
     """计算每个场景在最终成片（xfade 转场拼接）中的真实起始秒数与可见时长。
 
     与 edit_final 的 xfade 拼接严格对齐：
@@ -1217,7 +1301,8 @@ def generate_tts(script: dict, audio_dir: pathlib.Path, cp: Checkpoint,
                  scene_duration: int = 5,
                  vid_manifest: dict | None = None,
                  checkpoint_key: str = "tts",
-                 mode: str = "dialogue", monologue: bool = False) -> dict:
+                 mode: str = "dialogue", monologue: bool = False,
+                 transition: float = DEFAULT_TRANSITION) -> dict:
     """为剧本对白生成 TTS 音频。优先 edge-tts（跨平台），回退到 macOS say。
 
     vid_manifest: 实际存在的视频清单，用于精确对齐 TTS 时间戳。
@@ -1265,7 +1350,7 @@ def generate_tts(script: dict, audio_dir: pathlib.Path, cp: Checkpoint,
 
     # 计算实际场景偏移（基于成片真实时间轴，与字幕一致）
     if vid_manifest:
-        _tl = _composition_timeline(script, vid_manifest, scene_duration)
+        _tl = _composition_timeline(script, vid_manifest, scene_duration, transition)
         scene_offsets = {sid: info["start"] for sid, info in _tl.items()}
         scene_durations = {sid: info["duration"] for sid, info in _tl.items()}
         print(f"  场景偏移：{scene_offsets}")
@@ -1481,7 +1566,7 @@ def generate_lipsync(project_dir: pathlib.Path, script: dict,
     lipsync_dir.mkdir(parents=True, exist_ok=True)
 
     scene_offsets = {sid: info["start"]
-                     for sid, info in _composition_timeline(script, vid_manifest, scene_duration).items()}
+                     for sid, info in _composition_timeline(script, vid_manifest, scene_duration, transition).items()}
     vid_dir = project_dir / "videos"
 
     manifest = {}
@@ -1614,7 +1699,8 @@ def build_ambient_master(project_dir: pathlib.Path,
 def generate_sfx(client: AgnesClient, script: dict, sfx_dir: pathlib.Path,
                  cp: Checkpoint, rate_limiter: RateLimiter,
                  vid_manifest: dict | None = None,
-                 scene_duration: int = 5) -> dict:
+                 scene_duration: int = 5,
+                 transition: float = DEFAULT_TRANSITION) -> dict:
     """为场景生成本地合成的环境背景音（ffmpeg，免费），写入 sfx_manifest。
 
     不再只是"描述文本"，而是真实可混的音轨：按 location/mood 关键词选择
@@ -1722,7 +1808,8 @@ def _build_tts_track(tts_manifest: dict, out_path: pathlib.Path) -> pathlib.Path
 def mix_audio(project_dir: pathlib.Path, script: dict,
               tts_manifest: dict, sfx_manifest: dict,
               cp: Checkpoint, scene_duration: int = 5,
-              vid_manifest: dict | None = None) -> pathlib.Path | None:
+              vid_manifest: dict | None = None,
+              transition: float = DEFAULT_TRANSITION) -> pathlib.Path | None:
     """混合视频 + TTS 配音 + 场景背景音（真实音轨）。"""
 
     if cp.is_done("mix"):
@@ -1762,7 +1849,7 @@ def mix_audio(project_dir: pathlib.Path, script: dict,
     if sfx_manifest:
         segs = []
         if vid_manifest:
-            tl = _composition_timeline(script, vid_manifest, scene_duration)
+            tl = _composition_timeline(script, vid_manifest, scene_duration, transition)
             for scene in script["scenes"]:
                 sid = scene["id"]
                 info = sfx_manifest.get(sid, {})
@@ -1807,8 +1894,10 @@ def mix_audio(project_dir: pathlib.Path, script: dict,
 
 # ===================== 编辑器：剪辑输出 =====================
 
-def _xfade_concat(clip_paths: list, out_path: pathlib.Path, transition: float = 0.5):
-    """把多个视频片段用 xfade 转场拼接成一个文件（与 edit_final 同逻辑）。"""
+def _xfade_concat(clip_paths: list, out_path: pathlib.Path, transition: float = DEFAULT_TRANSITION,
+                  keep_audio: bool = False):
+    """把多个视频片段用 xfade 转场拼接成一个文件（与 edit_final 同逻辑）。
+    keep_audio=True 时保留片段原声（交叉淡化 + 响度标准化）。"""
     out_path = pathlib.Path(out_path)
     if len(clip_paths) == 1:
         import shutil
@@ -1844,7 +1933,8 @@ def _xfade_concat(clip_paths: list, out_path: pathlib.Path, transition: float = 
 
 
 def _generate_srt_for_timeline(script: dict, tl: list, out_path: pathlib.Path, disabled=None,
-                                tts_manifest: dict | None = None):
+                                tts_manifest: dict | None = None, speech_clips: dict | None = None,
+                                transition: float = DEFAULT_TRANSITION):
     """根据显式时间轴 tl=[(sid, start, dur), ...] 生成 SRT（与 generate_srt 同源）。
 
     disabled: 需要关闭字幕的 sid 集合（编辑器逐镜/全局开关）。
@@ -1864,8 +1954,14 @@ def _generate_srt_for_timeline(script: dict, tl: list, out_path: pathlib.Path, d
         dialogues = scene.get("dialogue", [])
         if not dialogues:
             continue
+        # 原声模式：按剪辑后片段原声的人声区间对齐
+        speech_rel, clip_origin = None, None
+        if speech_clips and speech_clips.get(sid) and not tts_manifest:
+            speech_rel = _speech_subtitle_windows(pathlib.Path(speech_clips[sid]), dialogues)
+            clip_origin = start - transition if start > 0 else 0.0
         # 字幕计时优先对齐真实 TTS 音频时长（声音-文字同步）
-        wins = _align_subtitle_windows(sid, dialogues, tts_manifest, start, dur)
+        wins = _align_subtitle_windows(sid, dialogues, tts_manifest, start, dur,
+                                       speech_rel=speech_rel, clip_origin=clip_origin)
         for d_idx, d in enumerate(dialogues):
             text = d.get("text", "")
             st, en = wins[d_idx] if d_idx < len(wins) else (start, start + dur)
@@ -1925,17 +2021,34 @@ def _build_scene_voice(sid: str, tts_m_full: dict, out_dir: pathlib.Path):
     return None
 
 
+def _music_fade_filter(total: float, fade: float = 2.0) -> str:
+    """配乐淡入淡出：开头 fade 秒淡入，在成片结束前 fade 秒开始淡出（音乐会被 -shortest 截到成片长度）。"""
+    if not total or total <= fade * 2:
+        return ""
+    return f",afade=t=in:st=0:d={fade},afade=t=out:st={total - fade:.3f}:d={fade}"
+
+
 def edit_render(project_dir: pathlib.Path, script: dict, edits: list,
                 cp: Checkpoint, scene_duration: int = 5,
                 with_audio: bool = True,
                 audio_tracks: dict | None = None,
                 audio_clips: dict | None = None,
-                subtitle_disabled: list | None = None) -> pathlib.Path | None:
-    """编辑器导出：对场景做裁剪(in/out)/启停/重排后重新拼接成片。
+                subtitle_disabled: list | None = None,
+                native_audio: bool = False,
+                transition: float = DEFAULT_TRANSITION) -> pathlib.Path | None:
+    """编辑器导出：对场景做裁剪(in/out)/变速/启停/重排后重新拼接成片。
 
-    edits: 有序列表，每项 {"sid", "in"(秒), "out"(秒), "enabled"(bool)}
+    edits: 有序列表，每项 {"sid", "in"(秒), "out"(秒), "enabled"(bool), "speed"(倍速，0.5–4.0，默认 1)}
+    变速同时作用于画面（setpts）与原声（atempo，变速不变调）。
     返回 edited_final.mp4（无声）或 edited_final_with_audio.mp4（含配音+背景音）。
+    native_audio=True（原声模式）：保留各镜头 Agnes 原声作为主音轨（audio_tracks.orig 可调音量），
+    此时 TTS 配音与合成环境音强制关闭，避免双重人声；音乐轨照常叠加。
     """
+    if native_audio:
+        audio_tracks = dict(audio_tracks or {})
+        audio_tracks["tts"] = {"enabled": False}
+        audio_tracks["ambient"] = {"enabled": False}
+    orig_vol = float(((audio_tracks or {}).get("orig") or {}).get("volume", 1.0))
     print(f"\n✂️ 编辑器导出（{len(edits)} 个片段操作）...")
     vid_dir = project_dir / "videos"
     clip_dir = project_dir / "edit_clips"
@@ -1955,14 +2068,19 @@ def edit_render(project_dir: pathlib.Path, script: dict, edits: list,
         out_s = min(d, float(e.get("out", d) or d))
         if out_s - in_s < 0.2:
             continue
+        try:
+            speed = min(4.0, max(0.5, float(e.get("speed", 1.0) or 1.0)))
+        except (TypeError, ValueError):
+            speed = 1.0
         clip = clip_dir / f"{sid}.mp4"
         cmd = ["ffmpeg", "-y", "-ss", f"{in_s:.3f}", "-to", f"{out_s:.3f}",
                "-i", str(src), "-c:v", "libx264", "-crf", "23", "-preset", "fast",
                "-an", str(clip)]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         if r.returncode == 0 and clip.exists():
-            clips.append((clip, sid, out_s - in_s))
-            print(f"  ✅ 片段 {sid}: {in_s:.1f}s→{out_s:.1f}s")
+            clips.append((clip, sid, (out_s - in_s) / speed))
+            sp = f"，{speed:g}×" if v_args else ""
+            print(f"  ✅ 片段 {sid}: {in_s:.1f}s→{out_s:.1f}s{sp}")
         else:
             print(f"  ⚠️ 片段 {sid} 裁剪失败")
 
@@ -1970,10 +2088,13 @@ def edit_render(project_dir: pathlib.Path, script: dict, edits: list,
         print("  ⚠️ 没有可用片段")
         return None
 
+    # 转场不得超过最短片段的一半（裁剪/提速后片段可能很短）
+    transition = max(0.1, min(float(transition), min(c[2] for c in clips) / 2))
     edited = project_dir / "edited_final.mp4"
-    res = _xfade_concat([c[0] for c in clips], edited, transition=0.5)
+    res = _xfade_concat([c[0] for c in clips], edited, transition=transition, keep_audio=native_audio)
     if not res or not edited.exists():
         return None
+    has_orig = native_audio and _has_audio(edited)
 
     # 剪辑后时间轴（与 xfade 拼接一致）
     tl = []
@@ -1984,12 +2105,13 @@ def edit_render(project_dir: pathlib.Path, script: dict, edits: list,
             tl.append((sid, 0.0, dur))
             first = False
         else:
-            tl.append((sid, cursor, dur - 0.5))
+            tl.append((sid, cursor, dur - transition))
         cursor = tl[-1][1] + tl[-1][2]
 
     # 字幕（基于剪辑后时间轴）
     srt = project_dir / "edited_subtitle.srt"
-    _generate_srt_for_timeline(script, tl, srt, disabled=subtitle_disabled)
+    _generate_srt_for_timeline(script, tl, srt, disabled=subtitle_disabled, transition=transition,
+                               speech_clips=({sid: str(c) for c, sid, _ in clips} if native_audio else None))
     burned = burn_subtitles(project_dir, srt, edited)
     edited = burned if (burned and burned.exists()) else edited
 
@@ -2020,7 +2142,7 @@ def edit_render(project_dir: pathlib.Path, script: dict, edits: list,
             cp.data.pop("edit_tts", None)
             tts_m = generate_tts(sub_script, project_dir / "edit_audio", cp,
                                  scene_duration=scene_duration, vid_manifest=temp_vm,
-                                 checkpoint_key="edit_tts")
+                                 checkpoint_key="edit_tts", transition=transition)
             tts_mixed = _build_tts_track(tts_m, project_dir / "edit_audio" / "tts_mixed.m4a")
             if tts_mixed:
                 input_tracks.append((tts_mixed, float(tt_cfg.get("volume", 1.0))))
@@ -2044,11 +2166,22 @@ def edit_render(project_dir: pathlib.Path, script: dict, edits: list,
             return edited
         inputs = ["-i", str(edited)]
         vp = []
+        music_path = (mp if (music_cfg.get("enabled", False) and music_cfg.get("path")) else None)
+        total_dur = get_video_duration(edited)
+        music_fade = _music_fade_filter(total_dur)
         for idx, (ap, vol) in enumerate(input_tracks):
-            inputs += ["-i", str(ap)]
-            vp.append(f"[{idx+1}:a]volume={vol:.3f}[a{idx}]")
+            is_music = music_path is not None and ap == music_path
+            # 配乐循环铺满全片（内置曲目只有约 25s 的循环片段），再截到成片时长并淡入淡出
+            inputs += (["-stream_loop", "-1", "-i", str(ap)] if is_music else ["-i", str(ap)])
+            fade = (f",atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS{music_fade}" if is_music else "")
+            vp.append(f"[{idx+1}:a]volume={vol:.3f}{fade}[a{idx}]")
         mix = "".join(f"[a{i}]" for i in range(len(input_tracks)))
-        filt = ";".join(vp) + f";{mix}amix=inputs={len(input_tracks)}:duration=longest[aout]"
+        n_mix = len(input_tracks)
+        if has_orig:  # 原声模式：视频自带的人声/音效作为主音轨参与混音
+            vp.append(f"[0:a]volume={orig_vol:.3f}[ao]")
+            mix = "[ao]" + mix
+            n_mix += 1
+        filt = ";".join(vp) + f";{mix}amix=inputs={n_mix}:duration=longest[aout]"
         r = subprocess.run(["ffmpeg", "-y"] + inputs + ["-filter_complex", filt,
                            "-map", "0:v", "-map", "[aout]", "-c:v", "copy",
                            "-c:a", "aac", "-b:a", "160k", "-shortest", str(final_a)],
@@ -2058,7 +2191,8 @@ def edit_render(project_dir: pathlib.Path, script: dict, edits: list,
             if tts_m:
                 srt_a = project_dir / "edited_subtitle_aligned.srt"
                 _generate_srt_for_timeline(script, tl, srt_a,
-                                            disabled=subtitle_disabled, tts_manifest=tts_m)
+                                            disabled=subtitle_disabled, tts_manifest=tts_m,
+                                            transition=transition)
                 burned_a = burn_subtitles(project_dir, srt_a, final_a)
                 if burned_a and burned_a.exists():
                     final_a = burned_a
@@ -2080,11 +2214,12 @@ def edit_render(project_dir: pathlib.Path, script: dict, edits: list,
         cp.data.pop("edit_tts", None)
         tts_m_full = generate_tts(sub_script, project_dir / "edit_audio", cp,
                                   scene_duration=scene_duration, vid_manifest=temp_vm,
-                                  checkpoint_key="edit_tts")
+                                  checkpoint_key="edit_tts", transition=transition)
     else:
         tts_m_full = {}
 
     audio_inputs = []
+    loop_inputs = set()  # 需要 -stream_loop 循环的输入序号
     def add_clip(path, ss, to, delay_ms):
         if ss is not None and ss <= 0 and (to is None or to >= 9999):
             audio_inputs.append((str(path), None, None, delay_ms))
@@ -2151,17 +2286,26 @@ def edit_render(project_dir: pathlib.Path, script: dict, edits: list,
             cin = float(mc.get("in", 0) or 0)
             cout = float(mc.get("out", 0) or 0)
             gi = add_clip(mp, cin, cout if cout > 0 else 9999, 0)
-            parts.append(f"[{gi}:a]volume={float(music_cfg.get('volume',0.5)):.3f}[ml]")
+            total_dur = get_video_duration(edited)
+            if cin <= 0 and cout <= 0:
+                loop_inputs.add(gi)  # 未裁剪的配乐：循环铺满全片（内置曲目只有约 25s）
+            parts.append(f"[{gi}:a]volume={float(music_cfg.get('volume',0.5)):.3f},"
+                         f"atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS"
+                         f"{_music_fade_filter(total_dur)}[ml]")
             track_labels.append("[ml]")
+
+    if has_orig:  # 原声模式：视频自带的人声/音效作为主音轨
+        parts.append(f"[0:a]volume={orig_vol:.3f}[ol]")
+        track_labels.insert(0, "[ol]")
 
     final_a = project_dir / "edited_final_with_audio.mp4"
     if not track_labels:
         print("  ✅ 剪辑成片（无启用音频轨）")
         return edited
     inputs = ["-i", str(edited)]
-    for (path, ss, to, dm) in audio_inputs:
+    for i_in, (path, ss, to, dm) in enumerate(audio_inputs, start=1):
         if ss is None:
-            inputs += ["-i", path]
+            inputs += (["-stream_loop", "-1", "-i", path] if i_in in loop_inputs else ["-i", path])
         else:
             inputs += ["-ss", f"{ss:.3f}", "-to", f"{to:.3f}", "-i", path]
     if len(track_labels) == 1:
@@ -2180,7 +2324,8 @@ def edit_render(project_dir: pathlib.Path, script: dict, edits: list,
         if tts_m_full:
             srt_a = project_dir / "edited_subtitle_aligned.srt"
             _generate_srt_for_timeline(script, tl, srt_a,
-                                        disabled=subtitle_disabled, tts_manifest=tts_m_full)
+                                        disabled=subtitle_disabled, tts_manifest=tts_m_full,
+                                        transition=transition)
             burned_a = burn_subtitles(project_dir, srt_a, final_a)
             if burned_a and burned_a.exists():
                 final_a = burned_a

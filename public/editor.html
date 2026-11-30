@@ -167,6 +167,10 @@ body.nav-collapsed .loading{left:66px}
 .pv-vwrap::after{content:'';position:absolute;inset:0;z-index:1;pointer-events:none;border-radius:var(--radius-md);
   box-shadow:inset 0 0 70px rgba(0,0,0,.55),inset 0 -34px 44px rgba(0,0,0,.4)}
 .pv-vwrap video{max-height:210px}
+/* 竖屏视频：容器收窄到视频本身宽度，字幕层随之约束在画面内 */
+.pv-vwrap.portrait{width:auto}
+.pv-vwrap.portrait video{width:auto;height:320px;max-height:none}
+.pv-vwrap.portrait .pv-cap span{font-size:11px}
 .pv-cap{position:absolute;left:0;right:0;bottom:8px;z-index:2;display:flex;flex-direction:column;align-items:center;gap:3px;padding:0 10px;pointer-events:none}
 .pv-cap span{background:rgba(0,0,0,.66);color:#fff;font-size:13px;line-height:1.45;padding:3px 10px;border-radius:var(--radius-sm);text-shadow:0 1px 2px #000;max-width:100%;text-align:center}
 
@@ -260,6 +264,7 @@ body.nav-collapsed .loading{left:66px}
     </div>
     <div class="grow"></div>
     <div class="tb-group">
+      <button class="btn-ghost" title="无台词镜头 1.3×、台词镜头 1.0×" onclick="applySuggestedSpeed()">⚡ 建议速度</button>
       <button class="btn-ghost" onclick="resetAll()">↺ 重置</button>
       <button class="btn-primary" id="exportBtn" onclick="exportEdit()">🎬 导出</button>
     </div>
@@ -387,6 +392,9 @@ body.nav-collapsed .loading{left:66px}
 const API='';
 const HW=170;
 let pid=null, origScenes=[], order=[], tracksCfg=null, solo=new Set();
+// 预览监视器：竖屏视频时把容器收窄到视频宽度，让叠加字幕落在画面内
+(()=>{const v=document.getElementById('pvVideo');if(!v)return;
+  v.addEventListener('loadedmetadata',()=>{v.parentElement.classList.toggle('portrait',v.videoHeight>v.videoWidth);});})();
 let charMap={};  // 角色 id -> 名称，字幕/标签只显示角色名，不显示 C1/C2 一类 id
 let vState={}, tState={}, aState={}, sState={}, mState={enabled:false,in:0,out:0};
 let sel=null, pps=26;
@@ -441,12 +449,13 @@ async function selectProject(id){
     renderTimeline();
     bindPreviewVideo();
     primePreview();
+    loadTransition();
   }catch(e){alert('加载场景失败：'+e.message);}
   finally{hideLoading();}
 }
 
 function effEnabled(key){ if(solo.size) return solo.has(key); const t=tracksCfg&&tracksCfg[key]; return t?!!t.enabled:false; }
-function totalDur(){return order.reduce((a,sid)=>a+Math.max(0,(vState[sid].out-vState[sid].in)),0);}
+function totalDur(){return order.reduce((a,sid)=>a+Math.max(0,(vState[sid].out-vState[sid].in))/spd(sid),0);}
 
 function totalOrig(){return order.reduce((a,sid)=>a+((origScenes.find(x=>x.sid===sid)||{}).duration||5),0);}
 
@@ -507,7 +516,7 @@ function renderTimeline(){
   let total=Math.max(totalDur(),1);
   if(tracksCfg&&tracksCfg.tts&&tracksCfg.tts.available) total=Math.max(total,order.reduce((a,sid)=>a+segDurOf(tState[sid],sid),0));
   if(tracksCfg&&tracksCfg.ambient&&tracksCfg.ambient.available) total=Math.max(total,order.reduce((a,sid)=>a+segDurOf(aState[sid],sid),0));
-  total=Math.max(total,order.reduce((a,sid)=>a+segDurOf(sState[sid],sid),0));
+  total=Math.max(total,order.reduce((a,sid)=>a+segDurOf(sState[sid],sid)/spd(sid),0));
   const bodyW=Math.ceil(total*pps)+40;
   inner.style.width=(HW+bodyW)+'px';
 
@@ -521,13 +530,13 @@ function renderTimeline(){
   order.forEach((sid,i)=>{
     const s=origScenes.find(x=>x.sid===sid)||{};
     const e=vState[sid];
-    const w=Math.max(4,(e.out-e.in)*pps);
+    const w=Math.max(4,(e.out-e.in)/spd(sid)*pps);
     const dlg=(s.dialogue||[]).map(d=>(charMap[d.character]||d.character)).filter(Boolean).join('/');
     const selc=(sel&&sel.track==='video'&&sel.sid===sid)?'sel':'';
     html+=`<div class="clip ${e.enabled?'':'disabled'} ${selc}" style="width:${w}px" draggable="true" data-i="${i}"
       ondragstart="dStart(event)" ondragover="dOver(event)" ondrop="dDrop(event)" ondragend="dEnd(event)" onclick="selClip('video','${sid}')">
       ${s.thumb_url?`<img class="full" src="${API}${s.thumb_url}" loading="lazy" draggable="false">`:''}
-      <div class="dur">${(e.out-e.in).toFixed(1)}s</div>
+      <div class="dur">${((e.out-e.in)/spd(sid)).toFixed(1)}s${spd(sid)!==1?(' ×'+spd(sid)):''}</div>
       <div class="lbl"><span>#${i+1}</span><span>${dlg?'💬':''}</span></div>
       <div class="trim l" title="拖拽裁剪入点" onmousedown="startTrim(event,'video','${sid}','l')"></div>
       <div class="trim r" title="拖拽裁剪出点" onmousedown="startTrim(event,'video','${sid}','r')"></div>
@@ -544,8 +553,6 @@ function renderTimeline(){
     if(avail){
       html+=`<button class="${en?'on':''}" title="静音" onclick="toggleMute('${key}')">M</button>`;
       html+=`<button class="solo ${soloOn?'on':''}" title="独奏" onclick="toggleSolo('${key}')">S</button>`;
-      html+=`<input type="range" min="0" max="1.5" step="0.05" value="${vol}" oninput="setVol('${key}',this.value)" title="音量">`;
-      html+=`<span class="vol" id="vol_${key}">${Math.round(vol*100)}</span>`;
     }else{html+=`<span class="hint">无素材</span>`;}
     html+=`</div></div><div class="track-body">`;
     if(avail){
@@ -601,7 +608,7 @@ function renderTimeline(){
     order.forEach(sid=>{
       const s=origScenes.find(x=>x.sid===sid)||{};
       const e=sState[sid];
-      const w=Math.max(4,(e.out-e.in)*pps);
+      const w=Math.max(4,(e.out-e.in)/spd(sid)*pps);
       const dlg=(s.dialogue||[]);
       const txt=dlg.map(d=>(d.text||'')).filter(Boolean).join(' · ');
       if(!dlg.length){
@@ -706,7 +713,7 @@ function selectTrack(key){
   if(pv.playing){
     startSegAudios(pv.idx,pv.curT);
     const seg=pv.segs[pv.idx];
-    syncMusicGlobal(seg?seg.startX/pps+(pv.curT-seg.in):0);
+    syncMusicGlobal(seg?segGT(seg,pv.curT):0);
   }
   renderTimeline();
 }
@@ -776,13 +783,13 @@ async function saveSubEditor(){
 function pvGlobalT(){
   const seg=pv.segs[pv.idx];
   if(!seg)return null;
-  return seg.startX/pps+(pv.curT-seg.in);
+  return segGT(seg,pv.curT);
 }
 // 按全局时间查字幕轨（字幕独立，溢出也照常覆盖）
 function updateCaption(gt){
   const el=document.getElementById('pvCap');if(!el)return;
   if(gt==null){el.innerHTML='';return;}
-  const sub=pv.subSegs.find(s=>gt>=s.startX/pps && gt<(s.startX/pps+(s.out-s.in)))
+  const sub=pv.subSegs.find(s=>gt>=s.startX/pps && gt<(s.startX/pps+s.dur))
           || pv.subSegs.find(s=>gt>=s.startX/pps);
   if(!sub){el.innerHTML='';return;}
   const on=subAll&&!subOff.has(sub.sid)&&sub.enabled&&sub.dlg.length;
@@ -827,18 +834,23 @@ const BUILTIN_MUSIC=[
   {file:'builtin-suspense.mp3',name:'悬疑紧张',desc:'Investigations · Kevin MacLeod'},
 ];
 let _builtinAudio=null;
-function openMusicPicker(){
+// 曲库从后端扫描 public/music/ 获得（放新曲子刷新页面即可）；接口失败时回退到内置 3 首
+let musicLib=BUILTIN_MUSIC;
+const escHtml=t=>String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function openMusicPicker(){
+  try{const d=await api('/api/music/library');if(d&&d.items&&d.items.length)musicLib=d.items;}catch(e){}
   const list=document.getElementById('builtinMusicList');
-  list.innerHTML=BUILTIN_MUSIC.map(m=>`
+  const fmtDur=s=>s?(' · '+Math.floor(s/60)+':'+String(Math.round(s%60)).padStart(2,'0')):'';
+  list.innerHTML=musicLib.map((m,i)=>`
     <div class="music-item">
       <div class="mi-ic">🎵</div>
       <div class="mi-info">
-        <div class="mi-name">${m.name}</div>
-        <div class="mi-desc">${m.desc}</div>
+        <div class="mi-name">${escHtml(m.name)}</div>
+        <div class="mi-desc">${escHtml(m.desc)}${fmtDur(m.duration)}</div>
       </div>
       <div class="mi-actions">
-        <button class="btn-ghost btn-small" onclick="playBuiltin('${m.file}',this)">▶ 试听</button>
-        <button class="btn-primary btn-small" onclick="selectBuiltin('${m.file}')">选择</button>
+        <button class="btn-ghost btn-small" onclick="playBuiltin(${i},this)">▶ 试听</button>
+        <button class="btn-primary btn-small" onclick="selectBuiltin(${i})">选择</button>
       </div>
     </div>
   `).join('');
@@ -848,12 +860,13 @@ function closeMusicPicker(){
   stopBuiltin();
   document.getElementById('modal-music').classList.remove('show');
 }
-function playBuiltin(file,btn){
+function playBuiltin(idx,btn){
+  const file=(musicLib[idx]||{}).file;if(!file)return;
   if(_builtinAudio){
     if(_builtinAudio.dataset.file===file){ stopBuiltin(); return; }
     stopBuiltin();
   }
-  const url='/music/'+file;
+  const url='/music/'+encodeURIComponent(file);
   _builtinAudio=new Audio(url);
   _builtinAudio.dataset.file=file;
   _builtinAudio.play();
@@ -864,7 +877,8 @@ function stopBuiltin(){
   if(_builtinAudio){ _builtinAudio.pause(); _builtinAudio.currentTime=0; _builtinAudio=null; }
   document.querySelectorAll('#builtinMusicList .btn-ghost').forEach(b=>b.textContent='▶ 试听');
 }
-async function selectBuiltin(file){
+async function selectBuiltin(idx){
+  const file=(musicLib[idx]||{}).file;if(!file)return;
   try{
     const r=await fetch(API+`/api/projects/${pid}/edit/music/builtin`,{
       method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filename:file})
@@ -876,7 +890,8 @@ async function selectBuiltin(file){
     mState.enabled=true;
     closeMusicPicker();
     renderTimeline();
-    alert('已添加内置音乐：'+j.filename);
+    stopMusic();if(pv.playing)syncMusicGlobal(pvGlobalT());  // 换曲后让预览重新加载新配乐
+    alert('已添加配乐：'+((musicLib[idx]||{}).name||j.filename));
   }catch(e){alert('选择失败：'+e.message);}
 }
 
@@ -926,9 +941,9 @@ function buildAudioClips(){
 async function exportEdit(){
   if(!order.length)return;
   const btn=document.getElementById('exportBtn');btn.disabled=true;
-  const edits=order.map(sid=>({sid,in:r2(vState[sid].in),out:r2(vState[sid].out),enabled:vState[sid].enabled}));
+  const edits=order.map(sid=>({sid,in:r2(vState[sid].in),out:r2(vState[sid].out),enabled:vState[sid].enabled,speed:spd(sid)}));
   const subDis=order.filter(sid=>{const s=origScenes.find(x=>x.sid===sid)||{};return (s.dialogue||[]).length>0&&(!subAll||subOff.has(sid));});
-  const body={edits,audio_tracks:buildAudioTracks(),audio_clips:buildAudioClips(),subtitle_disabled:subDis};
+  const body={edits,audio_tracks:buildAudioTracks(),audio_clips:buildAudioClips(),subtitle_disabled:subDis,transition:transitionSec};
   try{
     const data=await api(`/api/projects/${pid}/edit/render`,{method:'POST',body});
     pollJob(data.job_id);
@@ -960,8 +975,9 @@ function buildPreviewSegs(){
     const s=origScenes.find(x=>x.sid===sid)||{};
     const od=s.duration||5;const e=vState[sid];
     const o=e.out>0?r2(e.out):od;
-    const segDur=Math.max(0,o-e.in);
-    segs.push({sid,in:r2(e.in),out:o,enabled:e.enabled,od,startX:acc*pps,hasVideo:!!s.video_url});
+    const speed=spd(sid);
+    const segDur=Math.max(0,o-e.in)/speed;
+    segs.push({sid,in:r2(e.in),out:o,enabled:e.enabled,od,speed,startX:acc*pps,hasVideo:!!s.video_url});
     acc+=segDur;
   });
   pv.total=acc;
@@ -976,8 +992,8 @@ function buildSubSegs(){
     const s=origScenes.find(x=>x.sid===sid)||{};
     const od=s.duration||5;const e=sState[sid];
     const o=e.out>0?r2(e.out):od;
-    const dur=Math.max(0,o-e.in);
-    segs.push({sid,in:r2(e.in),out:o,enabled:e.enabled,startX:acc*pps,dlg:(s.dialogue||[])});
+    const dur=Math.max(0,o-e.in)/spd(sid);
+    segs.push({sid,in:r2(e.in),out:o,enabled:e.enabled,startX:acc*pps,dur,dlg:(s.dialogue||[])});
     acc+=dur;
   });
   return segs;
@@ -1046,9 +1062,12 @@ function stopAllPvAudio(){
 function pvMusicAllowed(){return !!(tracksCfg&&tracksCfg.music&&tracksCfg.music.url&&pvTrackOn('music'));}
 function syncMusicGlobal(gt){
   if(!pv.playing||!pvMusicAllowed()){stopMusic();return;}
-  const want=Math.max(0,mState.in||0)+Math.max(0,gt||0);
+  let want=Math.max(0,mState.in||0)+Math.max(0,gt||0);
   if(mState.out>0&&want>=mState.out){stopMusic();return;}
   let a=pvAudioPool['music'];
+  // 未裁剪的配乐循环播放（与导出一致；内置曲目只有约 25s）
+  const loopMusic=!(mState.out>0)&&!(mState.in>0);
+  if(loopMusic&&a&&a.duration)want=want%a.duration;
   if(!a){
     a=new Audio(API+tracksCfg.music.url);
     a.volume=tracksCfg.music.volume!=null?tracksCfg.music.volume:0.5;
@@ -1092,16 +1111,17 @@ function loadSeg(i,fromT){
     const s=origScenes.find(x=>x.sid===seg.sid)||{};
     const url=API+s.video_url;
     pv._switching=true;
-    if(pv.curSid!==seg.sid){pv.curSid=seg.sid;v.src=url;v.onloadedmetadata=()=>{pv._switching=false;try{v.currentTime=pv.curT;}catch(e){}v.play().catch(()=>{});};}
-    else{const go=()=>{pv._switching=false;try{v.currentTime=pv.curT;}catch(e){}v.play().catch(()=>{});};if(v.readyState>=1)go();else v.onloadedmetadata=go;}
+    const rate=seg.speed||1;
+    if(pv.curSid!==seg.sid){pv.curSid=seg.sid;v.src=url;v.onloadedmetadata=()=>{pv._switching=false;try{v.currentTime=pv.curT;}catch(e){}v.playbackRate=rate;v.play().catch(()=>{});};}
+    else{const go=()=>{pv._switching=false;try{v.currentTime=pv.curT;}catch(e){}v.playbackRate=rate;v.play().catch(()=>{});};if(v.readyState>=1)go();else v.onloadedmetadata=go;}
   }else{
     pv.curSid=null;
     try{v.pause();v.removeAttribute('src');v.load();}catch(e){}
-    seg._t0=performance.now()-(Math.max(seg.in,pv.curT)-seg.in)*1000;
+    seg._t0=performance.now()-(Math.max(seg.in,pv.curT)-seg.in)/(seg.speed||1)*1000;
   }
   // 同步启动该片段的 tts/ambient 音频，并对齐整轨音乐位置
   startSegAudios(i,pv.curT);
-  syncMusicGlobal(seg.startX/pps+(pv.curT-seg.in));
+  syncMusicGlobal(segGT(seg,pv.curT));
 }
 // 预载首段视频：让监视器原生播放按钮一开始就可点
 function primePreview(){
@@ -1126,7 +1146,7 @@ function bindPreviewVideo(){
     v.muted=pvVideoMuted();
     startSegAudios(pv.idx,pv.curT);
     const seg=pv.segs[pv.idx];
-    syncMusicGlobal(seg?seg.startX/pps+(pv.curT-seg.in):0);
+    syncMusicGlobal(seg?segGT(seg,pv.curT):0);
     pv.raf=requestAnimationFrame(pvTick);
   });
   v.addEventListener('pause',()=>{
@@ -1144,10 +1164,10 @@ function pvTick(){
     if(pv._switching||v.readyState<1) t=pv.curT;
     else t=v.currentTime;
   }else{
-    t=seg.in+(performance.now()-seg._t0)/1000;
+    t=seg.in+(performance.now()-seg._t0)/1000*(seg.speed||1);
   }
   pv.curT=t;
-  const gt=seg.startX/pps+(t-seg.in);
+  const gt=segGT(seg,t);
   updateCaption(gt);
   if(t>=seg.out-0.04){
     if(pv.idx+1<pv.segs.length){loadSeg(pv.idx+1,pv.segs[pv.idx+1].in);}
@@ -1185,7 +1205,7 @@ function updatePlayhead(){
       const frac=(pv.curT-seg.in)/Math.max(1e-6,(seg.out-seg.in));
       x=clip.offsetLeft+frac*clip.offsetWidth;
     }else{
-      x=seg.startX+(pv.curT-seg.in)*pps;
+      x=seg.startX+(pv.curT-seg.in)/(seg.speed||1)*pps;
     }
   }else x=0;
   el.style.left=(HW+x)+'px';
@@ -1206,12 +1226,12 @@ function scrub(e){
     local=Math.max(target.in,Math.min(target.out,target.in+frac*(target.out-target.in)));
   }else{
     const t=Math.max(0,x/pps);
-    target=segs.find(s=>t>=s.startX/pps && t<(s.startX/pps+(s.out-s.in)))||segs[segs.length-1];
-    local=Math.max(target.in,Math.min(target.out,t-target.startX/pps));
+    target=segs.find(s=>t>=s.startX/pps && t<(s.startX/pps+(s.out-s.in)/(s.speed||1)))||segs[segs.length-1];
+    local=Math.max(target.in,Math.min(target.out,target.in+(t-target.startX/pps)*(target.speed||1)));
   }
   pv.segs=segs;pv.idx=segs.indexOf(target);
   pv.curT=local;updatePlayhead();updatePvTime();
-  updateCaption(target.startX/pps+(local-target.in));
+  updateCaption(segGT(target,local));
   if(pv.playing){loadSeg(pv.idx,local);}
   else{
     const v=document.getElementById('pvVideo');
@@ -1236,7 +1256,7 @@ function seekBy(delta){
   }else{
     // 未播放时用当前片段起始时间
     const seg=segs[pv.idx]||segs[0];
-    gt=seg.startX/pps+(pv.curT-seg.in);
+    gt=segGT(seg,pv.curT);
   }
   gt=Math.max(0,gt+delta);
   // 找到目标片段
@@ -1248,7 +1268,7 @@ function seekBy(delta){
   if(!target){target=segs[segs.length-1];local=target.out;}
   pv.segs=segs;pv.idx=segs.indexOf(target);
   pv.curT=local;updatePlayhead();updatePvTime();
-  updateCaption(target.startX/pps+(local-target.in));
+  updateCaption(segGT(target,local));
   if(pv.playing){loadSeg(pv.idx,local);}
   else{
     const v=document.getElementById('pvVideo');
@@ -1267,7 +1287,7 @@ function seekToStart(){
 function seekToEnd(){
   let segs=pv.segs;if(!segs.length)segs=buildPreviewSegs();if(!segs.length)return;
   const last=segs[segs.length-1];
-  pv.idx=segs.length-1;pv.curT=last.out;updatePlayhead();updatePvTime();updateCaption(last.startX/pps+(last.out-last.in));
+  pv.idx=segs.length-1;pv.curT=last.out;updatePlayhead();updatePvTime();updateCaption(segGT(last,last.out));
   if(pv.playing)loadSeg(pv.idx,last.out);
   else{
     const v=document.getElementById('pvVideo');

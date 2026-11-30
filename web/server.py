@@ -7,6 +7,7 @@ Flask API 服务，三步工作流：脚本管理 → 人物管理 → 制作片
 from __future__ import annotations
 
 import json
+import logging
 import os
 import pathlib
 import re
@@ -362,6 +363,8 @@ def api_create_project():
     enable_tts = body.get("enable_tts", True)
     enable_sfx = body.get("enable_sfx", True)
     email = body.get("email", "").strip()
+    aspect = "landscape" if body.get("aspect") == "landscape" else "portrait"
+    audio_mode = "tts" if body.get("audio_mode") == "tts" else "native"
 
     # Use ASCII-safe slug for project ID
     slug = re.sub(r"[^a-zA-Z0-9]", "-", theme)[:20].strip("-") or "project"
@@ -381,6 +384,8 @@ def api_create_project():
         "enable_sfx": enable_sfx,
         "n_scenes": n_scenes,
         "email": email,
+        "aspect": aspect,
+        "audio_mode": audio_mode,
         "created_at": time.time(),
     }
     (project_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2))
@@ -476,8 +481,7 @@ def api_generate_script(project_id: str):
     def _run():
         jobs[job_id]["status"] = "running"
         def log(msg):
-            print(msg, flush=True)
-            jobs[job_id]["logs"].append(msg)
+            print(msg, flush=True)  # 经 _JobStdout 带时间戳写入 jobs[job_id]["logs"]
         try:
             log(f"📝 开始生成脚本...")
             client, rl = get_client_and_rl()
@@ -494,7 +498,7 @@ def api_generate_script(project_id: str):
             jobs[job_id]["status"] = "failed"
             log(f"❌ 脚本生成失败：{e}")
 
-    threading.Thread(target=_run, daemon=True).start()
+    start_job_thread(job_id, _run)
     return jsonify({"job_id": job_id, "status": "pending"})
 
 
@@ -627,22 +631,22 @@ def api_generate_character(project_id: str, cid: str):
     if not char_info:
         return jsonify({"error": "角色不存在"}), 404
 
-    # 删除旧的角色图
     char_dir = p / "characters"
     char_dir.mkdir(parents=True, exist_ok=True)
-    for old in char_dir.glob(f"{cid}_*.png"):
-        old.unlink(missing_ok=True)
-    # 更新 manifest 移除该角色
-    char_manifest = load_char_manifest(p)
-    char_manifest.pop(cid, None)
-    (char_dir / "manifest.json").write_text(json.dumps(char_manifest, ensure_ascii=False, indent=2))
 
-    # 不重置 characters checkpoint，仅重置该角色的 checkpoint
-    cp = generator.Checkpoint(p)
-    # generate_characters 使用 "characters" 作为整体 checkpoint key
-    # 为了让单个角色能重新生成，需要重置整体 checkpoint
-    cp.data.pop("characters", None)
-    cp.path.write_text(json.dumps(cp.data, ensure_ascii=False, indent=2))
+    def _reset_char():
+        # 删除旧的角色图（在项目锁内执行，避免删掉另一个任务正在写的文件）
+        for old in char_dir.glob(f"{cid}_*.png"):
+            old.unlink(missing_ok=True)
+        # 更新 manifest 移除该角色
+        char_manifest = load_char_manifest(p)
+        char_manifest.pop(cid, None)
+        (char_dir / "manifest.json").write_text(json.dumps(char_manifest, ensure_ascii=False, indent=2))
+        # generate_characters 使用 "characters" 作为整体 checkpoint key
+        # 为了让单个角色能重新生成，需要重置整体 checkpoint
+        cp = generator.Checkpoint(p)
+        cp.data.pop("characters", None)
+        cp.path.write_text(json.dumps(cp.data, ensure_ascii=False, indent=2))
 
     job_id = f"{project_id}_char_{cid}_{uuid.uuid4().hex[:6]}"
     jobs[job_id] = {
@@ -661,20 +665,25 @@ def api_generate_character(project_id: str, cid: str):
     def _run():
         jobs[job_id]["status"] = "running"
         def log(msg):
-            print(msg, flush=True)
-            jobs[job_id]["logs"].append(msg)
+            print(msg, flush=True)  # 经 _JobStdout 带时间戳写入 jobs[job_id]["logs"]
         try:
-            log(f"🎨 生成角色 {char_info['name']} 的三联卡...")
-            client, rl = get_client_and_rl()
-            meta_path = p / "meta.json"
-            meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-            style = meta.get("style", "三渲二国风")
+            lock = project_image_lock(project_id)
+            if lock.locked():
+                log(f"⏳ 本项目有其他生图任务在进行，排队等待...")
+            with lock:
+                _reset_char()
+                log(f"🎨 生成角色 {char_info['name']} 的三联卡...")
+                client, rl = get_client_and_rl()
+                meta_path = p / "meta.json"
+                meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
+                style = meta.get("style", "三渲二国风")
 
-            # 传入完整脚本，其他角色的已有图片会被跳过
-            manifest = generator.generate_characters(
-                client, script, style,
-                char_dir, generator.Checkpoint(p), rl,
-            )
+                # 传入完整脚本，其他角色的已有图片会被跳过
+                manifest = generator.generate_characters(
+                    client, script, style,
+                    char_dir, generator.Checkpoint(p), rl,
+                    aspect=project_aspect(meta),
+                )
             jobs[job_id]["status"] = "done"
             jobs[job_id]["result"] = manifest
             log(f"✅ 角色 {char_info['name']} 生成完成")
@@ -682,7 +691,7 @@ def api_generate_character(project_id: str, cid: str):
             jobs[job_id]["status"] = "failed"
             log(f"❌ 角色生成失败：{e}")
 
-    threading.Thread(target=_run, daemon=True).start()
+    start_job_thread(job_id, _run)
     return jsonify({"job_id": job_id, "status": "pending"})
 
 
@@ -752,21 +761,25 @@ def api_generate_all_storyboard(project_id: str):
     def _run():
         jobs[job_id]["status"] = "running"
         def log(msg):
-            print(msg, flush=True)
-            jobs[job_id]["logs"].append(msg)
+            print(msg, flush=True)  # 经 _JobStdout 带时间戳写入 jobs[job_id]["logs"]
         try:
-            log(f"🖼️ 开始生成分镜关键帧...")
-            client, rl = get_client_and_rl()
-            meta_path = p / "meta.json"
-            meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-            style = meta.get("style", "三渲二国风")
-            char_manifest = load_char_manifest(p)
-            sb_dir = p / "storyboard"
+            lock = project_image_lock(project_id)
+            if lock.locked():
+                log(f"⏳ 本项目有其他生图任务在进行，排队等待...")
+            with lock:
+                log(f"🖼️ 开始生成分镜关键帧...")
+                client, rl = get_client_and_rl()
+                meta_path = p / "meta.json"
+                meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
+                style = meta.get("style", "三渲二国风")
+                char_manifest = load_char_manifest(p)
+                sb_dir = p / "storyboard"
 
-            manifest = generator.generate_storyboard(
-                client, script, style, char_manifest,
-                sb_dir, generator.Checkpoint(p), rl,
-            )
+                manifest = generator.generate_storyboard(
+                    client, script, style, char_manifest,
+                    sb_dir, generator.Checkpoint(p), rl,
+                    aspect=project_aspect(meta),
+                )
             jobs[job_id]["status"] = "done"
             jobs[job_id]["result"] = manifest
             log(f"✅ 分镜关键帧全部生成完成")
@@ -774,7 +787,7 @@ def api_generate_all_storyboard(project_id: str):
             jobs[job_id]["status"] = "failed"
             log(f"❌ 分镜生成失败：{e}")
 
-    threading.Thread(target=_run, daemon=True).start()
+    start_job_thread(job_id, _run)
     return jsonify({"job_id": job_id, "status": "pending"})
 
 
@@ -797,15 +810,8 @@ def api_generate_storyboard_scene(project_id: str, sid: str):
     if not scene:
         return jsonify({"error": "场景不存在"}), 404
 
-    # 删除旧分镜帧
     sb_dir = p / "storyboard"
     old_frame = sb_dir / f"{sid}.png"
-    old_frame.unlink(missing_ok=True)
-    # 更新 manifest 移除该场景
-    sb_manifest = load_sb_manifest(p)
-    sb_manifest.pop(sid, None)
-    sb_dir.mkdir(parents=True, exist_ok=True)
-    (sb_dir / "manifest.json").write_text(json.dumps(sb_manifest, ensure_ascii=False, indent=2))
 
     job_id = f"{project_id}_sb_{sid}_{uuid.uuid4().hex[:6]}"
     jobs[job_id] = {
@@ -821,8 +827,7 @@ def api_generate_storyboard_scene(project_id: str, sid: str):
     def _run():
         jobs[job_id]["status"] = "running"
         def log(msg):
-            print(msg, flush=True)
-            jobs[job_id]["logs"].append(msg)
+            print(msg, flush=True)  # 经 _JobStdout 带时间戳写入 jobs[job_id]["logs"]
         try:
             log(f"🖼️ 生成场景 {sid} 的分镜帧...")
             client, rl = get_client_and_rl()
@@ -872,7 +877,7 @@ def api_generate_storyboard_scene(project_id: str, sid: str):
             jobs[job_id]["status"] = "failed"
             log(f"❌ 分镜帧生成失败：{e}")
 
-    threading.Thread(target=_run, daemon=True).start()
+    start_job_thread(job_id, _run)
     return jsonify({"job_id": job_id, "status": "pending"})
 
 
@@ -909,8 +914,7 @@ def api_generate_all_videos(project_id: str):
     def _run():
         jobs[job_id]["status"] = "running"
         def log(msg):
-            print(msg, flush=True)
-            jobs[job_id]["logs"].append(msg)
+            print(msg, flush=True)  # 经 _JobStdout 带时间戳写入 jobs[job_id]["logs"]
         try:
             log(f"📹 开始生成视频...")
             client, rl = get_client_and_rl()
@@ -922,7 +926,7 @@ def api_generate_all_videos(project_id: str):
             vid_dir = p / "videos"
 
             manifest = generator.generate_videos(
-                client, script, sb_manifest,
+                clients, script, sb_manifest,
                 vid_dir, generator.Checkpoint(p), rl,
                 scene_duration=scene_duration,
                 style=style,
@@ -934,7 +938,7 @@ def api_generate_all_videos(project_id: str):
             jobs[job_id]["status"] = "failed"
             log(f"❌ 视频生成失败：{e}")
 
-    threading.Thread(target=_run, daemon=True).start()
+    start_job_thread(job_id, _run)
     return jsonify({"job_id": job_id, "status": "pending"})
 
 
@@ -965,10 +969,9 @@ def api_generate_video_scene(project_id: str, sid: str):
     if not frame_url and not (frame_path and pathlib.Path(frame_path).exists()):
         return jsonify({"error": "该场景尚无分镜帧，请先生成分镜帧"}), 400
 
-    # 删除旧视频
+    # 不提前删除旧视频：新视频下载校验成功后才原子替换，重做失败时旧视频保留
     vid_dir = p / "videos"
     old_vid = vid_dir / f"{sid}.mp4"
-    old_vid.unlink(missing_ok=True)
 
     job_id = f"{project_id}_vid_{sid}_{uuid.uuid4().hex[:6]}"
     jobs[job_id] = {
@@ -984,8 +987,7 @@ def api_generate_video_scene(project_id: str, sid: str):
     def _run():
         jobs[job_id]["status"] = "running"
         def log(msg):
-            print(msg, flush=True)
-            jobs[job_id]["logs"].append(msg)
+            print(msg, flush=True)  # 经 _JobStdout 带时间戳写入 jobs[job_id]["logs"]
         try:
             log(f"📹 生成场景 {sid} 的视频...")
             client, rl = get_client_and_rl()
@@ -994,19 +996,18 @@ def api_generate_video_scene(project_id: str, sid: str):
             scene_duration = meta.get("scene_duration", 5)
 
             image_input = frame_url if frame_url else frame_path
-            video_prompt = f"{scene['action']}，{scene['camera']}，{scene['mood']}氛围，cinematic quality，smooth motion"
+            style = meta.get("style", "三渲二国风")
+            style_info = generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"])
+            # 与批量生成共用同一套提示词
+            video_prompt = generator.build_video_prompt(scene, style_info, script.get("characters"))
 
-            num_frames = generator.SCENE_DURATION_MAP.get(scene_duration, 121)
             vid_dir.mkdir(parents=True, exist_ok=True)
 
             client.generate_video_full(
                 prompt=video_prompt,
                 out_path=old_vid,
-                image=image_input,
-                height=768,
-                width=1344,
-                num_frames=num_frames,
-                frame_rate=24,
+                first_frame=image_input,
+                seconds=generator.scene_seconds(scene, scene_duration),
             )
 
             # 更新 checkpoint
@@ -1020,7 +1021,7 @@ def api_generate_video_scene(project_id: str, sid: str):
             jobs[job_id]["status"] = "failed"
             log(f"❌ 视频生成失败：{e}")
 
-    threading.Thread(target=_run, daemon=True).start()
+    start_job_thread(job_id, _run)
     return jsonify({"job_id": job_id, "status": "pending"})
 
 
@@ -1062,8 +1063,7 @@ def api_render(project_id: str):
     def _run():
         jobs[job_id]["status"] = "running"
         def log(msg):
-            print(msg, flush=True)
-            jobs[job_id]["logs"].append(msg)
+            print(msg, flush=True)  # 经 _JobStdout 带时间戳写入 jobs[job_id]["logs"]
         try:
             log(f"🎬 开始拼接成片...")
             meta_path = p / "meta.json"
@@ -1071,14 +1071,20 @@ def api_render(project_id: str):
             scene_duration = meta.get("scene_duration", 5)
             vid_manifest = load_vid_manifest(p)
 
+            native = project_native_audio(meta)
+            transition = project_transition(meta)
             result = generator.edit_final(
                 p, script, vid_manifest,
                 generator.Checkpoint(p),
                 scene_duration=scene_duration,
+                keep_audio=native,
+                transition=transition,
             )
+            if native:
+                log(f"🎙️ 原声模式：保留视频原声（人声+音效），跳过 TTS 与合成环境音")
 
-            # 可选 TTS + 音效
-            if meta.get("enable_tts") or meta.get("enable_sfx"):
+            # 可选 TTS + 音效（原声模式下跳过）
+            if not native and (meta.get("enable_tts") or meta.get("enable_sfx")):
                 log(f"🎙️ 生成 TTS 配音...")
                 tts_manifest = {}
                 if meta.get("enable_tts"):
@@ -1086,6 +1092,7 @@ def api_render(project_id: str):
                         script, p / "audio", generator.Checkpoint(p),
                         scene_duration=scene_duration,
                         vid_manifest=vid_manifest,
+                        transition=transition,
                     )
 
                 sfx_manifest = {}
@@ -1096,6 +1103,7 @@ def api_render(project_id: str):
                         client, script, p / "sfx",
                         generator.Checkpoint(p), rl,
                         vid_manifest=vid_manifest,
+                        transition=transition,
                         scene_duration=scene_duration,
                     )
 
@@ -1106,6 +1114,7 @@ def api_render(project_id: str):
                         generator.Checkpoint(p),
                         scene_duration=scene_duration,
                         vid_manifest=vid_manifest,
+                        transition=transition,
                     )
                     if final_with_audio:
                         log(f"✅ 混音成片：{final_with_audio}")
@@ -1121,7 +1130,7 @@ def api_render(project_id: str):
             jobs[job_id]["status"] = "failed"
             log(f"❌ 成片生成失败：{e}")
 
-    threading.Thread(target=_run, daemon=True).start()
+    start_job_thread(job_id, _run)
     return jsonify({"job_id": job_id, "status": "pending"})
 
 
@@ -1257,6 +1266,66 @@ def serve_builtin_music(filename: str):
     return send_file(target)
 
 
+# ============================================================
+# 曲库：自动扫描 public/music/ 下的音频文件（放新曲子刷新即可，无需改代码）
+# 命名约定：中文名_作者-曲名.mp3（第一个 "_" 前为中文名，其后第一个 "-" 分隔作者与曲名）
+# ============================================================
+MUSIC_EXTS = {".mp3", ".m4a", ".wav", ".ogg", ".aac", ".flac"}
+_BUILTIN_MUSIC_META = {
+    "builtin-lofi.mp3": ("轻快活泼", "Monkeys Spinning Monkeys · Kevin MacLeod（CC BY 3.0，25s 循环片段）"),
+    "builtin-epic.mp3": ("诙谐史诗", "Fluffing a Duck · Kevin MacLeod（CC BY 3.0，25s 循环片段）"),
+    "builtin-suspense.mp3": ("悬疑紧张", "Investigations · Kevin MacLeod（CC BY 3.0，25s 循环片段）"),
+}
+_music_dur_cache: dict[str, tuple[float, float]] = {}
+
+
+def music_library() -> list[dict]:
+    """曲库清单：显示名优先取 public/music/library.json，其次内置表，最后按文件名解析。"""
+    music_dir = PUBLIC_DIR / "music"
+    items = []
+    if not music_dir.exists():
+        return items
+    manifest = {}
+    lib_json = music_dir / "library.json"
+    if lib_json.exists():
+        try:
+            for it in json.loads(lib_json.read_text(encoding="utf-8")).get("items", []):
+                if it.get("file"):
+                    manifest[it["file"]] = it
+        except Exception as e:
+            print(f"⚠️ public/music/library.json 解析失败：{e}")
+    order_of = {name: i for i, name in enumerate(manifest)}  # 清单内按清单顺序，其余排在后面
+    for f in sorted(music_dir.iterdir(), key=lambda x: (order_of.get(x.name, 10_000), x.name)):
+        if not f.is_file() or f.suffix.lower() not in MUSIC_EXTS:
+            continue
+        mtime = f.stat().st_mtime
+        cached = _music_dur_cache.get(f.name)
+        if cached and cached[0] == mtime:
+            dur = cached[1]
+        else:
+            dur = generator.get_video_duration(f)
+            _music_dur_cache[f.name] = (mtime, dur)
+        if f.name in manifest:
+            name = manifest[f.name].get("name") or f.stem
+            desc = manifest[f.name].get("desc") or ""
+        elif f.name in _BUILTIN_MUSIC_META:
+            name, desc = _BUILTIN_MUSIC_META[f.name]
+        else:
+            stem = f.stem
+            name, rest = (stem.split("_", 1) + [""])[:2] if "_" in stem else (stem, "")
+            artist, title = (rest.split("-", 1) + [""])[:2] if "-" in rest else (rest, "")
+            title = title.replace("-", " ").replace("_", " ").strip().title()
+            desc = " · ".join(x for x in (title, artist) if x) + "（Pixabay）"
+        items.append({"file": f.name, "name": name, "desc": desc,
+                      "duration": round(dur, 1) if dur else None})
+    return items
+
+
+@app.route("/api/music/library", methods=["GET"])
+def api_music_library():
+    return jsonify({"items": music_library()})
+
+
 @app.route("/api/projects/<project_id>/edit/scenes", methods=["GET"])
 def api_edit_scenes(project_id: str):
     """列出可用于剪辑的场景：时长、视频/分镜 URL、对白、站位等。"""
@@ -1318,7 +1387,8 @@ def api_edit_scenes(project_id: str):
         for ext in ("mp3", "wav", "m4a", "ogg"):
             cand = [f for f in music_dir.glob(f"*.{ext}") if f.is_file()]
             if cand:
-                music_file = cand[0].name
+                chosen = load_project_meta(p).get("music_file")
+                music_file = chosen if any(c.name == chosen for c in cand) else cand[0].name
                 music_url = f"/api/project-files/{project_id}/music/{music_file}"
                 break
     audio_tracks = {
@@ -1363,6 +1433,9 @@ def api_edit_render(project_id: str):
     audio_tracks = body.get("audio_tracks")
     audio_clips = body.get("audio_clips")
     subtitle_disabled = body.get("subtitle_disabled")
+    # 转场：请求里带了就用请求的（剪辑器可调），否则用项目设置（默认 0.8s）
+    edit_transition = project_transition({"transition": body["transition"]} if body.get("transition") is not None
+                                         else load_project_meta(p))
     if not edits:
         return jsonify({"error": "edits 为空"}), 400
 
@@ -1380,8 +1453,7 @@ def api_edit_render(project_id: str):
     def _run():
         jobs[job_id]["status"] = "running"
         def log(msg):
-            print(msg, flush=True)
-            jobs[job_id]["logs"].append(msg)
+            print(msg, flush=True)  # 经 _JobStdout 带时间戳写入 jobs[job_id]["logs"]
         try:
             log("✂️ 开始剪辑导出...")
             out = generator.edit_render(
@@ -1392,6 +1464,8 @@ def api_edit_render(project_id: str):
                 audio_tracks=audio_tracks,
                 audio_clips=audio_clips,
                 subtitle_disabled=subtitle_disabled,
+                native_audio=project_native_audio(load_project_meta(p)),
+                transition=edit_transition,
             )
             if out:
                 jobs[job_id]["status"] = "done"
@@ -1406,7 +1480,7 @@ def api_edit_render(project_id: str):
             import traceback
             traceback.print_exc()
 
-    threading.Thread(target=_run, daemon=True).start()
+    start_job_thread(job_id, _run)
     return jsonify({"job_id": job_id, "status": "pending"})
 
 
@@ -1492,7 +1566,7 @@ def api_edit_ai(project_id: str):
         {"role": "user", "content": user},
     ]
     try:
-        raw = client.chat(messages, model="agnes-2.0-flash", temperature=0.2,
+        raw = client.chat(messages, model="agnes-3.0-flash", temperature=0.2,
                           max_tokens=1024, enable_thinking=False)
     except Exception as e:
         return jsonify({"error": "llm_fail", "msg": str(e)}), 200
@@ -1556,12 +1630,15 @@ def api_edit_music_upload(project_id: str):
     if not f or not f.filename:
         return jsonify({"error": "未收到文件"}), 400
     fn = secure_filename(f.filename)
-    if not fn:
-        return jsonify({"error": "文件名非法"}), 400
+    ext = pathlib.Path(f.filename).suffix.lower()
+    if not fn or not pathlib.Path(fn).suffix:
+        # 纯中文文件名会被 secure_filename 清空：改用时间戳命名，保留扩展名
+        fn = f"upload_{int(time.time())}{ext if ext in MUSIC_EXTS else '.mp3'}"
     music_dir = p / "music"
     music_dir.mkdir(parents=True, exist_ok=True)
     save = music_dir / fn
     f.save(str(save))
+    _remember_music(p, fn)
     return jsonify({
         "ok": True,
         "path": f"music/{fn}",
@@ -1613,10 +1690,9 @@ def api_edit_music_builtin(project_id: str):
     filename = body.get("filename")
     if not filename or not isinstance(filename, str):
         return jsonify({"error": "缺少 filename"}), 400
-    # 只允许安全的内置文件名
-    safe = secure_filename(filename)
-    if safe != filename or not filename.startswith("builtin-") or not filename.endswith(".mp3"):
-        return jsonify({"error": "非法内置音乐文件名"}), 400
+    # 只允许曲库清单里的文件（支持中文文件名；拒绝路径穿越）
+    if filename not in {it["file"] for it in music_library()} or "/" in filename or "\\" in filename:
+        return jsonify({"error": "曲库中没有该音乐文件"}), 400
     src = PUBLIC_DIR / "music" / filename
     if not src.exists():
         return jsonify({"error": "内置音乐不存在"}), 404
@@ -1624,12 +1700,20 @@ def api_edit_music_builtin(project_id: str):
     music_dir.mkdir(parents=True, exist_ok=True)
     dst = music_dir / filename
     shutil.copy2(src, dst)
+    _remember_music(p, filename)
     return jsonify({
         "ok": True,
         "path": f"music/{filename}",
         "url": f"/api/project-files/{project_id}/music/{filename}",
         "filename": filename,
     })
+
+
+def _remember_music(p: pathlib.Path, filename: str):
+    """记住项目当前选用的配乐（项目 music/ 目录可能有多首历史选择）。"""
+    meta = load_project_meta(p)
+    meta["music_file"] = filename
+    (p / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2))
 
 
 def load_meta_duration(p: pathlib.Path) -> int:
@@ -1979,8 +2063,7 @@ def api_auto_run(project_id: str):
     def _run():
         jobs[job_id]["status"] = "running"
         def log(msg):
-            print(msg, flush=True)
-            jobs[job_id]["logs"].append(msg)
+            print(msg, flush=True)  # 经 _JobStdout 带时间戳写入 jobs[job_id]["logs"]
         try:
             meta_path = p / "meta.json"
             meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
@@ -2010,6 +2093,7 @@ def api_auto_run(project_id: str):
             char_dir.mkdir(parents=True, exist_ok=True)
             char_manifest = generator.generate_characters(
                 client, script, style, char_dir, cp, rl,
+                aspect=project_aspect(meta),
             )
             log(f"✅ 角色卡生成完成")
 
@@ -2020,6 +2104,7 @@ def api_auto_run(project_id: str):
             sb_manifest = generator.generate_storyboard(
                 client, script, style, char_manifest,
                 sb_dir, cp, rl,
+                aspect=project_aspect(meta),
             )
             log(f"✅ 分镜关键帧生成完成")
 
@@ -2037,13 +2122,19 @@ def api_auto_run(project_id: str):
 
             # Step 5: Edit + TTS/SFX
             log(f"🎬 步骤 5/5：拼接成片...")
+            native = project_native_audio(meta)
+            transition = project_transition(meta)
             result = generator.edit_final(
                 p, script, vid_manifest, cp,
                 scene_duration=scene_duration,
+                keep_audio=native,
+                transition=transition,
             )
+            if native:
+                log(f"🎙️ 原声模式：保留视频原声（人声+音效），跳过 TTS 与合成环境音")
 
-            # Optional TTS + SFX
-            if enable_tts or enable_sfx:
+            # Optional TTS + SFX（原声模式下跳过）
+            if not native and (enable_tts or enable_sfx):
                 tts_manifest = {}
                 if enable_tts:
                     log(f"🎙️ 生成 TTS 配音...")
@@ -2051,6 +2142,7 @@ def api_auto_run(project_id: str):
                         script, p / "audio", cp,
                         scene_duration=scene_duration,
                         vid_manifest=vid_manifest,
+                        transition=transition,
                     )
 
                 sfx_manifest = {}
@@ -2059,6 +2151,7 @@ def api_auto_run(project_id: str):
                     sfx_manifest = generator.generate_sfx(
                         client, script, p / "sfx", cp, rl,
                         vid_manifest=vid_manifest,
+                        transition=transition,
                         scene_duration=scene_duration,
                     )
 
@@ -2068,6 +2161,7 @@ def api_auto_run(project_id: str):
                         p, script, tts_manifest, sfx_manifest, cp,
                         scene_duration=scene_duration,
                         vid_manifest=vid_manifest,
+                        transition=transition,
                     )
                     if final_with_audio:
                         log(f"✅ 混音成片：{final_with_audio}")
@@ -2103,7 +2197,7 @@ def api_auto_run(project_id: str):
             import traceback
             traceback.print_exc()
 
-    threading.Thread(target=_run, daemon=True).start()
+    start_job_thread(job_id, _run)
     return jsonify({"job_id": job_id, "status": "pending"})
 
 
