@@ -741,8 +741,16 @@ function toggleSel(v){const st=curState();if(st){st.enabled=v;renderTimeline();}
 function setSelIn(v){const st=curState();if(!st)return;let n=Math.max(0,parseFloat(v)||0);if(sel.track!=='music'&&n>st.out-0.2)n=st.out-0.2;st.in=n;renderTimeline();renderInspector();}
 function setSelOut(v){const st=curState();if(!st)return;let raw=parseFloat(v);if(isNaN(raw))raw=0;if(sel.track!=='music'&&raw>origOf())raw=origOf();if(raw<st.in+0.2)raw=st.in+0.2;st.out=raw;renderTimeline();renderInspector();}
 
-function toggleMute(key){if(!tracksCfg[key])return;tracksCfg[key].enabled=!tracksCfg[key].enabled;renderTimeline();}
-function toggleSolo(key){if(solo.has(key))solo.delete(key);else solo.add(key);renderTimeline();}
+// 轨道头的 M / S / 音量条：控件包在 .ctl 里并阻止冒泡（否则每次点按钮、拖音量条都会顺带触发轨道头的
+// 「选中轨道」，轨道头重绘还会打断正在拖的拉条）；播放中改动立即作用到正在播的声音，不用等下一个片段
+function toggleMute(key){if(!tracksCfg[key])return;tracksCfg[key].enabled=!tracksCfg[key].enabled;renderTimeline();applyTracksLive();}
+function toggleSolo(key){if(solo.has(key))solo.delete(key);else solo.add(key);renderTimeline();applyTracksLive();}
+function applyTracksLive(){
+  if(!pv.playing)return;
+  const v=document.getElementById('pvVideo');if(v)v.muted=pvVideoMuted();
+  startSegAudios(pv.idx,pv.curT);
+  syncMusicGlobal(pvGlobalT());
+}
 function selectTrack(key){
   selectedTrack=(selectedTrack===key)?null:key;
   // 选中轨道隔离：非 video 轨选中时视频原声静音；播放中立即应用
@@ -754,7 +762,14 @@ function selectTrack(key){
   }
   renderTimeline();
 }
-function setVol(key,v){if(!tracksCfg[key])return;tracksCfg[key].volume=parseFloat(v);const el=document.getElementById('vol_'+key);if(el)el.textContent=Math.round(v*100);}
+function setVol(key,v){
+  if(!tracksCfg[key])return;tracksCfg[key].volume=parseFloat(v);
+  const el=document.getElementById('vol_'+key);if(el)el.textContent=Math.round(v*100);
+  // 正在播的声音立即跟着变（HTML Audio 的 volume 上限是 1，拉条到 1.5 时预览封顶为 1，导出仍按设定值放大）
+  for(const k in pvAudioPool){
+    if(k===key||k.startsWith(key+'-')){try{pvAudioPool[k].volume=Math.min(1,parseFloat(v));}catch(e){}}
+  }
+}
 function toggleSubAll(){subAll=!subAll;renderTimeline();updateCaption(pvGlobalT());}
 function toggleSub(sid){if(subOff.has(sid))subOff.delete(sid);else subOff.add(sid);renderTimeline();updateCaption(pvGlobalT());}
 
@@ -1071,7 +1086,7 @@ function startSegAudios(i,fromT){
   if(pvTrackOn('tts')&&tracksCfg&&tracksCfg.tts&&tracksCfg.tts.available){
     const st=tState[sid]||{in:0};
     const off=Math.max(0,st.in||0)+elapsed;
-    const vol=tracksCfg.tts.volume!=null?tracksCfg.tts.volume:1;
+    const vol=Math.min(1,tracksCfg.tts.volume!=null?tracksCfg.tts.volume:1);  // Audio.volume>1 会抛错导致整轨不出声
     const playTts=(idx,startAt)=>{
       const a=new Audio(`${API}/api/project-files/${pid}/edit_audio/tts_${sid}_${String(idx).padStart(2,'0')}.mp3`);
       a.volume=vol;
@@ -1089,7 +1104,7 @@ function startSegAudios(i,fromT){
   if(pvTrackOn('ambient')&&tracksCfg&&tracksCfg.ambient&&tracksCfg.ambient.available){
     const st=aState[sid]||{in:0};
     const a=new Audio(`${API}/api/project-files/${pid}/sfx/${sid}_amb.mp3`);
-    a.volume=tracksCfg.ambient.volume!=null?tracksCfg.ambient.volume:0.32;
+    a.volume=Math.min(1,tracksCfg.ambient.volume!=null?tracksCfg.ambient.volume:0.32);
     const done=_pvAudioStart(a,'ambient-'+sid,Math.max(0,st.in||0)+elapsed);
     a.onended=done;
   }
@@ -1116,7 +1131,8 @@ function syncMusicGlobal(gt){
   if(loopMusic&&a&&a.duration)want=want%a.duration;
   if(!a){
     a=new Audio(API+tracksCfg.music.url);
-    a.volume=tracksCfg.music.volume!=null?tracksCfg.music.volume:0.5;
+    a.loop=loopMusic;
+    a.volume=Math.min(1,tracksCfg.music.volume!=null?tracksCfg.music.volume:0.5);
     a.ontimeupdate=()=>{if(mState.out>0&&a.currentTime>=mState.out){try{a.pause();}catch(e){}}};
     _pvAudioStart(a,'music',want);
     return;
