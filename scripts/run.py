@@ -799,12 +799,24 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
 
 # ===================== 步骤 4：图生视频 =====================
 
-def generate_videos(client: AgnesClient, script: dict, sb_manifest: dict,
+VIDEO_RETRY_ROUNDS = 2  # 某镜失败（多为 30 分钟没排进队列）后放回队尾重试的次数
+
+
+def generate_videos(client: AgnesClient | list, script: dict, sb_manifest: dict,
                     vid_dir: pathlib.Path, cp: Checkpoint,
                     rate_limiter: RateLimiter,
                     scene_duration: int = 5,
-                    style: str = "三渲二国风") -> dict:
-    """用 agnes-video-v2.0 图生视频。"""
+                    style: str = "三渲二国风",
+                    thread_init=None) -> dict:
+    """图生视频。client 可以是一个客户端，也可以是多个（每个 API Key 一个）。
+
+    多个客户端时每个 Key 开一个工作线程，从同一个待做镜头队列里取活：免费视频队列经常
+    503 拒收，单 Key 的提交频率又有上限，多一路就多一路在抢空位。
+    失败的镜头放回队尾，最多重试 VIDEO_RETRY_ROUNDS 次；Key 失效（HTTP 401/403）的线程退出，
+    镜头留给其他 Key。thread_init：工作线程启动时调用，server 用来把线程日志
+    绑定到任务上并加「[Key#n]」前缀。thread_init(序号, Key 总数)。
+    """
+    clients = client if isinstance(client, list) else [client]
 
     if cp.is_done("videos"):
         print("✅ 视频已存在，跳过")
@@ -816,6 +828,23 @@ def generate_videos(client: AgnesClient, script: dict, sb_manifest: dict,
             if vid_path.exists():
                 manifest[sid] = str(vid_path)
         return manifest
+
+    # 单 Key 也走工作线程（一个线程 = 原来的串行），这样同样有「失败放回队尾重试」
+    return _generate_videos_workers(clients, script, sb_manifest, vid_dir, cp, rate_limiter,
+                                    scene_duration, style, thread_init)
+
+
+def _generate_videos_workers(clients: list, script: dict, sb_manifest: dict,
+                              vid_dir: pathlib.Path, cp: Checkpoint, rate_limiter: RateLimiter,
+                              scene_duration: int, style: str, thread_init) -> dict:
+    """每个客户端一个工作线程，共享一个镜头队列。
+
+    已有视频即跳过：下载是原子写入，文件存在 = 完整生成成功。中断或部分失败后再点批量只补缺失镜头；
+    想重做某镜请用单镜「视频」按钮，或先把该文件移走。
+    首帧优先用远程 URL：2.5 接口只接受公网 URL，无 URL 时传本地路径会被 submit_video 明确拒绝。
+    """
+    import collections
+    import threading
 
     style_info = STYLE_PRESETS.get(style, STYLE_PRESETS["三渲二国风"])
     print(f"\n📹 步骤 4/5：图生视频（{len(script['scenes'])} 个镜头，{len(clients)} 个 API Key）...")
@@ -839,6 +868,62 @@ def generate_videos(client: AgnesClient, script: dict, sb_manifest: dict,
 
     lock = threading.Lock()  # 保护 todo / manifest / checkpoint 文件
 
+    def worker(idx: int, client: AgnesClient):
+        if thread_init:
+            thread_init(idx, len(clients))
+        rl = rate_limiter if idx == 0 else RateLimiter(rate_limiter.rpm)  # 限流按 Key 各算各的
+        while True:
+            with lock:
+                if not todo:
+                    break
+                scene, fails = todo.popleft()
+            sid = scene["id"]
+            out_path = vid_dir / f"{sid}.mp4"
+            # 取到镜头时再查一次：批量启动后，这一镜可能已经被单镜接口做出来了，不能重做覆盖
+            if out_path.exists():
+                print(f"  {sid} 已存在（批量启动后才出片），跳过")
+                with lock:
+                    manifest[sid] = str(out_path)
+                continue
+            frame_info = sb_manifest.get(sid, {})
+            image_input = frame_info.get("url") or frame_info.get("path")
+            print(f"  ▶ {sid} 开始（剩余 {len(todo)} 镜排队）")
+            rl.wait()
+            try:
+                client.generate_video_full(
+                    prompt=build_video_prompt(scene, style_info, script.get("characters")),
+                    out_path=out_path,
+                    first_frame=image_input,
+                    seconds=scene_seconds(scene, scene_duration),
+                )
+                with lock:
+                    manifest[sid] = str(out_path)
+                    cp.data[f"videos.{sid}"] = "done"
+                    cp.path.write_text(json.dumps(cp.data, ensure_ascii=False, indent=2))
+                print(f"  ✅ {sid}")
+            except Exception as e:
+                msg = str(e)
+                if re.search(r"HTTP 40[13]", msg):  # Key 失效：本线程退出，镜头留给其他 Key
+                    with lock:
+                        todo.appendleft((scene, fails))
+                    print(f"  ⛔ 这个 Key 鉴权失败，停止使用：{msg[:200]}")
+                    break
+                with lock:
+                    if fails < VIDEO_RETRY_ROUNDS:
+                        todo.append((scene, fails + 1))
+                        print(f"  ↩ {sid} 失败，放回队尾重试（第 {fails + 1}/{VIDEO_RETRY_ROUNDS} 次）：{msg[:200]}")
+                    else:
+                        print(f"  ❌ {sid} 失败（已重试 {VIDEO_RETRY_ROUNDS} 次）：{msg[:300]}")
+        print(f"  ■ 线程结束")
+
+    threads = [threading.Thread(target=worker, args=(i, c), daemon=True) for i, c in enumerate(clients)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    if todo:
+        print(f"  ⚠️ 所有 Key 都已不可用，还有 {len(todo)} 镜没做：{', '.join(s['id'] for s, _ in todo)}")
     cp.mark_done("videos")
     print(f"  ✅ 视频已保存：{vid_dir}（完成 {len(manifest)}/{len(script['scenes'])} 镜）")
     return manifest

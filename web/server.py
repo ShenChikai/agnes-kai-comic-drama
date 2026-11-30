@@ -51,6 +51,79 @@ import run as generator
 # ============================================================
 jobs: dict[str, dict] = {}
 
+# ============================================================
+# 任务日志：把后台任务线程里所有 print（含 agnes_client / run.py 的过程输出，
+# 如"队列繁忙重试""任务状态 pending""下载视频"）带时间戳写进该任务的 logs，供前端实时显示。
+# ============================================================
+_job_log_target = threading.local()
+
+
+class _JobStdout:
+    """sys.stdout 代理：照常输出到控制台，同时按当前线程绑定的 job_id 把整行写入 jobs[job_id]["logs"]。"""
+
+    def __init__(self, real):
+        self._real = real
+        self._buf = threading.local()
+
+    def write(self, s):
+        self._real.write(s)
+        jid = getattr(_job_log_target, "job_id", None)
+        if jid and jid in jobs:
+            text = getattr(self._buf, "text", "") + s
+            *lines, rest = text.split("\n")
+            self._buf.text = rest
+            ts = time.strftime("%H:%M:%S")
+            logs = jobs[jid]["logs"]
+            prefix = getattr(_job_log_target, "prefix", "")  # 多 Key 并行时的「[Key#n] 」
+            for ln in lines:
+                if not ln.strip():
+                    continue
+                body = prefix + ln.rstrip()
+                # 与上一行内容相同（如反复的"队列繁忙重试""任务状态"）：合并为一行，刷新时间并计数，
+                # 前端看到行首时间在跳就知道任务还在动。
+                # 只在日志最后一行确实是本线程写的那行时才合并：多个线程往同一个任务写日志时，
+                # 否则会把别的线程刚写的行覆盖掉。
+                last = getattr(self._buf, "last", None)
+                if last and last[0] == body and logs and last[2] == len(logs) - 1:
+                    cnt = last[1] + 1
+                    logs[-1] = f"[{ts}] {body}（×{cnt}）"
+                    self._buf.last = (body, cnt, last[2])
+                else:
+                    logs.append(f"[{ts}] {body}")
+                    self._buf.last = (body, 1, len(logs) - 1)
+        return len(s)
+
+    def flush(self):
+        self._real.flush()
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+sys.stdout = _JobStdout(sys.stdout)
+
+
+class _QuietJobPolling(logging.Filter):
+    """控制台不记录前端每 2 秒一次的任务状态轮询（GET /api/jobs/...），其余请求照常记录。"""
+    def filter(self, record):
+        return "GET /api/jobs/" not in record.getMessage()
+
+
+logging.getLogger("werkzeug").addFilter(_QuietJobPolling())
+
+
+def start_job_thread(job_id: str, fn):
+    """启动后台任务线程，并把该线程的 print 输出绑定到 jobs[job_id]["logs"]。"""
+    def runner():
+        _job_log_target.job_id = job_id
+        try:
+            fn()
+        finally:
+            _job_log_target.job_id = None
+            _job_log_target.prefix = ""
+    threading.Thread(target=runner, daemon=True).start()
+
+
 STATUS = {
     "pending": "等待中",
     "running": "生成中",
@@ -193,6 +266,33 @@ def get_client_and_rl():
     client = agnes_client.AgnesClient(api_key=env["AGNES_API_KEY"])
     rl = generator.RateLimiter(rpm=18)
     return client, rl
+
+
+def get_video_clients() -> list:
+    """批量生成视频用的客户端列表：config.json 里的 AGNES_API_KEYS_EXTRA 在前（去重），主 Key 排最后。
+
+    每个 Key 在批量里各开一个工作线程（run.generate_videos），多一路抢免费视频队列的空位。
+    主 Key 排最后：线程按顺序取活，剩下的镜头比 Key 少时，排在前面的先拿到。主 Key 平时用得最多，
+    实测排队最慢（2026-11-30：额外 Key 约 7 分钟一镜，主 Key 约 25 分钟），收尾那几镜不该落到它手上。
+    日志里主 Key 是编号最大的那个 [Key#n]。
+    """
+    client, _ = get_client_and_rl()
+    keys = [client.api_key]
+    clients = [client]
+    for k in load_config().get("AGNES_API_KEYS_EXTRA") or []:
+        k = (k or "").strip()
+        if k and k not in keys:
+            keys.append(k)
+            clients.append(agnes_client.AgnesClient(api_key=k))
+    return clients[1:] + clients[:1]  # 主 Key 挪到最后
+
+
+def bind_job_thread(job_id: str):
+    """返回给工作线程用的初始化函数：把线程日志绑定到任务上，多个线程时加「[Key#n] 」前缀。"""
+    def init(idx: int, total: int):
+        _job_log_target.job_id = job_id
+        _job_log_target.prefix = f"[Key#{idx + 1}] " if total > 1 else ""
+    return init
 
 
 def get_project_dir(project_id: str) -> pathlib.Path:
@@ -921,7 +1021,9 @@ def api_generate_all_videos(project_id: str):
             print(msg, flush=True)  # 经 _JobStdout 带时间戳写入 jobs[job_id]["logs"]
         try:
             log(f"📹 开始生成视频...")
-            client, rl = get_client_and_rl()
+            _, rl = get_client_and_rl()
+            clients = get_video_clients()  # 主 Key + config.json 的 AGNES_API_KEYS_EXTRA，每个 Key 一个工作线程
+            log(f"🔑 使用 {len(clients)} 个 API Key")
             meta_path = p / "meta.json"
             meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
             scene_duration = meta.get("scene_duration", 5)
@@ -934,6 +1036,7 @@ def api_generate_all_videos(project_id: str):
                 vid_dir, generator.Checkpoint(p), rl,
                 scene_duration=scene_duration,
                 style=style,
+                thread_init=bind_job_thread(job_id),
             )
             jobs[job_id]["status"] = "done"
             jobs[job_id]["result"] = manifest
