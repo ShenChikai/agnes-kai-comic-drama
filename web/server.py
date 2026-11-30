@@ -348,6 +348,48 @@ def load_sb_manifest(project_dir: pathlib.Path) -> dict:
     return {}
 
 
+_project_locks: dict[str, threading.Lock] = {}
+_project_locks_guard = threading.Lock()
+
+
+def project_image_lock(project_id: str) -> threading.Lock:
+    """同一项目的角色卡/分镜生图任务串行执行（共用一把锁）。
+
+    之前同时点多个「生成图片」会并发写同一个 C1_full.png，导致文件损坏、
+    含该角色的分镜全部退化为无参考图生成；并发也会把 20 RPM 打满触发 429。
+    """
+    with _project_locks_guard:
+        return _project_locks.setdefault(project_id, threading.Lock())
+
+
+def project_aspect(meta: dict) -> str:
+    """画幅：portrait（竖屏 9:16，默认）/ landscape（横屏 16:9）。"""
+    return "landscape" if meta.get("aspect") == "landscape" else "portrait"
+
+
+def project_native_audio(meta: dict) -> bool:
+    """音频方案：native（默认，保留 Agnes 视频原声：口型同步人声 + 音效）/ tts（edge-tts 配音 + 合成环境音）。"""
+    return meta.get("audio_mode", "native") != "tts"
+
+
+def project_transition(meta: dict) -> float:
+    """镜头间交叉淡化时长（秒）：meta.transition，默认 0.3（见 run.DEFAULT_TRANSITION），限制在 0.1–2.0。"""
+    try:
+        return min(2.0, max(0.1, float(meta.get("transition", generator.DEFAULT_TRANSITION))))
+    except (TypeError, ValueError):
+        return generator.DEFAULT_TRANSITION
+
+
+def load_project_meta(p: pathlib.Path) -> dict:
+    mp = p / "meta.json"
+    if mp.exists():
+        try:
+            return json.loads(mp.read_text())
+        except Exception:
+            pass
+    return {}
+
+
 def load_vid_manifest(project_dir: pathlib.Path) -> dict:
     """从视频目录重建视频 manifest"""
     vid_dir = project_dir / "videos"
