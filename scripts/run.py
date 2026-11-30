@@ -564,6 +564,156 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
 
 # ===================== 步骤 3：分镜关键帧 =====================
 
+def scene_seconds(scene: dict, default: int = 5) -> str:
+    """本镜视频时长（Agnes 2.5 接受 "4"–"12" 秒字符串）：v2 剧本按台词量逐镜设定 seconds，否则用项目默认。"""
+    try:
+        sec = int(round(float(scene.get("seconds") or default)))
+    except (TypeError, ValueError):
+        sec = int(default)
+    return str(min(12, max(4, sec)))
+
+
+def _scene_lines(scene: dict) -> list:
+    """统一取本镜台词：v2 剧本用 lines（含 type: os/dialogue/shout），旧剧本用 dialogue（视为对白）。"""
+    if scene.get("lines"):
+        return [l for l in scene["lines"] if (l.get("text") or "").strip()]
+    return [{"type": "dialogue", "character": d.get("character", ""), "text": d.get("text", "")}
+            for d in (scene.get("dialogue") or []) if (d.get("text") or "").strip()]
+
+
+def pick_storyboard_ref(images: list[str]) -> str | None:
+    """分镜参考图：优先角色三视图（{cid}_sheet.png，正/侧/背、纯灰底），没有再用全身立绘。
+
+    全身立绘是正面站姿、带场景背景，图生图时会被当成构图模板——分镜几乎都画成正面站桩、连背景一起照搬
+    （docs/漫剧剧本规则.md 第 7c 条，2026-11-30 对比实验）。三视图没有场景，也给了背面，模型只取长相和服装。
+    """
+    existing = [img for img in images if pathlib.Path(img).exists()]
+    return (next((img for img in existing if "_sheet" in pathlib.Path(img).name), None)
+            or next((img for img in existing if "full" in pathlib.Path(img).name), None))
+
+
+def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool) -> str:
+    """分镜关键帧提示词（批量 generate_storyboard 与 server 单镜接口共用）。
+
+    v2 剧本有 keyframe（起始画面）时只画起始画面——分镜图就是视频第一帧，
+    必须是本镜动作的起点（避免"已在终点、视频只能原地空演"的问题）。
+    """
+    quality_tags = style_info.get("quality", "masterpiece, best quality")
+    negative_tags = style_info.get("negative", "")
+    avoid_hint = f" avoid: {negative_tags}" if negative_tags else ""
+    subject = scene.get("keyframe") or scene.get("action", "")
+    blocking = scene.get("blocking", "")
+    visual = scene.get("visual", "")
+
+    # 角色一致性约束：只锁长相和服装；姿势、朝向、构图按文字来，不照搬参考图（规则 7c）
+    consistency_hint = ""
+    if has_refs:
+        consistency_hint = (
+            "，画面中角色外观必须与参考图严格一致，"
+            "发型、服饰、五官与配色不得改变，保持同一角色形象；"
+            "参考图只用来确定人物的长相、发型和服装，人物的姿势、朝向、景别、机位、构图和背景"
+            "全部按文字描述来画，不要照搬参考图里的站姿、正面朝向和构图"
+        )
+    # 主体和机位放最前面：画风前缀很长，排在前面时会冲淡姿势和朝向描述
+    parts = [
+        f"画面主体（定格瞬间）：{subject}",
+        f"镜头语言：{scene.get('camera', '')}",
+        f"场景：{scene.get('location', '')}，{scene.get('time', '')}",
+    ]
+    if visual:
+        parts.append(f"视觉细节：{visual}")
+    if blocking:
+        parts.append(f"人物站位与构图：{blocking}")
+    parts += [
+        f"{style_info['prefix']}",
+        "景深层次，前中后景分明",
+        f"{scene.get('mood', '')}氛围，{style_info['lighting']}，{style_info['palette']}",
+        "cinematic composition，dramatic lighting，画面中不要出现任何文字",
+    ]
+    # 构建提示词——层次化：主体→镜头→环境→细节→站位→风格→氛围→品质
+    if has_refs:
+        avoid_hint += ", symmetrical frontal standing pose, character lineup"
+    return "，".join(parts) + f"{consistency_hint}，{quality_tags}{avoid_hint}"
+
+
+def build_video_prompt(scene: dict, style_info: dict,
+                       characters: list[dict] | None = None) -> str:
+    """图生视频提示词（批量 generate_videos 与 server 单镜接口共用）。
+
+    characters：剧本 characters 列表。传入时把本镜出场角色的外观描述写进提示词，
+    防止视频中角色转身/大动作后服装发型漂移（视频模型只看首帧，看不到角色卡）。
+    v2 剧本：motion（按秒节拍的实时动作）+ lines（os 画外内心独白 / dialogue 开口对白 / shout 喝声）。
+    """
+    quality_tags = style_info.get("quality", "cinematic quality")
+    v2 = bool(scene.get("motion"))
+    action = scene.get("motion") or scene.get("action", "")
+    visual = scene.get('visual', '')
+    blocking = scene.get('blocking', '')
+    camera = scene.get('camera', '')
+    mood = scene.get('mood', '')
+    location = scene.get('location', '')
+    by_id = {c.get("id"): c for c in (characters or [])}
+    appearance = ""
+    if by_id:
+        descs = [f"{by_id[cid].get('name', cid)}：{by_id[cid].get('visual', '')}"
+                 for cid in scene.get("characters", []) if cid in by_id]
+        if descs:
+            appearance = "角色外观全程保持不变——" + "；".join(descs) + "，"
+
+    # 台词写进视频提示词：Agnes Video 2.5 会生成口型同步的人声（实测 S04 嘴型完全对上）。
+    # 角色 voice 字段（若有）在每个镜头都带上，尽量保持同一角色跨镜头音色一致。
+    speech_parts = []
+    voiced = set()  # 声音描述只在角色本镜第一次出声时写一次
+    for ln in _scene_lines(scene):
+        text = ln["text"].strip()
+        cid = ln.get("character", "")
+        if cid == "N":  # 旁白不是画面内人物，不驱动口型
+            continue
+        ch = by_id.get(cid, {})
+        name = ch.get("name", cid)
+        voice = (ch.get("voice") or "").strip()
+        voice_hint = f"（{voice}）" if (voice and cid not in voiced) else ""
+        voiced.add(cid)
+        kind = ln.get("type", "dialogue")
+        if kind == "os":
+            if cid in (scene.get("characters") or []):
+                speech_parts.append(f"{name}没有开口、嘴唇紧闭，画外传来{name}本人的内心独白{voice_hint}：「{text}」")
+            else:  # 说 OS 的人不在画面里：只写画外音，避免模型把他画进来
+                speech_parts.append(f"画外传来{name}的内心独白（{name}不在画面中）{voice_hint}：「{text}」")
+        elif kind == "shout":
+            speech_parts.append(f"{name}短促地发出一声：「{text}」")
+        else:
+            speech_parts.append(f"{name}开口{voice_hint}用中文说：「{text}」，嘴唇随说话自然开合")
+    speech = ""
+    if speech_parts:
+        speech = "；".join(speech_parts) + "。"
+        if len(speech_parts) > 1:
+            speech += "以上台词按顺序依次出现，一句接一句，节奏紧凑。"
+    # 背景音乐交给剪辑器统一铺整轨，避免每个镜头各自生成不同的音乐
+    sound_hint = "音频只包含人声与画面中的环境音效，不要背景音乐，"
+    # v2：实时速度、去掉"顺滑/电影感"等会把动作拖慢的措辞
+    motion_hint = ("real-time speed, quick decisive movements, no slow motion，"
+                   if v2 else "smooth fluid motion，natural character movement，")
+
+    head = [speech, f"{action}"]
+    if visual:
+        head.append(f"{visual}")
+    if blocking:
+        head.append(f"人物站位与构图：{blocking}")
+    head.append(camera)
+    return (
+        "，".join(x for x in head if x) + "，"
+        f"{appearance}"
+        f"{motion_hint}"
+        f"hair and clothing dynamics，"
+        f"keep the character's appearance strictly identical to the reference frame: "
+        f"same hairstyle, outfit, and facial features,"
+        f"{mood}氛围，{location}，"
+        f"{sound_hint}"
+        f"{'professional quality' if v2 else 'cinematic animation，professional quality'}，{quality_tags}"
+    )
+
+
 def generate_storyboard(client: AgnesClient, script: dict, style: str,
                         char_manifest: dict, sb_dir: pathlib.Path,
                         cp: Checkpoint, rate_limiter: RateLimiter,
@@ -600,32 +750,16 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
             manifest[sid] = old_manifest.get(sid) or {"path": str(out_path), "prompt": ""}
             continue
 
-        quality_tags = style_info.get("quality", "masterpiece, best quality")
-        negative_tags = style_info.get("negative", "")
-        avoid_hint = f" avoid: {negative_tags}" if negative_tags else ""
-        blocking = scene.get("blocking", "")
-        visual = scene.get("visual", "")
-
-        # 收集该镜出场角色的参考图（优先全身立绘），用于锁定角色外观一致性
+        # 收集该镜出场角色的参考图（优先三视图，其次全身立绘），用于锁定角色外观一致性
         ref_images = []
         missing = []
         for cid in scene.get("characters", []):
-            if cid in char_manifest:
-                imgs = char_manifest[cid].get("images", [])
-                for img in imgs:
-                    if "full" in img:
-                        ref_images.append(img)
-                        break
-                if len(ref_images) >= 4:
-                    break
-
-        # 角色一致性约束：画面中角色外观必须与参考图严格一致
-        consistency_hint = ""
-        if ref_images:
-            consistency_hint = (
-                "，画面中角色外观必须与参考图严格一致，"
-                "发型、服饰、五官与配色不得改变，保持同一角色形象"
-            )
+            full = pick_storyboard_ref((char_manifest.get(cid) or {}).get("images", []))
+            if full:
+                if len(ref_images) < 4:
+                    ref_images.append(full)
+            else:
+                missing.append(cid)
 
         prompt = build_storyboard_prompt(scene, style_info, bool(ref_images))
         if missing:
