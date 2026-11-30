@@ -716,18 +716,32 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
 
 <!-- Settings Modal -->
 <div class="modal-overlay" id="modal-settings">
-  <div class="modal">
+  <div class="modal modal-settings">
     <h2>⚙️ 设置</h2>
     <div class="form-group">
-      <label>Agnes API Key</label>
-      <input id="cfg-apikey" type="password" placeholder="sk-...">
+      <label>主 Key（Agnes API Key）</label>
+      <div class="key-hint">单镜重做、出图、写剧本只用主 Key；批量视频时它也参与并发。</div>
+      <div id="cfg-mainkey"></div>
+      <div class="key-add">
+        <input id="cfg-apikey" type="password" placeholder="替换主 Key：sk-...（留空不修改）">
+        <button class="btn-primary" onclick="saveSettings()">保存</button>
+      </div>
     </div>
-    <div style="display:flex; gap:8px; margin-top:12px">
-      <button class="btn-primary" onclick="saveSettings()">保存</button>
-      <button class="btn-secondary" onclick="testApiKey()">测试</button>
-      <button class="btn-secondary" onclick="closeModal('modal-settings')">取消</button>
+    <div class="form-group">
+      <label>额外 Key（批量视频轮转并发）</label>
+      <div class="key-hint">
+        「生成全部视频」时每个 Key 开一个线程、共抢镜头队列，编号和日志里的 [Key#n] 一致。
+      </div>
+      <div id="cfg-keylist" class="key-list"></div>
+      <div class="key-add">
+        <input id="cfg-extrakey" type="password" placeholder="再加一个 Key：sk-...">
+        <button class="btn-secondary" onclick="addExtraKey()">添加</button>
+      </div>
     </div>
-    <div id="settings-msg" style="margin-top:8px; font-size:13px"></div>
+    <div class="settings-foot">
+      <div id="settings-msg"></div>
+      <button class="btn-secondary" onclick="closeModal('modal-settings')">关闭</button>
+    </div>
   </div>
 </div>
 
@@ -977,27 +991,77 @@ function switchTab(idx) {
 function openModal(id) { document.getElementById(id).classList.add('show'); }
 function closeModal(id) { document.getElementById(id).classList.remove('show'); }
 
-function openSettingsModal() {
-  api('/api/config').then(cfg => {
-    document.getElementById('cfg-apikey').value = '';
-    document.getElementById('settings-msg').textContent = cfg.has_key ? '✅ 已配置 API Key' : '⚠️ 未配置';
-    openModal('modal-settings');
+function renderKeyList(rows) {
+  const mainBox = document.getElementById('cfg-mainkey');
+  const box = document.getElementById('cfg-keylist');
+  mainBox.innerHTML = ''; box.innerHTML = '';
+  const usable = rows.filter(r => !r.dup).length;
+  const main = rows.find(r => r.role === 'main');
+  const extras = rows.filter(r => r.role !== 'main');
+  if (!main) mainBox.innerHTML = '<div class="key-empty">还没有主 Key，在下面填入后保存</div>';
+  if (!extras.length) box.innerHTML = '<div class="key-empty">没有额外 Key，只用主 Key 单线程跑</div>';
+  rows.forEach(r => {
+    const row = document.createElement('div');
+    row.className = 'key-row' + (r.dup ? ' dup' : '') + (r.role === 'main' ? ' main' : '');
+    const tag = r.dup ? '重复/空，不使用' : (r.role === 'main' ? (r.from_config ? '主 Key' : '主 Key · 环境变量') : '额外');
+    // 掩码里一长串 * 没信息量，压成 …
+    const short = (r.masked || '').replace(/\*{3,}/g, '…');
+    row.innerHTML = `<b class="key-label">${r.label || '—'}</b><code class="key-mask" title="${r.masked}">${short}</code>`
+      + `<span class="key-tag">${tag}</span><span class="km"></span>`;
+    const test = document.createElement('button');
+    test.className = 'btn-secondary'; test.textContent = '测试';
+    test.onclick = () => {
+      const m = row.querySelector('.km'); m.textContent = '…';
+      const body = r.role === 'extra' ? { extra_index: r.extra_index } : {};
+      api('/api/config/test', { method: 'POST', body }).then(x => { m.textContent = x.ok ? '✅' : '❌'; m.title = x.ok ? '' : x.error; })
+        .catch(e => { m.textContent = '❌'; m.title = e.message; });
+    };
+    row.appendChild(test);
+    if (r.role === 'extra') {
+      const del = document.createElement('button');
+      del.className = 'btn-secondary'; del.textContent = '删除';
+      del.onclick = () => {
+        if (!confirm(`删除 ${r.label || ''} ${r.masked}？`)) return;
+        api('/api/config', { method: 'POST', body: { remove_extra_index: r.extra_index } })
+          .then(refreshSettings).catch(e => { document.getElementById('settings-msg').textContent = '❌ ' + e.message; });
+      };
+      row.appendChild(del);
+    }
+    (r.role === 'main' ? mainBox : box).appendChild(row);
   });
+  document.getElementById('settings-msg').textContent = usable > 1 ? `✅ 批量视频将用 ${usable} 个 Key 并发` : (usable ? '✅ 已配置 API Key（单 Key）' : '⚠️ 未配置');
+}
+
+function refreshSettings() {
+  return api('/api/config').then(cfg => renderKeyList(cfg.video_keys || []));
+}
+
+function openSettingsModal() {
+  document.getElementById('cfg-apikey').value = '';
+  document.getElementById('cfg-extrakey').value = '';
+  refreshSettings().then(() => openModal('modal-settings'));
 }
 
 function saveSettings() {
   const key = document.getElementById('cfg-apikey').value.trim();
+  // 留空不提交：以前空值会把主 Key 删掉
+  if (!key) { document.getElementById('settings-msg').textContent = '主 Key 没有改动'; return; }
   api('/api/config', { method: 'POST', body: { AGNES_API_KEY: key } }).then(() => {
-    document.getElementById('settings-msg').textContent = '✅ 已保存';
-  });
+    document.getElementById('cfg-apikey').value = '';
+    return refreshSettings();
+  }).then(() => { document.getElementById('settings-msg').textContent = '✅ 已保存'; });
 }
 
-function testApiKey() {
-  document.getElementById('settings-msg').textContent = '测试中...';
-  api('/api/config/test', { method: 'POST' }).then(r => {
-    document.getElementById('settings-msg').textContent = r.ok ? '✅ API Key 有效' : '❌ ' + r.error;
+function addExtraKey() {
+  const inp = document.getElementById('cfg-extrakey');
+  const key = inp.value.trim();
+  if (!key) return;
+  api('/api/config', { method: 'POST', body: { add_extra_key: key } }).then(() => {
+    inp.value = '';
+    return refreshSettings();
   }).catch(e => { document.getElementById('settings-msg').textContent = '❌ ' + e.message; });
 }
+
 
 function openNewProjectModal() {
   document.getElementById('np-theme').value = '';

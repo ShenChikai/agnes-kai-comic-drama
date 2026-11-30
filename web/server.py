@@ -2077,6 +2077,32 @@ def api_list_jobs():
 
 
 # ============================================================
+def _mask_key(k: str) -> str:
+    return k[:4] + "*" * (len(k) - 8) + k[-4:] if len(k) > 8 else "****"
+
+
+def _video_key_rows(cfg: dict) -> list:
+    """按 get_video_clients 的顺序列出所有 Key（额外 Key 在前、主 Key 最后），编号与日志 [Key#n] 一致。
+    额外 Key 带 extra_index（在 AGNES_API_KEYS_EXTRA 里的下标，删除时用）；与主 Key 或前面重复的标 dup，批量时不会用到。"""
+    main = get_env()["AGNES_API_KEY"]
+    seen = {main} if main else set()
+    rows = []
+    for i, k in enumerate(cfg.get("AGNES_API_KEYS_EXTRA") or []):
+        k = (k or "").strip()
+        dup = (not k) or k in seen
+        seen.add(k)
+        rows.append({"role": "extra", "extra_index": i, "masked": _mask_key(k) if k else "(空)", "dup": dup})
+    if main:
+        rows.append({"role": "main", "masked": _mask_key(main), "dup": False,
+                     "from_config": bool(cfg.get("AGNES_API_KEY"))})
+    n = 0
+    for r in rows:
+        if not r["dup"]:
+            n += 1
+            r["label"] = f"Key#{n}"
+    return rows
+
+
 # 路由 — 配置接口
 # ============================================================
 
@@ -2084,13 +2110,12 @@ def api_list_jobs():
 def api_get_config():
     cfg = load_config()
     api_key = cfg.get("AGNES_API_KEY", "")
-    masked = ""
-    if api_key:
-        masked = api_key[:4] + "*" * (len(api_key) - 8) + api_key[-4:] if len(api_key) > 8 else "****"
+    masked = _mask_key(api_key) if api_key else ""
     resend_key = cfg.get("RESEND_API_KEY", "")
     resend_masked = ""
     if resend_key:
         resend_masked = resend_key[:6] + "*" * (len(resend_key) - 10) + resend_key[-4:] if len(resend_key) > 10 else "****"
+        "video_keys": _video_key_rows(cfg),
     return jsonify({
         "AGNES_API_KEY": masked,
         "has_key": bool(api_key),
@@ -2107,6 +2132,27 @@ def api_set_config():
     if "AGNES_API_KEY" in body:
         key = body["AGNES_API_KEY"].strip()
         if key:
+    # 额外 Key 在页面上只显示打码值，所以不整体回写列表，只支持「加一个」「按下标删一个」
+    extra = [k for k in (cfg.get("AGNES_API_KEYS_EXTRA") or [])]
+    if "remove_extra_index" in body:
+        try:
+            i = int(body["remove_extra_index"])
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "remove_extra_index 无效"}), 400
+        if not 0 <= i < len(extra):
+            return jsonify({"ok": False, "error": "要删除的 Key 不存在（页面可能过期，请刷新）"}), 400
+        extra.pop(i)
+    if "add_extra_key" in body:
+        k = (body["add_extra_key"] or "").strip()
+        if k:
+            if k == cfg.get("AGNES_API_KEY", "") or k in extra:
+                return jsonify({"ok": False, "error": "这个 Key 已经在列表里了"}), 400
+            extra.append(k)
+    if "remove_extra_index" in body or "add_extra_key" in body:
+        if extra:
+            cfg["AGNES_API_KEYS_EXTRA"] = extra
+        else:
+            cfg.pop("AGNES_API_KEYS_EXTRA", None)
             cfg["AGNES_API_KEY"] = key
         else:
             cfg.pop("AGNES_API_KEY", None)
@@ -2124,8 +2170,14 @@ def api_set_config():
 
 @app.route("/api/config/test", methods=["POST"])
 def api_test_config():
-    env = get_env()
-    api_key = env.get("AGNES_API_KEY", "")
+    body = request.get_json(force=True, silent=True) or {}
+    api_key = get_env().get("AGNES_API_KEY", "")
+    if "extra_index" in body:  # 测某一个额外 Key
+        extra = load_config().get("AGNES_API_KEYS_EXTRA") or []
+        try:
+            api_key = (extra[int(body["extra_index"])] or "").strip()
+        except (TypeError, ValueError, IndexError):
+            return jsonify({"ok": False, "error": "Key 不存在（页面可能过期，请刷新）"})
     if not api_key:
         return jsonify({"ok": False, "error": "未配置 API KEY"})
     try:
