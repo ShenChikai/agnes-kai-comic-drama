@@ -467,6 +467,14 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
   box-shadow: 0 0 12px var(--accent-glow);
   transition: width 0.5s ease;
 }
+/* 开关（原声 / 竖屏） */
+.switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; color: var(--text-secondary); user-select: none; }
+.switch input[type="checkbox"] { appearance: none; -webkit-appearance: none; width: 36px; height: 20px; padding: 0; margin: 0; border: none; border-radius: 10px; background: var(--border); position: relative; cursor: pointer; flex-shrink: 0; transition: background .2s; }
+.switch input[type="checkbox"]::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .2s; box-shadow: 0 1px 2px rgba(0,0,0,.3); }
+.switch input[type="checkbox"]:checked { background: var(--accent); }
+.switch input[type="checkbox"]:checked::after { left: 18px; }
+.switch b { color: var(--text-primary, inherit); font-weight: 600; }
+.toggle-row { display: flex; gap: 20px; flex-wrap: wrap; align-items: center; margin: 4px 0 8px; }
 </style>
 <link rel="stylesheet" href="/sidebar.css">
 </head>
@@ -557,7 +565,7 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
           <div class="form-group" style="max-width:150px">
             <label>风格</label>
             <select id="s-style">
-              <option>三渲二国风</option><option>水墨</option><option>赛博朋克</option><option>日系动漫</option>
+              <option>三渲二国风</option><option>水墨</option><option>赛博朋克</option><option>日系动漫</option><option>古风权谋写实</option>
             </select>
           </div>
           <div class="form-group" style="max-width:120px">
@@ -586,6 +594,16 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
           <div class="form-group" style="max-width:80px; display:flex; align-items:flex-end">
             <button class="btn-primary" id="btn-gen-script" onclick="generateScript()">✨ 生成脚本</button>
           </div>
+        </div>
+        <div class="toggle-row">
+          <label class="switch" title="开：保留 Agnes 视频自带的人声与音效（口型同步）；关：edge-tts 配音 + 合成环境音">
+            <input type="checkbox" class="meta-toggle" data-key="audio_mode" data-on="native" data-off="tts" checked onchange="setMetaToggle(this)">
+            <b>🎙️ 视频原声</b> 人声+音效，口型同步
+          </label>
+          <label class="switch" title="开：竖屏 9:16；关：横屏 16:9。决定角色卡/分镜尺寸，视频画幅跟随分镜">
+            <input type="checkbox" class="meta-toggle" data-key="aspect" data-on="portrait" data-off="landscape" checked onchange="setMetaToggle(this)">
+            <b>📱 竖屏 9:16</b> 关闭为横屏 16:9
+          </label>
         </div>
       </div>
 
@@ -647,6 +665,10 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
         <button class="btn-primary" id="btn-gen-all-vid" onclick="generateAllVideos()">📹 生成视频</button>
         <button class="btn-success" id="btn-render" onclick="renderFinal()">🎬 拼接成片</button>
         <span style="flex:1"></span>
+        <label class="switch" title="开：成片保留 Agnes 视频原声（人声+音效）；关：edge-tts 配音 + 合成环境音">
+          <input type="checkbox" class="meta-toggle" data-key="audio_mode" data-on="native" data-off="tts" checked onchange="setMetaToggle(this)">
+          <b>🎙️ 视频原声</b>
+        </label>
         <label style="display:flex; align-items:center; gap:4px; font-size:13px; color:var(--text-secondary)">
           <input type="checkbox" id="prod-tts" checked> TTS
         </label>
@@ -701,7 +723,7 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
       <div class="form-group">
         <label>风格</label>
         <select id="np-style">
-          <option>三渲二国风</option><option>水墨</option><option>赛博朋克</option><option>日系动漫</option>
+          <option>三渲二国风</option><option>水墨</option><option>赛博朋克</option><option>日系动漫</option><option>古风权谋写实</option>
         </select>
       </div>
       <div class="form-group">
@@ -727,6 +749,14 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
         <input id="np-scenecount" type="number" value="3" min="1" max="20">
         <div class="form-hint" id="np-scenecount-hint"></div>
       </div>
+    </div>
+    <div class="toggle-row">
+      <label class="switch" title="开：保留 Agnes 视频自带的人声与音效（口型同步）；关：edge-tts 配音 + 合成环境音">
+        <input type="checkbox" id="np-native-audio" checked> <b>🎙️ 视频原声</b> 人声+音效，口型同步
+      </label>
+      <label class="switch" title="开：竖屏 9:16（手机短视频）；关：横屏 16:9">
+        <input type="checkbox" id="np-portrait" checked> <b>📱 竖屏 9:16</b> 关闭为横屏 16:9
+      </label>
     </div>
     <div class="form-group">
       <label>接收邮箱 <span style="color:var(--text-secondary); font-size:12px">（可选，生成完毕后将视频发送到邮箱）</span></label>
@@ -808,7 +838,7 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
       <div class="form-group">
         <label>风格</label>
         <select id="auto-style">
-          <option>三渲二国风</option><option>水墨</option><option>赛博朋克</option><option>日系动漫</option>
+          <option>三渲二国风</option><option>水墨</option><option>赛博朋克</option><option>日系动漫</option><option>古风权谋写实</option>
         </select>
       </div>
       <div class="form-group">
@@ -996,6 +1026,8 @@ async function createProject() {
     email: document.getElementById('np-email').value.trim(),
     enable_tts: true,
     enable_sfx: true,
+    audio_mode: document.getElementById('np-native-audio').checked ? 'native' : 'tts',
+    aspect: document.getElementById('np-portrait').checked ? 'portrait' : 'landscape',
   };
   try {
     const proj = await api('/api/projects', { method: 'POST', body });
@@ -1028,6 +1060,7 @@ async function loadProject(projectId) {
     const nScenes = meta.n_scenes || calcSceneCount(meta.duration || 15, meta.scene_duration || 5);
     document.getElementById('s-scene-count').value = nScenes;
     document.getElementById('s-scene-count-hint').textContent = `= ${(meta.duration || 15)}s / ${meta.scene_duration || 5}s = ${nScenes} 镜头`;
+    syncMetaToggles();
 
     if (script) {
       renderScriptEditor();
@@ -1037,6 +1070,35 @@ async function loadProject(projectId) {
 
     switchTab(0);
   } catch (e) { alert('加载失败：' + e.message); }
+}
+
+// ===== 项目开关（原声 / 竖屏）：未设置时按默认 = 开（native / portrait），与后端一致 =====
+function syncMetaToggles() {
+  document.querySelectorAll('.meta-toggle').forEach(el => {
+    const v = (meta || {})[el.dataset.key];
+    el.checked = (v === undefined || v === null || v === '') ? true : v === el.dataset.on;
+  });
+}
+
+async function setMetaToggle(el) {
+  if (!currentProject) { syncMetaToggles(); return; }
+  const key = el.dataset.key;
+  const value = el.checked ? el.dataset.on : el.dataset.off;
+  if (key === 'aspect') {
+    const hasImages = !!(meta && (meta.has_characters || meta.has_storyboard)) ||
+      document.querySelectorAll('#timeline img, .char-card img').length > 0;
+    if (hasImages && !confirm('切换画幅只影响之后生成的角色卡和分镜。\n已生成的角色卡/分镜需要重新生成，视频画幅才会改变。\n确定切换？')) {
+      syncMetaToggles();
+      return;
+    }
+  }
+  try {
+    await api(`/api/projects/${currentProject}/meta`, { method: 'PUT', body: { [key]: value } });
+    meta = { ...(meta || {}), [key]: value };
+  } catch (e) {
+    alert('保存失败：' + e.message);
+  }
+  syncMetaToggles();
 }
 
 async function deleteProject(projectId) {
@@ -1696,22 +1758,34 @@ function pollAutoJob(jobId) {
 function pollJob(jobId, panelId, onComplete) {
   const panel = document.getElementById(panelId);
   panel.style.display = '';
-  panel.innerHTML = '<div class="job-status"><div class="spinner"></div> 执行中...</div><div class="job-logs" id="job-logs"></div>';
+  panel.innerHTML = '<div class="job-status"><div class="spinner"></div> <span class="job-status-text">执行中...</span></div><div class="job-logs"></div>';
+  const statusEl = panel.querySelector('.job-status-text');
+  const logsEl = panel.querySelector('.job-logs');
+  const t0 = Date.now();
+  const fmt = ms => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+
+  // 实时日志：固定高度滚动；停在底部时自动跟随新日志，用户上翻查看时不打扰
+  const renderLogs = (logs) => {
+    const atBottom = logsEl.scrollHeight - logsEl.scrollTop - logsEl.clientHeight < 24;
+    logsEl.textContent = logs.join('\n');
+    if (atBottom) logsEl.scrollTop = logsEl.scrollHeight;
+  };
 
   const interval = setInterval(async () => {
     try {
       const job = await api(`/api/jobs/${jobId}`);
       const logs = job.logs || [];
-      const logsEl = document.getElementById('job-logs');
-      if (logsEl) logsEl.textContent = logs.join('\n');
+      renderLogs(logs);
+      if (statusEl) statusEl.textContent = `执行中... 已用 ${fmt(Date.now() - t0)}`;
 
-      if (job.status === 'done') {
+      if (job.status === 'done' || job.status === 'failed') {
         clearInterval(interval);
-        panel.innerHTML = `<div class="job-status" style="color:var(--success)">✅ 完成</div><div class="job-logs">${logs.join('\n')}</div>`;
-        if (onComplete) onComplete();
-      } else if (job.status === 'failed') {
-        clearInterval(interval);
-        panel.innerHTML = `<div class="job-status" style="color:var(--error)">❌ 失败</div><div class="job-logs">${logs.join('\n')}</div>`;
+        const ok = job.status === 'done';
+        const st = panel.querySelector('.job-status');
+        st.style.color = ok ? 'var(--success)' : 'var(--error)';
+        st.textContent = `${ok ? '✅ 完成' : '❌ 失败'}（用时 ${fmt(Date.now() - t0)}）`;
+        logsEl.scrollTop = logsEl.scrollHeight;
+        if (ok && onComplete) onComplete();
       }
     } catch (e) {
       clearInterval(interval);

@@ -22,12 +22,61 @@ import requests
 
 
 BASE_URL = "https://apihub.agnes-ai.com/v1"
-TIMEOUT_CHAT = 180  # 剧本生成等长输出需要更长超时
+TIMEOUT_CHAT = 600  # 剧本生成等长输出需要更长超时（18 镜精细剧本约 1 万+ 字 JSON，非流式需等整段生成完）
 TIMEOUT_IMAGE = 180  # 图像生成可能较慢
 TIMEOUT_VIDEO_SUBMIT = 180
 TIMEOUT_VIDEO_POLL = 20
-POLL_INTERVAL = 5  # 秒
-POLL_TIMEOUT = 900  # 15 分钟
+POLL_INTERVAL = 10  # 秒（免费 20 RPM，串行轮询每分钟 6 次）
+POLL_TIMEOUT = 1800  # 30 分钟（实测免费队列排队可超过 5 分钟）
+DEFAULT_VIDEO_MODEL = "agnes-video-2.5-flash"  # agnes-video-v2.0 已下线；2.5-flash 限时免费，仅支持 720P
+VIDEO_SUBMIT_RETRY_WINDOW = 1800  # 提交遇到队列满(503)/限流(429)时最多重试 30 分钟
+# 提交被拒（503 video_queue_full）时的重试频率（次/分钟），可用环境变量 AGNES_VIDEO_SUBMIT_RPM 覆盖。
+# 实测（2026-11-29）：被拒的提交不触发限流（~50 次/分无 429、无限流响应头），重试越勤越容易抢到空位；
+# 状态查询另有独立限流（"too many video status queries"，Retry-After 2s），不受此参数影响。
+VIDEO_SUBMIT_RPM = max(1.0, float(os.environ.get("AGNES_VIDEO_SUBMIT_RPM", "6")))
+VIDEO_SUBMIT_RETRY_WAIT = round(60 / VIDEO_SUBMIT_RPM, 1)
+
+
+def _verify_image(path: pathlib.Path) -> None:
+    """校验图片文件可完整解码；损坏则抛异常。无 Pillow 时只做最基本的非空检查。"""
+    if not path.exists() or path.stat().st_size == 0:
+        raise RuntimeError(f"图片文件为空：{path}")
+    try:
+        from PIL import Image
+    except ImportError:
+        return
+    with Image.open(path) as im:
+        im.load()
+
+
+def download_image(url: str, out_path: str | pathlib.Path, retries: int = 3) -> pathlib.Path:
+    """下载图片：先写到唯一的临时文件 → 校验可解码 → 原子替换为目标文件。
+
+    避免两个任务同时写同一文件导致内容交错损坏（曾导致 C1_full.png 损坏、
+    所有含该角色的分镜退化为无参考图生成）。校验失败自动重下。
+    """
+    import uuid
+    out = pathlib.Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    last_err = None
+    for attempt in range(retries):
+        tmp = out.with_name(f".{out.stem}.{uuid.uuid4().hex[:8]}.part")
+        try:
+            r = requests.get(url, stream=True, timeout=120)
+            r.raise_for_status()
+            with open(tmp, "wb") as f:
+                for chunk in r.iter_content(8192):
+                    f.write(chunk)
+            _verify_image(tmp)
+            os.replace(tmp, out)
+            return out
+        except Exception as e:
+            last_err = e
+            tmp.unlink(missing_ok=True)
+            if attempt < retries - 1:
+                print(f"  ⚠️ 图片下载/校验失败（{attempt+1}/{retries}）：{e}，重试...")
+                time.sleep(3)
+    raise RuntimeError(f"图片下载 {retries} 次均失败：{last_err}")
 
 
 class AgnesClient:
@@ -50,7 +99,7 @@ class AgnesClient:
     def chat(
         self,
         messages: list[dict],
-        model: str = "agnes-2.0-flash",
+        model: str = "agnes-3.0-flash",  # agnes-2.0-flash 已下线
         temperature: float = 0.8,
         max_tokens: int = 8192,
         enable_thinking: bool | None = None,
@@ -120,29 +169,27 @@ class AgnesClient:
         extra_body: dict = {}
         if reference_images:
             # 支持本地文件路径 → data URI 自动转换，并自动压缩到上限内（保留角色一致性）
-            urls = [self._fit_reference_image(self._to_data_uri_or_url(img))
-                    for img in reference_images]
-            # 限制总大小：单张 ≤ 800KB，总计 ≤ 1.5MB（避免 413/400）
+            # 限制总大小：单张 ≤ 800KB，总计 ≤ 1.5MB（避免 413/400）；多张参考图时按张数分摊压缩目标，
+            # 保证每个出场角色的参考图都能放进去。
             MAX_SINGLE = 800 * 1024
             MAX_TOTAL = 1500 * 1024
+            per_ref = min(750 * 1024, (MAX_TOTAL - 50 * 1024) // len(reference_images))
+            urls = [self._fit_reference_image(self._to_data_uri_or_url(img), max_bytes=per_ref)
+                    for img in reference_images]
             filtered = []
             total = 0
-            for u in urls:
+            for img, u in zip(reference_images, urls):
                 # 计算 data URI 中 payload 的实际字节数（兼容 png/jpeg 前缀）
                 prefix_len = u.find(",") + 1 if u.startswith("data:") else 0
                 size = len(u) - prefix_len
-                if size > MAX_SINGLE:
-                    print(f"  ⚠️ 参考图压缩后仍超上限（{size // 1024}KB），跳过")
-                    continue
-                if total + size > MAX_TOTAL and filtered:
-                    print(f"  ⚠️ 已达参考图总大小上限，跳过剩余参考图")
-                    break
+                # 参考图放不进去时直接失败，不再静默退化为文生图（否则会生成出错误的角色）
+                if size > MAX_SINGLE or total + size > MAX_TOTAL:
+                    raise RuntimeError(
+                        f"参考图压缩后仍超上限（{size // 1024}KB，累计 {(total + size) // 1024}KB）：{str(img)[:120]}。"
+                        "为避免生成错误的角色，已中止本次生图。")
                 filtered.append(u)
                 total += size
-            if filtered:
-                extra_body["image"] = filtered
-            else:
-                print("  ⚠️ 所有参考图均超限被跳过，退化文生图")
+            extra_body["image"] = filtered
 
         # response_format 必须放在 extra_body 中
         if response_format == "b64_json":
@@ -220,12 +267,8 @@ class AgnesClient:
         )
 
         if response_format == "url":
-            # 下载图片
-            r = requests.get(result, stream=True, timeout=120)
-            r.raise_for_status()
-            with open(out, "wb") as f:
-                for chunk in r.iter_content(8192):
-                    f.write(chunk)
+            # 下载图片（临时文件 + 校验 + 原子替换）
+            download_image(result, out)
         else:
             # Base64 解码保存
             img_data = base64.b64decode(result)
@@ -238,57 +281,69 @@ class AgnesClient:
     def submit_video(
         self,
         prompt: str,
-        model: str = "agnes-video-v2.0",
-        image: str | None = None,           # 图生视频：单张图片 URL
-        reference_images: list[str] | None = None,  # 多图/关键帧
-        mode: str | None = None,             # "keyframes"
-        height: int = 768,
-        width: int = 1152,
-        num_frames: int = 121,
-        frame_rate: int = 24,
+        model: str = DEFAULT_VIDEO_MODEL,
+        first_frame: str | None = None,      # 首帧图片 URL（必须公网可访问，不支持本地路径/data URI）
+        last_frame: str | None = None,       # 尾帧图片 URL（可选）
+        mode: str = "keyframe",              # 2.5 版：text / keyframe / reference
+        seconds: str | int = "5",            # "4"–"12"
+        size: str = "720P",                  # 2.5-flash 仅支持 720P；画幅跟随首帧图片（keyframe 模式不可设 aspect_ratio）
         seed: int | None = None,
-        negative_prompt: str | None = None,
+        retry_window_s: int = VIDEO_SUBMIT_RETRY_WINDOW,
     ) -> tuple[str, str]:
         """
-        提交视频生成任务。
+        提交视频生成任务（Agnes Video 2.5 接口格式）。
         返回 (task_id, video_id)。
         ⚠️ 查询时请用 video_id，不要用 task_id！
+        队列满(503)/限流(429)/5xx 时等待后自动重试；400 等参数错误直接抛出（带服务端原文）。
         """
+        for name, url in (("first_frame", first_frame), ("last_frame", last_frame)):
+            if url and not url.startswith(("http://", "https://")):
+                raise RuntimeError(
+                    f"{name} 必须是公网可访问的图片 URL，收到的是本地路径/非 URL：{url[:120]}。"
+                    "请检查 storyboard/manifest.json 中该镜头是否有 url 字段（可单镜重画分镜以重新获得 URL）。"
+                )
+        if mode == "keyframe" and not (first_frame or last_frame):
+            raise RuntimeError("keyframe 模式至少需要 first_frame 或 last_frame")
+
         body: dict = {
             "model": model,
             "prompt": prompt,
-            "height": height,
-            "width": width,
-            "num_frames": num_frames,
-            "frame_rate": frame_rate,
+            "mode": mode,
+            "seconds": str(seconds),
+            "size": size,
         }
-
-        # 图生视频：单张图片用顶层 image 参数
-        if image:
-            body["image"] = image
-
-        # 多图视频/关键帧：用 extra_body.image
-        if reference_images:
-            if "extra_body" not in body:
-                body["extra_body"] = {}
-            body["extra_body"]["image"] = reference_images
-        if mode:
-            if "extra_body" not in body:
-                body["extra_body"] = {}
-            body["extra_body"]["mode"] = mode
-
+        if first_frame:
+            body["first_frame"] = first_frame
+        if last_frame:
+            body["last_frame"] = last_frame
         if seed is not None:
             body["seed"] = seed
-        if negative_prompt:
-            body["negative_prompt"] = negative_prompt
 
-        resp = requests.post(
-            f"{self.base_url}/videos",
-            headers=self.headers,
-            json=body,
-            timeout=TIMEOUT_VIDEO_SUBMIT,
-        )
-        resp.raise_for_status()
+        start = time.time()
+        while True:
+            try:
+                resp = requests.post(
+                    f"{self.base_url}/videos",
+                    headers=self.headers,
+                    json=body,
+                    timeout=TIMEOUT_VIDEO_SUBMIT,
+                )
+            except (requests.exceptions.ReadTimeout, requests.exceptions.ConnectionError) as e:
+                if time.time() - start > retry_window_s:
+                    raise RuntimeError(f"视频提交连接失败且超过重试窗口：{e}")
+                print(f"  ⚠️ 视频提交连接失败：{e}，{VIDEO_SUBMIT_RETRY_WAIT}s 后重试...")
+                time.sleep(VIDEO_SUBMIT_RETRY_WAIT)
+                continue
+            if resp.status_code in (429, 500, 502, 503, 504):
+                if time.time() - start > retry_window_s:
+                    raise RuntimeError(f"视频提交持续失败（HTTP {resp.status_code}）：{resp.text[:300]}")
+                print(f"  ⏳ 视频队列繁忙（HTTP {resp.status_code}），{VIDEO_SUBMIT_RETRY_WAIT}s 后重试...")
+                time.sleep(VIDEO_SUBMIT_RETRY_WAIT)
+                continue
+            if resp.status_code != 200:
+                raise RuntimeError(f"视频提交失败 HTTP {resp.status_code}：{resp.text[:500]}")
+            break
+
         data = resp.json()
         task_id = data.get("task_id") or data.get("id", "")
         video_id = data.get("video_id", "")
@@ -299,13 +354,15 @@ class AgnesClient:
     def poll_video(
         self,
         video_id: str,
+        model: str = DEFAULT_VIDEO_MODEL,
         timeout_s: int = POLL_TIMEOUT,
         interval_s: int = POLL_INTERVAL,
     ) -> dict:
         """
         用 video_id 轮询视频任务状态。
         ⚠️ 必须用 video_id，不要用 task_id！
-        返回完整响应 dict（含 video_url）。
+        ⚠️ 2.5 版除 text 模式外必须带 model_name，否则查不到。
+        返回完整响应 dict（视频地址在 url 字段）。
         """
         deadline = time.time() + timeout_s
         while time.time() < deadline:
@@ -313,7 +370,7 @@ class AgnesClient:
             try:
                 resp = requests.get(
                     f"{BASE_URL.replace('/v1', '')}/agnesapi",
-                    params={"video_id": video_id},
+                    params={"video_id": video_id, "model_name": model},
                     headers=self.headers,
                     timeout=TIMEOUT_VIDEO_POLL,
                 )
@@ -325,67 +382,116 @@ class AgnesClient:
 
             status = data.get("status", "")
             progress = data.get("progress", 0)
-            print(f"  视频任务状态：{status}，进度：{progress}%")
+            # 只在状态/进度变化时打印；无变化时每 60s 打一次心跳，避免日志刷屏
+            now = time.time()
+            if (status, progress) != getattr(self, "_last_poll_state", None) or \
+                    now - getattr(self, "_last_poll_print", 0) >= 60:
+                print(f"  视频任务状态：{status}，进度：{progress}%")
+                self._last_poll_state = (status, progress)
+                self._last_poll_print = now
 
             if status == "completed":
                 return data
             if status == "failed":
-                error = data.get("error", "未知错误")
+                error = data.get("error") or "未知错误"
+                if isinstance(error, dict):
+                    error = error.get("message", error)
                 raise RuntimeError(f"视频任务失败：{error}，video_id={video_id}")
 
         raise TimeoutError(f"视频任务 {video_id} 超时（{timeout_s}s）")
 
-    def download_video(self, url: str, out_path: pathlib.Path) -> pathlib.Path:
-        """下载视频到本地。"""
+    def download_video(self, url: str, out_path: pathlib.Path, retries: int = 3) -> pathlib.Path:
+        """下载视频到本地：临时文件 → ffprobe 校验可读出时长 → 原子替换。
+
+        "目标文件存在" 因此等价于 "视频完整生成成功"，批量生成可据此安全跳过已完成镜头；
+        下载中断不会留下半截 mp4，重下失败时旧文件（若有）保持不变。
+        """
+        import subprocess
+        import uuid
         out_path = pathlib.Path(out_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         print(f"  下载视频：{url[:80]}...")
-        r = requests.get(url, stream=True, timeout=600)
-        r.raise_for_status()
-        with open(out_path, "wb") as f:
-            for chunk in r.iter_content(8192):
-                f.write(chunk)
-        print(f"  视频已保存：{out_path}")
-        return out_path
+        last_err = None
+        for attempt in range(retries):
+            tmp = out_path.with_name(f".{out_path.stem}.{uuid.uuid4().hex[:8]}.part.mp4")
+            try:
+                r = requests.get(url, stream=True, timeout=600)
+                r.raise_for_status()
+                written = 0
+                with open(tmp, "wb") as f:
+                    for chunk in r.iter_content(8192):
+                        f.write(chunk)
+                        written += len(chunk)
+                # 校验 1：字节数与 Content-Length 一致（防下载中断）
+                expected = int(r.headers.get("Content-Length") or 0)
+                if expected and written != expected:
+                    raise RuntimeError(f"视频下载不完整：{written}/{expected} 字节")
+                # 校验 2：能读出时长，且能真正解码到结尾（mp4 的 moov 在文件头，截断文件也读得出时长）
+                probe = subprocess.run(
+                    ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                     "-of", "csv=p=0", str(tmp)],
+                    capture_output=True, text=True, timeout=60)
+                dur = float(probe.stdout.strip() or 0) if probe.returncode == 0 else 0
+                if dur <= 0:
+                    raise RuntimeError(f"视频文件无法解析：{probe.stderr[-200:]}")
+                tail = subprocess.run(
+                    ["ffmpeg", "-v", "error", "-xerror", "-ss", f"{max(0.0, dur - 0.5):.3f}",
+                     "-i", str(tmp), "-f", "null", "-"],
+                    capture_output=True, text=True, timeout=120)
+                if tail.returncode != 0:
+                    raise RuntimeError(f"视频结尾无法解码（文件可能被截断）：{tail.stderr[-200:]}")
+                os.replace(tmp, out_path)
+                print(f"  视频已保存：{out_path}")
+                return out_path
+            except Exception as e:
+                last_err = e
+                tmp.unlink(missing_ok=True)
+                if attempt < retries - 1:
+                    print(f"  ⚠️ 视频下载/校验失败（{attempt+1}/{retries}）：{e}，重试...")
+                    time.sleep(5)
+        raise RuntimeError(f"视频下载 {retries} 次均失败：{last_err}")
 
     def generate_video_full(
         self,
         prompt: str,
         out_path: str | pathlib.Path,
-        image: str | None = None,
-        reference_images: list[str] | None = None,
-        mode: str | None = None,
-        height: int = 768,
-        width: int = 1152,
-        num_frames: int = 121,
-        frame_rate: int = 24,
+        first_frame: str | None = None,
+        last_frame: str | None = None,
+        model: str = DEFAULT_VIDEO_MODEL,
+        seconds: str | int = "5",
+        size: str = "720P",
         seed: int | None = None,
     ) -> pathlib.Path:
         """
-        一站式：提交视频任务 → 轮询 → 下载。
+        一站式：提交视频任务（keyframe 首帧图生视频）→ 轮询 → 下载。
         返回本地视频路径。
         """
         out_path = pathlib.Path(out_path)
-        print(f"📹 提交视频任务...")
+        print(f"📹 提交视频任务（{model}，{seconds}s，{size}）...")
         print(f"  Prompt: {prompt[:80]}...")
-        if image:
-            print(f"  参考图: {image[:80]}...")
+        if first_frame:
+            print(f"  首帧: {first_frame[:80]}...")
 
         task_id, video_id = self.submit_video(
             prompt=prompt,
-            image=image,
-            reference_images=reference_images,
-            mode=mode,
-            height=height,
-            width=width,
-            num_frames=num_frames,
-            frame_rate=frame_rate,
+            model=model,
+            first_frame=first_frame,
+            last_frame=last_frame,
+            seconds=seconds,
+            size=size,
             seed=seed,
         )
         print(f"  task_id={task_id}, video_id={video_id}")
         print(f"⏳ 轮询视频结果（video_id={video_id}）...")
 
-        result = self.poll_video(video_id)
+        result = self.poll_video(video_id, model=model)
+        # Agnes 返回的精确时间戳（秒）：created_at 提交 → started_at 开始生成 → completed_at 完成
+        try:
+            c, s, e = (int(result.get(k) or 0) for k in ("created_at", "started_at", "completed_at"))
+            if c and s and e:
+                print(f"  ⏱ Agnes 计时：内部排队 {s - c}s，生成 {e - s}s（video_id={video_id}）")
+        except (TypeError, ValueError):
+            pass
         video_url = (
             result.get("url")
             or result.get("video_url")
@@ -426,17 +532,25 @@ class AgnesClient:
         """
         if not data_uri.startswith("data:image"):
             return data_uri
+        from io import BytesIO
+        import base64 as _b64
         try:
-            from io import BytesIO
-            import base64 as _b64
             from PIL import Image
+        except ImportError:
+            return data_uri  # 无 Pillow：无法校验/压缩，交由上层大小校验
 
-            _, b64 = data_uri.split(",", 1)
-            raw = _b64.b64decode(b64)
-            if len(raw) <= max_bytes:
-                return data_uri
-
+        _, b64 = data_uri.split(",", 1)
+        raw = _b64.b64decode(b64)
+        # 先完整解码校验：损坏的参考图直接报错（以前会被静默跳过，导致角色画错）
+        try:
             img = Image.open(BytesIO(raw))
+            img.load()
+        except Exception as e:
+            raise RuntimeError(f"参考图已损坏、无法读取（请重新生成该角色卡）：{e}")
+        if len(raw) <= max_bytes:
+            return data_uri
+
+        try:
             if img.mode in ("RGBA", "P", "LA"):
                 img = img.convert("RGB")
 
@@ -492,11 +606,9 @@ if __name__ == "__main__":
     p_vid = subparsers.add_parser("video", help="视频生成")
     p_vid.add_argument("--prompt", required=True)
     p_vid.add_argument("--out", required=True, help="输出视频路径")
-    p_vid.add_argument("--image", help="参考图片 URL（图生视频）")
-    p_vid.add_argument("--height", type=int, default=768)
-    p_vid.add_argument("--width", type=int, default=1152)
-    p_vid.add_argument("--num-frames", type=int, default=121)
-    p_vid.add_argument("--frame-rate", type=int, default=24)
+    p_vid.add_argument("--image", required=True, help="首帧图片 URL（图生视频，必须公网可访问）")
+    p_vid.add_argument("--model", default=DEFAULT_VIDEO_MODEL)
+    p_vid.add_argument("--seconds", default="5", help='"4"–"12"')
 
     args = parser.parse_args()
 
@@ -521,11 +633,9 @@ if __name__ == "__main__":
         out = client.generate_video_full(
             prompt=args.prompt,
             out_path=args.out,
-            image=args.image,
-            height=args.height,
-            width=args.width,
-            num_frames=args.num_frames,
-            frame_rate=args.frame_rate,
+            first_frame=args.image,
+            model=args.model,
+            seconds=args.seconds,
         )
         print(f"✅ 视频已保存：{out}")
 

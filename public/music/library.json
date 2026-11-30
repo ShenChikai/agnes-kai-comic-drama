@@ -1,0 +1,11 @@
+{
+  "_说明": "剪辑器曲库清单：file 为 public/music/ 下的文件名，name 为界面显示的中文名，desc 为副标题（曲名 · 作者 · 来源）。未列出的音频文件也会被自动扫描，按「中文名_作者-曲名」解析显示名。",
+  "items": [
+    {"file": "builtin-lofi.mp3", "name": "轻快活泼", "desc": "Monkeys Spinning Monkeys · Kevin MacLeod（CC BY 3.0，25s 循环片段）"},
+    {"file": "builtin-epic.mp3", "name": "诙谐史诗", "desc": "Fluffing a Duck · Kevin MacLeod（CC BY 3.0，25s 循环片段）"},
+    {"file": "builtin-suspense.mp3", "name": "悬疑紧张", "desc": "Investigations · Kevin MacLeod（CC BY 3.0，25s 循环片段）"},
+    {"file": "px-atlasaudio-technology.mp3", "name": "中速动感", "desc": "Technology · atlasaudio（Pixabay）"},
+    {"file": "px-sub_clair-thriller-tension.mp3", "name": "低沉史诗", "desc": "Thriller Tension · sub_clair（Pixabay）"},
+    {"file": "px-sub_clair-horror-soundscape.mp3", "name": "低沉恐怖", "desc": "Horror Soundscape · sub_clair（Pixabay）"}
+  ]
+}

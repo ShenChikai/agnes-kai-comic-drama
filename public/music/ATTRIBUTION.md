@@ -12,3 +12,22 @@
 > Music: [曲目名] by Kevin MacLeod (incompetech.com), licensed under CC BY 3.0
 
 完整许可文本见：https://creativecommons.org/licenses/by/3.0/
+
+---
+
+## Pixabay 音乐
+
+以下曲目下载自 [Pixabay](https://pixabay.com/music/)，按 Pixabay 内容许可（Pixabay Content License）使用，许可摘要见：https://pixabay.com/service/license-summary/
+
+| 文件 | 剪辑器显示名 | 曲名 | 作者 | 时长 |
+|---|---|---|---|---|
+| `px-atlasaudio-technology.mp3` | 中速动感 | Technology | atlasaudio | 2:57 |
+| `px-sub_clair-thriller-tension.mp3` | 低沉史诗 | Thriller Tension | sub_clair | 1:59 |
+| `px-sub_clair-horror-soundscape.mp3` | 低沉恐怖 | Horror Soundscape | sub_clair | 3:04 |
+
+---
+
+## 曲库清单
+
+剪辑器的曲目列表由 `library.json` 决定显示名与说明；放进本目录但未写入清单的音频文件也会自动出现，
+按「中文名_作者-曲名.mp3」解析显示名（第一个 `_` 前为中文名，其后第一个 `-` 分隔作者与曲名）。
