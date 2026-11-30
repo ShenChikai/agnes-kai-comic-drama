@@ -336,13 +336,17 @@ class Episode:
 # lint
 # ============================================================
 
+def is_cold_open(s: dict) -> bool:
+    """冷开场（闪前）：keyframe 以「冷开场」开头。"""
+    return s["keyframe"].lstrip("竖构图。 ").startswith("冷开场")
+
+
 def lint(e: Episode) -> None:
     """规则来源：docs/漫剧剧本规则.md 与提示词谱；结果写进 e.errors / e.warnings。"""
     os_only = {c["id"] for c in (e.bible.char(n) for n in e.cfg.get("os_only", [])) if c}
     ids = [s["id"] for s in e.shots]
-    start = 0 if ids[:1] == ["S00"] else 1  # S00 留给冷开场（闪前），加它不用给后面的镜头改号
-    if ids != [f"S{i:02d}" for i in range(start, start + len(ids))]:
-        e.err("镜号", f"要从 S01（有冷开场时从 S00）起连续编号，现在是 {', '.join(ids)}")
+    if ids != [f"S{i:02d}" for i in range(1, len(ids) + 1)]:
+        e.err("镜号", f"要从 S01 起连续编号，现在是 {', '.join(ids)}")
     shouts = {}
     for s in e.shots:
         w = s["id"]
@@ -368,7 +372,7 @@ def lint(e: Episode) -> None:
             rate = total / talk_sec
             if rate > 5.5:
                 e.err(w, f"台词 {total} 字 / {talk_sec:g} 秒 = 每秒 {rate:.1f} 字，超过 5.5")
-            elif rate < 4.0 and w != "S00":  # 冷开场要给画面留气口，不查下限
+            elif rate < 4.0 and not is_cold_open(s):  # 冷开场要给画面留气口，不查下限
                 e.warn(w, f"台词每秒 {rate:.1f} 字，低于 4.0（画面会空等）")
         prev = None
         for l in s["lines"]:
@@ -410,7 +414,7 @@ def lint(e: Episode) -> None:
     total_chars = sum(clean_len(l["text"]) for l in all_lines)
     if not 100 <= total_sec <= 140:
         e.warn("全集", f"总时长 {total_sec} 秒，目标约 120")
-    n_main = sum(1 for s in e.shots if s["id"] != "S00")  # 冷开场不算
+    n_main = sum(1 for s in e.shots if not is_cold_open(s))  # 冷开场不算
     if not 14 <= n_main <= 18:
         e.warn("全集", f"{n_main} 个镜头（不算冷开场），目标 14–18")
     if not 450 <= total_chars <= 620:
@@ -497,8 +501,18 @@ def build_script(e: Episode) -> dict:
             c["no_card"] = True
         chars.append(c)
     scenes = []
+    def mention_order(s, ids):
+        """按 keyframe 里第一次提到的位置排序。参考图顺序要和文字里描述人物的顺序一致：
+        第 1 集 S09 先写「周大夯蹲门槛抽烟袋」再写周拾，参考图却是周拾在前，连出两次周拾蹲着抽烟袋、父亲站着。"""
+        def pos(cid):
+            src = b.chars.get(cid) or next((x for x in e.extras.values() if x["id"] == cid), {})
+            hits = [s["keyframe"].find(a) for a in src.get("aliases", [src.get("name", "")]) if a]
+            hits = [h for h in hits if h >= 0]
+            return min(hits) if hits else len(s["keyframe"])
+        return sorted(ids, key=pos)
+
     for s in e.shots:
-        s = dict(s, characters=s["characters"] + [x for x in s["extras"] if x in carded_extras],
+        s = dict(s, characters=mention_order(s, s["characters"] + [x for x in s["extras"] if x in carded_extras]),
                  extras=[x for x in s["extras"] if x not in carded_extras])
         item_texts = [b.item_text(b.items[i], e.ep) for i in s["items"]]
         kf = s["keyframe"] if s["keyframe"].startswith("竖构图") else "竖构图。" + s["keyframe"]
@@ -506,7 +520,7 @@ def build_script(e: Episode) -> dict:
         if missing:
             kf = kf.rstrip("。") + "；画面中的道具——" + "；".join(missing) + "。"
         # 多人同框：逐一写死每个人的外观（规则 9）。只给参考图时，模型会把人和衣服配错
-        # （第 1 集 S16 打样：周拾被画成穿阿荞衣服的女人，2026-12-01）
+        # （第 1 集 S17 打样：周拾被画成穿阿荞衣服的女人，2026-12-01）
         kf = kf.rstrip("。；; ") + "。"
         people = s["characters"] + s["extras"]
         vis_by = {c["id"]: c for c in chars}
