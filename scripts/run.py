@@ -91,6 +91,16 @@ IMAGE_SIZES = {
     "square": "1024x1024",    # 1:1
 }
 
+
+DEFAULT_TRANSITION = 0.3  # 镜头间交叉淡化默认时长（秒）；项目 meta.transition 可覆盖。
+# 原为 0.8：台词按固定语速铺满整镜，交叠 0.8s 会吃掉前一镜最后、后一镜最前的字；用户试看后认为 0.5 也偏长，定 0.3（2026-11-30）
+
+
+def image_size_for(aspect: str | None) -> str:
+    """项目画幅 → 生图尺寸。默认竖屏 9:16；meta.aspect == "landscape" 时横屏。
+    视频(keyframe 模式)画幅跟随首帧图片，所以这里决定了成片画幅。"""
+    return IMAGE_SIZES["landscape"] if aspect == "landscape" else IMAGE_SIZES["portrait"]
+
 # 视频时长 → num_frames 映射（必须满足 8n+1 且 ≤441）
 # frame_rate = 24
 SCENE_DURATION_MAP = {
@@ -931,6 +941,66 @@ def _generate_videos_workers(clients: list, script: dict, sb_manifest: dict,
 
 # ===================== 步骤 5：成片拼接 =====================
 
+def _has_audio(path: pathlib.Path) -> bool:
+    """视频文件是否含音轨。"""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a",
+                            "-show_entries", "stream=index", "-of", "csv=p=0", str(path)],
+                           capture_output=True, text=True, timeout=30)
+        return bool(r.stdout.strip())
+    except Exception:
+        return False
+
+
+def _clip_loudness(path: pathlib.Path) -> float | None:
+    """测量片段整体响度（LUFS，EBU R128）。静音/失败返回 None。"""
+    try:
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(path), "-vn",
+                            "-af", "loudnorm=print_format=json", "-f", "null", "-"],
+                           capture_output=True, text=True, timeout=120)
+        m = re.search(r'"input_i"\s*:\s*"(-?[0-9.]+)"', r.stderr)
+        return float(m.group(1)) if m else None
+    except Exception:
+        return None
+
+
+def _loudness_gains(paths: list, target: float = -20.0, strength: float = 0.7,
+                    limit: float = 12.0) -> list:
+    """逐镜响度预均衡的增益（dB）：每镜朝 target 拉近 strength 比例的差距。
+
+    Agnes 各镜原声响度差异很大（实测 -7.6 ~ -36 dB），只做整片标准化会忽大忽小；
+    完全拉平又会失去"巨石落地比甬道响"的自然强弱。按比例收拢差距，兼顾两者。
+    """
+    gains = []
+    for p in paths:
+        lufs = _clip_loudness(p)
+        if lufs is None or lufs < -60:
+            gains.append(0.0)
+        else:
+            gains.append(max(-limit, min(limit, (target - lufs) * strength)))
+    return gains
+
+
+def _audio_xfade_filter(durations: list, transition: float, gains_db: list | None = None) -> str:
+    """生成与视频 xfade 链等长对齐的音频 acrossfade 链，末尾做响度标准化，输出 [aout]。
+
+    每段音频先裁到对应视频时长（Agnes 音轨比画面略长约 0.02s，不裁会逐镜累积错位），
+    按 gains_db 做逐镜响度预均衡，再与下一段交叉淡化 transition 秒——与 xfade 每次重叠 transition 秒一致。
+    """
+    gains_db = gains_db or [0.0] * len(durations)
+    parts = [f"[{i}:a]atrim=0:{d:.3f},asetpts=PTS-STARTPTS,aresample=48000,"
+             f"volume={gains_db[i]:.2f}dB[a{i}]"
+             for i, d in enumerate(durations)]
+    prev = "[a0]"
+    for i in range(1, len(durations)):
+        out = f"[ax{i}]"
+        parts.append(f"{prev}[a{i}]acrossfade=d={transition}:c1=tri:c2=tri{out}")
+        prev = out
+    # loudnorm 内部升采样到 192kHz，必须降回 48kHz：否则 AAC 按 96kHz 编，160k 码率摊到整个频带，音质明显变差
+    parts.append(f"{prev}loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000[aout]")
+    return ";".join(parts)
+
+
 def edit_final(project_dir: pathlib.Path, script: dict, vid_manifest: dict,
                cp: Checkpoint, scene_duration: int = 5,
                keep_audio: bool = False,
@@ -972,7 +1042,7 @@ def edit_final(project_dir: pathlib.Path, script: dict, vid_manifest: dict,
         shutil.copy2(video_files[0], final)
     else:
         # 构建 xfade 滤镜链
-        transition_duration = 0.5  # 转场时长 0.5s
+        transition_duration = transition  # 转场时长（默认 0.3s，可由项目 meta.transition 调整）
         n = len(video_files)
 
         # 输入
@@ -1008,9 +1078,20 @@ def edit_final(project_dir: pathlib.Path, script: dict, vid_manifest: dict,
 
         vfilter = ";".join(filter_parts)
 
+        audio_args = ["-an"]
+        if keep_audio:
+            if all(_has_audio(vf) for vf in video_files):
+                gains = _loudness_gains(video_files)
+                print(f"  逐镜响度预均衡（dB）：" + " ".join(f"{g:+.1f}" for g in gains))
+                vfilter += ";" + _audio_xfade_filter(durations, transition_duration, gains)
+                audio_args = ["-map", "[aout]", "-c:a", "aac", "-b:a", "256k"]
+                print(f"  保留视频原声（交叉淡化 + 响度标准化）")
+            else:
+                print(f"  ⚠️ 部分镜头没有音轨，无法保留原声，输出无声成片")
+
         cmd = ["ffmpeg", "-y"] + inputs + ["-filter_complex", vfilter, "-map", "[vout]",
-               "-c:v", "libx264", "-preset", "medium", "-crf", "23",
-               "-an", str(final)]
+               "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-pix_fmt", "yuv420p",
+               ] + audio_args + [str(final)]
 
         print(f"  拼接 {n} 个镜头，转场：fade（{transition_duration}s）...")
         try:
@@ -1046,8 +1127,8 @@ def _simple_concat(video_files: list, project_dir: pathlib.Path, final: pathlib.
             f.write(f"file '{vf}'\n")
     cmd = ["ffmpeg", "-y", "-f", "concat", "-safe", "0",
            "-i", str(concat_file),
-           "-c:v", "libx264", "-preset", "medium", "-crf", "23",
-           "-c:a", "aac", "-b:a", "128k", str(final)]
+           "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-pix_fmt", "yuv420p",
+           "-c:a", "aac", "-b:a", "256k", str(final)]
     subprocess.run(cmd, capture_output=True, text=True, timeout=300)
 
 
@@ -1170,13 +1251,14 @@ def burn_subtitles(project_dir: pathlib.Path, srt_path: pathlib.Path,
         font_size, margin_v = 22, 18
 
     out = video_path.with_name(video_path.stem + "_sub.mp4")
-    vf = (f"subtitles={srt_escaped}"
-          f":force_style='{font_arg},FontSize=22,"
+    # 必须显式 yuv420p：subtitles 滤镜之后 x264 会自动选 yuv444p（High 4:4:4），Windows 播放器、手机、浏览器和短视频平台都放不了
+    vf = (f"subtitles=filename='{_ff_path(srt_path)}'{fontsdir_opt}"
+          f":force_style='{font_arg},FontSize={font_size},MarginV={margin_v},"
           f"PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
           f"Outline=2,Shadow=1'")
     cmd = ["ffmpeg", "-y", "-i", str(video_path),
            "-vf", vf,
-           "-c:v", "libx264", "-preset", "medium", "-crf", "23",
+           "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-pix_fmt", "yuv420p",
            "-c:a", "copy", str(out)]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
@@ -2094,7 +2176,7 @@ def mix_audio(project_dir: pathlib.Path, script: dict,
         amix = "".join([f"[{i+1}:a]" for i in range(n_audio)])
         filter_complex = f"{amix}amix=inputs={n_audio}:duration=longest[aout]"
         cmd += ["-filter_complex", filter_complex, "-map", "0:v", "-map", "[aout]",
-                "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-shortest", str(final_audio)]
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-shortest", str(final_audio)]
 
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
@@ -2141,9 +2223,13 @@ def _xfade_concat(clip_paths: list, out_path: pathlib.Path, transition: float = 
             offset += durations[i + 1] - transition
 
     vfilter = ";".join(filter_parts)
+    audio_args = ["-an"]
+    if keep_audio and all(_has_audio(p) for p in clip_paths):
+        vfilter += ";" + _audio_xfade_filter(durations, transition, _loudness_gains(clip_paths))
+        audio_args = ["-map", "[aout]", "-c:a", "aac", "-b:a", "256k"]
     cmd = ["ffmpeg", "-y"] + inputs + ["-filter_complex", vfilter, "-map", "[vout]",
-           "-c:v", "libx264", "-preset", "medium", "-crf", "23",
-           "-an", str(out_path)]
+           "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-pix_fmt", "yuv420p",
+           ] + audio_args + [str(out_path)]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if r.returncode != 0:
         print(f"  ⚠️ 剪辑拼接失败：{r.stderr[-200:]}")
@@ -2292,9 +2378,16 @@ def edit_render(project_dir: pathlib.Path, script: dict, edits: list,
         except (TypeError, ValueError):
             speed = 1.0
         clip = clip_dir / f"{sid}.mp4"
+        v_args = ["-filter:v", f"setpts=PTS/{speed:.4f}"] if abs(speed - 1.0) > 1e-3 else []
+        if native_audio:
+            # atempo 单级兼容范围 0.5–2.0；超过 2× 时串联两级（2.0 × speed/2）
+            tempo = (f"atempo=2.0,atempo={speed / 2:.4f}" if speed > 2.0 else f"atempo={speed:.4f}")
+            a_args = (["-filter:a", tempo] if v_args else []) + ["-c:a", "aac", "-b:a", "256k"]
+        else:
+            a_args = ["-an"]
         cmd = ["ffmpeg", "-y", "-ss", f"{in_s:.3f}", "-to", f"{out_s:.3f}",
-               "-i", str(src), "-c:v", "libx264", "-crf", "23", "-preset", "fast",
-               "-an", str(clip)]
+               "-i", str(src)] + v_args + ["-c:v", "libx264", "-crf", "23", "-preset", "fast", "-pix_fmt", "yuv420p",
+               ] + a_args + [str(clip)]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         if r.returncode == 0 and clip.exists():
             clips.append((clip, sid, (out_s - in_s) / speed))
@@ -2403,7 +2496,7 @@ def edit_render(project_dir: pathlib.Path, script: dict, edits: list,
         filt = ";".join(vp) + f";{mix}amix=inputs={n_mix}:duration=longest[aout]"
         r = subprocess.run(["ffmpeg", "-y"] + inputs + ["-filter_complex", filt,
                            "-map", "0:v", "-map", "[aout]", "-c:v", "copy",
-                           "-c:a", "aac", "-b:a", "160k", "-shortest", str(final_a)],
+                           "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-shortest", str(final_a)],
                           capture_output=True, text=True, timeout=180)
         if r.returncode == 0 and final_a.exists():
             # 字幕与配音对齐：用真实 TTS 时长重新烧录字幕到带配音成片
@@ -2536,7 +2629,7 @@ def edit_render(project_dir: pathlib.Path, script: dict, edits: list,
         map_a = "[aout]"
     r = subprocess.run(["ffmpeg", "-y"] + inputs + ["-filter_complex", filt,
                        "-map", "0:v", "-map", map_a, "-c:v", "copy",
-                       "-c:a", "aac", "-b:a", "160k", "-shortest", str(final_a)],
+                       "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-shortest", str(final_a)],
                       capture_output=True, text=True, timeout=240)
     if r.returncode == 0 and final_a.exists():
         # 字幕与配音对齐：用真实 TTS 时长重新烧录字幕到带配音成片
