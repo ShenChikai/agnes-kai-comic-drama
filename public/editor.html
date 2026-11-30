@@ -17,7 +17,7 @@ button:disabled{opacity:.4;cursor:not-allowed}
 input[type=number],select{background:var(--surface-2);border:1px solid var(--border);color:var(--text-primary);border-radius:var(--radius-sm);padding:6px 9px;font-size:13px;outline:none;transition:border-color var(--transition-fast),box-shadow var(--transition-fast)}
 input[type=number]:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-glow)}
 input[type=range]{background:transparent;border:none;padding:0;width:auto;box-shadow:none}
-.app{max-width:1280px;margin:0 auto;padding:20px 22px 44px}
+.app{max-width:1760px;margin:0 auto;padding:20px 22px 44px}
 header{display:flex;align-items:center;gap:12px;padding:4px 0 16px}
 header h1{font-size:22px;font-weight:800;letter-spacing:.3px;background:var(--accent-gradient);-webkit-background-clip:text;-webkit-text-fill-color:transparent;filter:drop-shadow(0 0 16px rgba(124,108,255,.28))}
 header .spacer{flex:1}
@@ -51,7 +51,11 @@ header .spacer{flex:1}
 .track-head .ctl button.on{background:var(--error);color:#fff}
 .track-head .ctl button.solo.on{background:var(--accent);color:#fff;box-shadow:0 0 8px var(--accent-glow)}
 .track-head .ctl input[type=range]{flex:1;accent-color:var(--accent);min-width:0}
-.track-head .vol{font-size:9px;color:var(--text-muted);width:26px;text-align:right;font-family:var(--font-mono)}
+.track-head .vol{font-size:10px;color:var(--text-primary);font-weight:600;width:26px;text-align:right;font-family:var(--font-mono)}
+.track-head .nm .volrow{display:flex;align-items:center;gap:4px;flex:1;min-width:0;margin-left:2px}
+.track-head .nm .volrow input[type=range]{flex:1;min-width:0;accent-color:var(--accent)}
+.track-head.sel .nm .volrow input[type=range]{accent-color:#fff}
+.track-head .ctl button.swap{width:auto;padding:0 8px}
 .track-head .up{font-size:10px;padding:3px 6px;background:var(--surface-3);color:var(--accent-2);width:100%}
 .track-head .up:hover{background:rgba(124,108,255,.18);color:#fff}
 .track-body{position:relative;display:flex;align-items:stretch;height:100%;padding:6px 0}
@@ -122,6 +126,11 @@ header .spacer{flex:1}
 .f input{width:96px;text-align:right;font-family:var(--font-mono)}
 .f input:disabled{opacity:.55}
 .insp-enable{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-secondary);padding-bottom:8px;white-space:nowrap}
+/* 检查面板合进预览区：不再单独占一块；面板里的小视频框隐藏（画面统一在大监视器上看）；选中片段时收起快捷键说明 */
+.pv-right .inspector{margin-top:0;padding:12px 14px;background:var(--surface-2);box-shadow:none;gap:0}
+.pv-right .insp-vid{display:none}
+.pv-right .insp-ctrls{background:var(--surface-1)}
+.preview:has(.inspector.show) .pv-right>.hint{display:none}
 
 .job{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(460px,90vw);z-index:70;
   background:var(--surface-1);border:1px solid var(--border-strong);border-radius:var(--radius-xl);padding:20px 20px 18px;
@@ -285,6 +294,24 @@ body.nav-collapsed .loading{left:66px}
         <button class="btn-ghost btn-small" onclick="stopPreview(true)">⏹ 停止</button>
         <span class="pv-time">已播 <b id="pvTime">0.0</b>s / 共 <b id="pvTotal">0.0</b>s</span>
       </div>
+      <!-- 片段检查面板：合并进预览区（2026-12-01），选中片段时显示，监视器同时跳到该片段 -->
+      <div id="inspector" class="inspector">
+        <div class="insp-vid"><video id="inspVideo" controls preload="metadata"></video></div>
+        <div class="insp-main">
+          <h3 id="inspTitle"></h3>
+          <div class="insp-meta" id="inspMeta"></div>
+          <div class="insp-dlg" id="inspDlg"></div>
+          <div class="insp-blk" id="inspBlk"></div>
+          <div class="insp-ctrls">
+            <label class="insp-enable"><input type="checkbox" id="inspEn" onchange="toggleSel(this.checked)"> 启用此片段</label>
+            <div class="f"><label>入点(秒)</label><input type="number" step="0.1" id="inspIn" onchange="setSelIn(this.value)"></div>
+            <div class="f"><label>出点(秒)</label><input type="number" step="0.1" id="inspOut" onchange="setSelOut(this.value)"></div>
+            <div class="f"><label>速度(倍)</label><input type="number" step="0.05" min="0.5" max="4" id="inspSpeed" onchange="setSelSpeed(this.value)" title="仅视频片段：画面与原声同步变速，原声不变调"></div>
+            <div class="f"><label>片段时长</label><input id="inspDur" disabled></div>
+          </div>
+          <div class="hint">每条轨道的每个镜头片段都可独立裁剪：把鼠标移到片段左右边缘（出现蓝色竖条），按住拖动即可裁剪；也可在此精确填入/出点。配音/场景音按镜头对齐，音乐为整轨裁剪。</div>
+        </div>
+      </div>
       <div class="hint">▶ 按当前顺序、裁剪、静音/独奏实时连放整条影片；时间轴上红色播放头会同步移动。点时间轴刻度可定位到该时刻。<br>
       <span class="kbd-hint">快捷键：空格 播放/暂停 · ←/→ ±1s · Shift+←/→ ±5s · J/K/L -5s/暂停/+5s · Home/End 开头/结尾 · 点击轨道头选中轨道后按 S 独奏 / M 静音</span></div>
     </div>
@@ -292,23 +319,6 @@ body.nav-collapsed .loading{left:66px}
 
   <div id="timeline" class="tl-scroll" style="display:none">
     <div class="tl-inner" id="tlInner"></div>
-  </div>
-
-  <div id="inspector" class="inspector">
-    <div class="insp-vid"><video id="inspVideo" controls preload="metadata"></video></div>
-    <div class="insp-main">
-      <h3 id="inspTitle"></h3>
-      <div class="insp-meta" id="inspMeta"></div>
-      <div class="insp-dlg" id="inspDlg"></div>
-      <div class="insp-blk" id="inspBlk"></div>
-      <div class="insp-ctrls">
-        <label class="insp-enable"><input type="checkbox" id="inspEn" onchange="toggleSel(this.checked)"> 启用此片段</label>
-        <div class="f"><label>入点(秒)</label><input type="number" step="0.1" id="inspIn" onchange="setSelIn(this.value)"></div>
-        <div class="f"><label>出点(秒)</label><input type="number" step="0.1" id="inspOut" onchange="setSelOut(this.value)"></div>
-        <div class="f"><label>片段时长</label><input id="inspDur" disabled></div>
-      </div>
-      <div class="hint">每条轨道的每个镜头片段都可独立裁剪：把鼠标移到片段左右边缘（出现蓝色竖条），按住拖动即可裁剪；也可在此精确填入/出点。配音/场景音按镜头对齐，音乐为整轨裁剪。</div>
-    </div>
   </div>
 
   <div id="job" class="job">
@@ -557,7 +567,9 @@ function renderTimeline(){
   defs.forEach(({key,cls,cap})=>{
     const t=tracksCfg?tracksCfg[key]:null;const label=t?t.label:key;const avail=t?t.available:false;
     const en=effEnabled(key);const vol=t?t.volume:0.5;const soloOn=solo.has(key);
-    html+=`<div class="track ${cls}"><div class="track-head ${selectedTrack===key?'sel':''}" onclick="selectTrack('${key}')"><div class="nm">${label}</div><div class="ctl">`;
+    // 第一行：名字 + 音量条 + 数值；第二行：M / S（音量条以前和按钮挤在一行，170px 放不下）
+    const volRow=avail?`<span class="volrow" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()"><input type="range" min="0" max="1.5" step="0.05" value="${vol}" oninput="setVol('${key}',this.value)" title="音量"><span class="vol" id="vol_${key}">${Math.round(vol*100)}</span></span>`:'';
+    html+=`<div class="track ${cls}"><div class="track-head ${selectedTrack===key?'sel':''}" onclick="selectTrack('${key}')"><div class="nm"><span>${label}</span>${volRow}</div><div class="ctl" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()">`;
     if(avail){
       html+=`<button class="${en?'on':''}" title="静音" onclick="toggleMute('${key}')">M</button>`;
       html+=`<button class="solo ${soloOn?'on':''}" title="独奏" onclick="toggleSolo('${key}')">S</button>`;
@@ -584,12 +596,12 @@ function renderTimeline(){
   // 音乐轨
   const mt=tracksCfg?tracksCfg.music:null;
   const mAvail=mt?mt.available:false;const mEn=effEnabled('music');
-  html+=`<div class="track a3"><div class="track-head ${selectedTrack==='music'?'sel':''}" onclick="selectTrack('music')"><div class="nm">🎵 音乐</div><div class="ctl">`;
+  const mVolRow=mAvail?`<span class="volrow" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()"><input type="range" min="0" max="1.5" step="0.05" value="${mt.volume}" oninput="setVol('music',this.value)" title="音量"><span class="vol" id="vol_music">${Math.round(mt.volume*100)}</span></span>`:'';
+  html+=`<div class="track a3"><div class="track-head ${selectedTrack==='music'?'sel':''}" onclick="selectTrack('music')"><div class="nm"><span>🎵 音乐</span>${mVolRow}</div><div class="ctl" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()">`;
   if(mAvail){
     html+=`<button class="${mEn?'on':''}" title="静音" onclick="toggleMute('music')">M</button>`;
     html+=`<button class="solo ${solo.has('music')?'on':''}" title="独奏" onclick="toggleSolo('music')">S</button>`;
-    html+=`<input type="range" min="0" max="1.5" step="0.05" value="${mt.volume}" oninput="setVol('music',this.value)" title="音量">`;
-    html+=`<span class="vol" id="vol_music">${Math.round(mt.volume*100)}</span>`;
+    html+=`<button class="swap" title="更换配乐（选内置 / 上传）" onclick="openMusicPicker()">换</button>`;
   }
   html+=`</div></div><div class="track-body">`;
   if(mAvail){
@@ -611,7 +623,7 @@ function renderTimeline(){
 
   // 字幕轨（与视频轨逐镜对齐：遍历全部镜头，无对白处留占位）
   const hasSub=order.some(sid=>((origScenes.find(x=>x.sid===sid)||{}).dialogue||[]).length);
-  html+=`<div class="track sub"><div class="track-head ${selectedTrack==='sub'?'sel':''}" onclick="selectTrack('sub')"><div class="nm">🗨 字幕</div><div class="ctl"><button class="${subAll?'on':''}" title="全部字幕显隐" onclick="toggleSubAll()">CC</button></div></div><div class="track-body">`;
+  html+=`<div class="track sub"><div class="track-head ${selectedTrack==='sub'?'sel':''}" onclick="selectTrack('sub')"><div class="nm">🗨 字幕</div><div class="ctl" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()"><button class="${subAll?'on':''}" title="全部字幕显隐" onclick="toggleSubAll()">CC</button></div></div><div class="track-body">`;
   if(hasSub){
     order.forEach(sid=>{
       const s=origScenes.find(x=>x.sid===sid)||{};
@@ -670,7 +682,20 @@ function startTrim(e,track,sid,edge){
   document.addEventListener('mousemove',mv);document.addEventListener('mouseup',up);
 }
 
-function selClip(track,sid){sel={track,sid};renderTimeline();renderInspector();}
+function selClip(track,sid){sel={track,sid};renderTimeline();renderInspector();if(sid&&!pv.playing)seekToSid(sid);}
+// 监视器定位到某个镜头的开头（检查面板合进预览区后，用大监视器代替面板里的小视频框）
+function seekToSid(sid){
+  let segs=pv.segs;if(!segs.length)segs=buildPreviewSegs();
+  const target=segs.find(s=>s.sid===sid);if(!target)return;
+  pv.segs=segs;pv.idx=segs.indexOf(target);pv.curT=target.in;
+  updatePlayhead();updatePvTime();updateCaption(segGT(target,target.in));
+  const v=document.getElementById('pvVideo');
+  if(target.hasVideo){
+    pv.curSid=target.sid;
+    v.src=API+(origScenes.find(x=>x.sid===target.sid)||{}).video_url;
+    v.onloadedmetadata=()=>{try{v.currentTime=target.in;}catch(e){}v.playbackRate=target.speed||1;};
+  }
+}
 function curState(){
   if(!sel)return null;
   if(sel.track==='video')return vState[sel.sid];
@@ -956,7 +981,7 @@ async function selectBuiltin(idx){
     if(!r.ok||!j.ok)throw new Error(j.error||'选择失败');
     tracksCfg.music.available=true;tracksCfg.music.enabled=true;
     tracksCfg.music.filename=j.filename;tracksCfg.music.url=j.url;
-    mState.enabled=true;
+    mState.enabled=true;mState.in=0;mState.out=0;  // 旧曲子的裁剪点对新曲子没意义
     closeMusicPicker();
     renderTimeline();
     stopMusic();if(pv.playing)syncMusicGlobal(pvGlobalT());  // 换曲后让预览重新加载新配乐
@@ -974,8 +999,9 @@ function uploadMusic(){
       const j=await r.json();
       if(!j.ok)throw new Error(j.error||'上传失败');
       tracksCfg.music.available=true;tracksCfg.music.enabled=true;tracksCfg.music.filename=j.filename;tracksCfg.music.url=j.url;
-      mState.enabled=true;
-      renderTimeline();alert('音乐已上传：'+j.filename);
+      mState.enabled=true;mState.in=0;mState.out=0;
+      closeMusicPicker();renderTimeline();stopMusic();if(pv.playing)syncMusicGlobal(pvGlobalT());
+      alert('音乐已上传：'+j.filename);
     }catch(e){alert('上传失败：'+e.message);}
   };
   inp.click();
