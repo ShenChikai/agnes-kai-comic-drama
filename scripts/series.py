@@ -1,0 +1,756 @@
+# -*- coding: utf-8 -*-
+"""系列剧流水线：设定圣经 + 镜头展开稿 → 每集一个项目。格式见 docs/镜头展开格式.md。
+
+    python scripts/series.py lint    output/三艺破禁 1        # 检查第 1 集（all = 全部，含跨集统计）
+    python scripts/series.py convert output/三艺破禁 1        # 生成/更新第 1 集项目（lint 有错误时拒绝，--force 跳过）
+    python scripts/series.py cards   output/三艺破禁          # 出全剧角色卡和道具卡（已有的跳过；--only C01,I03）
+
+圣经是角色、音色、道具、专有名词的唯一来源：
+  4.3 定妆描述表 → visual（含 ID、别名、级别）；4.1 各角色「性格」→ personality；第 6 节音色卡 → voice；
+  7.1 道具表 → 道具 ID（按表格顺序 I01、I02…，该表按规定只追加不改）、形制、辨认标记；
+  7.1b 道具出图补充 → 有的话代替形制（防止画成西式、现代的默认物件）；
+  第 5 节专有名词表 → 各词最早可以出现的集数。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import re
+import shutil
+import sys
+import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+
+WORKSPACE_OUTPUT = pathlib.Path.home() / ".qclaw" / "workspace" / "output"
+REPO = pathlib.Path(__file__).resolve().parent.parent
+MOTION_TAIL = "real-time speed, quick decisive movements, no slow motion"
+
+BANNED_MOTION = ["缓缓", "顺滑", "慢镜", "愣住", "一动不动", "屏息", "胡乱", "乱晃", "狂乱"]
+CAMERA_MOVES = re.compile(r"推|拉|摇|移|跟|升|降|环绕|转为特写|特写转")
+ONOMATOPOEIA = ["咔嚓", "咔嗒", "咔", "砰", "轰隆", "哗啦", "嗖", "叮当", "咚", "啪", "嘎吱", "吱呀", "噗", "嘭", "哐",
+                "呼呼", "沙沙", "滴答"]
+LINE_TYPES = ("os", "dialogue", "shout")
+
+
+def clean_len(text: str) -> int:
+    """台词字数：去掉标点和空白（CJK 字符在 \\w 里，标点不在）。"""
+    return len(re.sub(r"[\W_]", "", text or ""))
+
+
+def split_names(s: str) -> list[str]:
+    s = (s or "").strip()
+    if not s or s in ("无", "-", "—"):
+        return []
+    return [x.strip() for x in re.split(r"[,，、]", s) if x.strip()]
+
+
+# ============================================================
+# 圣经
+# ============================================================
+
+def _md_table(text: str, first_cells: list[str]) -> list[dict]:
+    """找表头前几格等于 first_cells 的 Markdown 表，返回每行 {表头: 值}。"""
+    lines = text.splitlines()
+    for i, ln in enumerate(lines):
+        cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+        if ln.strip().startswith("|") and cells[:len(first_cells)] == first_cells:
+            head = cells
+            rows = []
+            for row in lines[i + 2:]:
+                if not row.strip().startswith("|"):
+                    break
+                vals = [c.strip() for c in row.strip().strip("|").split("|")]
+                rows.append(dict(zip(head, vals + [""] * (len(head) - len(vals)))))
+            return rows
+    return []
+
+
+def _aliases(name: str, extra: str = "") -> list[str]:
+    """「孙寡妇符纸（护身符）」→ [原文, 孙寡妇符纸, 护身符]；extra 为顿号分隔的别名。"""
+    out = [name]
+    m = re.match(r"^(.+?)[（(](.+?)[)）]$", name)
+    if m:
+        out += [m.group(1).strip()] + split_names(m.group(2))
+    out += split_names(extra)
+    return list(dict.fromkeys(x for x in out if x))
+
+
+class Bible:
+    def __init__(self, path: pathlib.Path):
+        text = path.read_text(encoding="utf-8")
+        self.chars: dict[str, dict] = {}
+        for r in _md_table(text, ["ID", "角色"]):
+            cid = r["ID"]
+            self.chars[cid] = {"id": cid, "name": r["角色"], "aliases": _aliases(r["角色"], r.get("别名", "")),
+                               "tier": "main" if "主要" in r.get("级别", "") else "minor",
+                               "visual": r.get("定妆描述", ""), "personality": "", "voice": ""}
+        if not self.chars:
+            raise SystemExit(f"圣经里没找到「| ID | 角色 |」开头的定妆描述表：{path}")
+        # 4.1 性格：**名字（…）** 段落下的「- 性格：」
+        for m in re.finditer(r"^\*\*([^*（(]+)(?:[（(][^*]*)?\*\*\s*\n((?:\s*-\s.*\n?)+)", text, re.M):
+            c = self.char(m.group(1).strip())
+            p = re.search(r"-\s*性格[:：](.*)", m.group(2))
+            if c and p:
+                c["personality"] = p.group(1).strip().rstrip("。")
+        for r in _md_table(text, ["角色", "音色描述"]):
+            c = self.char(r["角色"])
+            if c:
+                c["voice"] = r["音色描述"]
+        self.items: dict[str, dict] = {}
+        for i, r in enumerate(_md_table(text, ["道具", "形制"]), 1):
+            iid = f"I{i:02d}"
+            self.items[iid] = {"id": iid, "name": re.sub(r"[（(].*$", "", r["道具"]).strip(),
+                               "aliases": _aliases(r["道具"]), "form": r["形制"],
+                               "mark": r.get("辨认标记（每镜出现都要写）") or r.get("辨认标记", "")}
+        self.terms = {}
+        for r in _md_table(text, ["专有名词", "首次出现"]):
+            m = re.search(r"第(\d+)集", r["首次出现"])
+            if m:
+                self.terms[r["专有名词"]] = int(m.group(1))
+        # 7.1b 道具出图补充：有的话代替 7.1 的「形制」（出卡和写 keyframe 都用）
+        for r in _md_table(text, ["道具", "出图补充"]):
+            it = self.item(r["道具"])
+            if it and r["出图补充"]:
+                it["form"] = r["出图补充"]
+
+    def char(self, name: str) -> dict | None:
+        name = (name or "").strip()
+        for c in self.chars.values():
+            if name == c["id"] or name in c["aliases"]:
+                return c
+        return None
+
+    def item(self, name: str) -> dict | None:
+        name = (name or "").strip()
+        for it in self.items.values():
+            if name == it["id"] or name in it["aliases"]:
+                return it
+        return None
+
+    @staticmethod
+    def item_mark(it: dict, episode: int | None) -> str:
+        """辨认标记里「第N集后/起……」的部分只在第 N 集及以后才写进去（如符纸焦边）。"""
+        parts = []
+        for p in re.split(r"[；;]", it["mark"]):
+            p = p.strip()
+            m = re.match(r"第(\d+)集(?:后|起)[，,]?(.*)", p)
+            if m:
+                if episode is not None and episode >= int(m.group(1)) and m.group(2).strip():
+                    parts.append(m.group(2).strip())
+            elif p:
+                parts.append(p)
+        return "，".join(parts)
+
+    def item_text(self, it: dict, episode: int | None) -> str:
+        return f"{it['name']}：{it['form']}，{self.item_mark(it, episode)}".rstrip("，")
+
+
+# ============================================================
+# 镜头展开稿
+# ============================================================
+
+HEADER_KEYS = {"episode", "title", "extras", "states"}
+SHOT_KEYS = {"seconds", "camera", "location", "time", "characters", "faces", "items", "mood", "silence",
+             "keyframe", "motion", "visual", "lines"}
+LIST_KEYS = {"extras", "states", "lines"}
+KEY_RE = re.compile(r"^([a-z_]+)\s*[:：]\s*(.*)$")
+
+
+def parse_episode(path: pathlib.Path) -> tuple[dict, list[dict], list[str]]:
+    """返回 (集头, 镜头列表, 解析错误)。"""
+    header: dict = {}
+    shots: list[dict] = []
+    errors: list[str] = []
+    cur = header
+    where = "集头"
+    last_key = None
+    for n, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        ln = raw.rstrip()
+        s = ln.strip()
+        m_shot = re.match(r"^###\s+(S\d+)\s*$", s)
+        if m_shot:
+            cur = {"id": m_shot.group(1), "_line": n}
+            shots.append(cur)
+            where, last_key = m_shot.group(1), None
+            continue
+        if not s or s.startswith("#") or s.startswith(">"):
+            last_key = None if not s else last_key
+            continue
+        m = KEY_RE.match(s)
+        allowed = HEADER_KEYS if cur is header else SHOT_KEYS
+        if m and m.group(1) in allowed:
+            key, val = m.group(1), m.group(2).strip()
+            if key in cur:
+                errors.append(f"{where} 第{n}行：字段 {key} 重复")
+            cur[key] = [] if key in LIST_KEYS else val
+            if key in LIST_KEYS and val:
+                errors.append(f"{where} 第{n}行：{key} 的内容要写在下面的「- 」列表里")
+            last_key = key
+            continue
+        if m and m.group(1) not in allowed and re.fullmatch(r"[a-z_]+", m.group(1)):
+            errors.append(f"{where} 第{n}行：未知字段 {m.group(1)}（{'集头' if cur is header else '镜头'}只允许 "
+                          f"{', '.join(sorted(allowed))}）")
+            last_key = None
+            continue
+        if s.startswith("- ") and last_key in LIST_KEYS:
+            cur[last_key].append((n, [x.strip() for x in s[2:].split("|")]))
+            continue
+        if last_key and last_key not in LIST_KEYS:  # 续行
+            cur[last_key] += s
+            continue
+        errors.append(f"{where} 第{n}行：看不懂这一行：{s[:40]}")
+    return header, shots, errors
+
+
+# ============================================================
+# 解析成结构化数据（lint 与 convert 共用）
+# ============================================================
+
+class Episode:
+    def __init__(self, series_dir: pathlib.Path, ep: int):
+        self.dir = series_dir
+        self.cfg = json.loads((series_dir / "series.json").read_text(encoding="utf-8"))
+        self.bible = Bible(series_dir / self.cfg["bible"])
+        self.path = series_dir / "episodes" / f"ep{ep:02d}.md"
+        if not self.path.exists():
+            raise SystemExit(f"找不到镜头展开稿：{self.path}")
+        self.ep = ep
+        self.header, raw_shots, self.errors = parse_episode(self.path)
+        self.warnings: list[str] = []
+        self.extras: dict[str, dict] = {}
+        self.states: dict[str, list[str]] = {}
+        self.shots: list[dict] = []
+        self._resolve_header()
+        for sh in raw_shots:
+            self.shots.append(self._resolve_shot(sh))
+
+    # ---- 小工具 ----
+    def err(self, where, msg):
+        self.errors.append(f"{where}：{msg}")
+
+    def warn(self, where, msg):
+        self.warnings.append(f"{where}：{msg}")
+
+    def speaker(self, name: str) -> dict | None:
+        return self.bible.char(name) or self.extras.get(name)
+
+    def speaker_name(self, cid: str) -> str:
+        if cid in self.bible.chars:
+            return self.bible.chars[cid]["name"]
+        return next((x["name"] for x in self.extras.values() if x["id"] == cid), cid)
+
+    def _resolve_header(self):
+        h = self.header
+        try:
+            if int(h.get("episode", "")) != self.ep:
+                self.err("集头", f"episode 写的是 {h.get('episode')}，文件名是第 {self.ep} 集")
+        except ValueError:
+            self.err("集头", "episode 必须是整数")
+        if not h.get("title"):
+            self.err("集头", "缺 title")
+        for i, (n, f) in enumerate(h.get("extras") or [], 1):
+            if len(f) != 3 or not all(f):
+                self.err("集头", f"第{n}行 extras 要写成「名字 | 外观 | 音色」")
+                continue
+            if self.bible.char(f[0]):
+                self.err("集头", f"extras「{f[0]}」是圣经角色，不要写进 extras")
+                continue
+            self.extras[f[0]] = {"id": f"X{i:02d}", "name": f[0], "aliases": [f[0]], "visual": f[1],
+                                 "voice": f[2], "personality": "", "tier": "extra"}
+        for n, f in h.get("states") or []:
+            c = self.bible.char(f[0]) if f else None
+            if len(f) != 2 or not c:
+                self.err("集头", f"第{n}行 states 要写成「圣经角色 | 变化」，角色写圣经名字")
+                continue
+            self.states.setdefault(c["id"], []).append(f[1])
+
+    def _resolve_shot(self, sh: dict) -> dict:
+        w = sh["id"]
+        for k in ("seconds", "camera", "location", "time", "characters", "faces", "keyframe", "motion"):
+            if not sh.get(k):
+                self.err(w, f"缺字段 {k}")
+        try:
+            sec = int(sh.get("seconds") or 0)
+        except ValueError:
+            sec = 0
+            self.err(w, f"seconds 不是整数：{sh.get('seconds')}")
+        if sec and not 4 <= sec <= 12:
+            self.err(w, f"seconds={sec}，必须在 4–12")
+
+        def ids(field, lookup, kind):
+            out = []
+            for nm in split_names(sh.get(field, "")):
+                obj = lookup(nm)
+                if not obj:
+                    self.err(w, f"{field} 里的「{nm}」不是圣经{kind}（写圣经名字或别名）"
+                                + ("，也不在集头 extras 里" if kind == "角色" else ""))
+                elif obj["id"] not in out:
+                    out.append(obj["id"])
+            return out
+
+        people = ids("characters", self.speaker, "角色")   # 圣经角色 + 集头 extras
+        faces = ids("faces", self.speaker, "角色")
+        items = ids("items", self.bible.item, "道具")
+        chars = [c for c in people if not c.startswith("X")]    # 有角色卡的
+        extras = [c for c in people if c.startswith("X")]       # 临时人物：不出卡，只靠文字
+        for f in faces:
+            if f not in people:
+                self.err(w, f"faces 里的 {self.speaker_name(f)} 不在 characters 里")
+        silence = 0.0
+        if sh.get("silence"):
+            m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*[-–~]\s*(\d+(?:\.\d+)?)", sh["silence"])
+            if m and float(m.group(2)) > float(m.group(1)):
+                silence = float(m.group(2)) - float(m.group(1))
+            else:
+                self.err(w, f"silence 要写成「起-止」秒，如 0-2：{sh['silence']}")
+        lines = []
+        for n, f in sh.get("lines") or []:
+            if len(f) < 4:
+                self.err(w, f"第{n}行台词要写成「类型 | 角色 | 情绪 | 台词」")
+                continue
+            typ, who, emo, text = f[0], f[1], f[2], " | ".join(f[3:])
+            if typ not in LINE_TYPES:
+                self.err(w, f"第{n}行台词类型「{typ}」不对，只能是 os / dialogue / shout")
+                continue
+            sp = self.speaker(who)
+            if not sp:
+                self.err(w, f"第{n}行台词的角色「{who}」不在圣经里，也不在集头 extras 里")
+                continue
+            if typ != "shout" and emo in ("", "-"):
+                self.err(w, f"第{n}行 {typ} 缺情绪（OS 要按情绪配音）")
+            text = text.strip().strip("「」“”\"")
+            if not text:
+                self.err(w, f"第{n}行台词是空的")
+                continue
+            lines.append({"type": typ, "character": sp["id"], "name": sp["name"], "emotion": "" if emo == "-" else emo,
+                          "text": text, "_line": n})
+        return {"id": w, "seconds": sec, "camera": sh.get("camera", ""), "location": sh.get("location", ""),
+                "time": sh.get("time", ""), "characters": chars, "extras": extras, "faces": faces, "items": items,
+                "mood": sh.get("mood", ""), "silence": silence, "keyframe": sh.get("keyframe", ""),
+                "motion": sh.get("motion", ""), "visual": sh.get("visual", ""), "lines": lines}
+
+
+# ============================================================
+# lint
+# ============================================================
+
+def lint(e: Episode) -> None:
+    """规则来源：docs/漫剧剧本规则.md 与提示词谱；结果写进 e.errors / e.warnings。"""
+    os_only = {c["id"] for c in (e.bible.char(n) for n in e.cfg.get("os_only", [])) if c}
+    ids = [s["id"] for s in e.shots]
+    start = 0 if ids[:1] == ["S00"] else 1  # S00 留给冷开场（闪前），加它不用给后面的镜头改号
+    if ids != [f"S{i:02d}" for i in range(start, start + len(ids))]:
+        e.err("镜号", f"要从 S01（有冷开场时从 S00）起连续编号，现在是 {', '.join(ids)}")
+    shouts = {}
+    for s in e.shots:
+        w = s["id"]
+        on_screen = s["characters"] + s["extras"]
+        hidden = [c for c in on_screen if c not in s["faces"]]
+        if hidden and CAMERA_MOVES.search(s["camera"]):
+            names = "、".join(e.speaker_name(c) for c in hidden)
+            e.err(w, f"{names} 第一帧看不清脸，camera 只能写固定机位或主观视角（现在：{s['camera']}）")
+        for bad in BANNED_MOTION:
+            if bad in s["motion"]:
+                e.err(w, f"motion 里有「{bad}」")
+        motion_body = s["motion"].replace(MOTION_TAIL, "")
+        if s["seconds"] and clean_len(motion_body) / s["seconds"] < 25:
+            e.warn(w, f"motion 每秒 {clean_len(motion_body) / s['seconds']:.0f} 字，少于 25")
+        if s["motion"] and not re.search(r"第\s*0\s*[–\-~到至]\s*\d", s["motion"]):
+            e.warn(w, "motion 没有「第0–2秒」式节拍")
+        if s["silence"] and "没有任何人声" not in s["motion"]:
+            e.warn(w, "有 silence 窗口，但 motion 里没写「没有任何人声和内心独白，只有音效」")
+        # 台词
+        talk_sec = s["seconds"] - s["silence"]
+        total = sum(clean_len(l["text"]) for l in s["lines"])
+        if s["lines"] and talk_sec > 0:
+            rate = total / talk_sec
+            if rate > 5.5:
+                e.err(w, f"台词 {total} 字 / {talk_sec:g} 秒 = 每秒 {rate:.1f} 字，超过 5.5")
+            elif rate < 4.0 and w != "S00":  # 冷开场要给画面留气口，不查下限
+                e.warn(w, f"台词每秒 {rate:.1f} 字，低于 4.0（画面会空等）")
+        prev = None
+        for l in s["lines"]:
+            where = f"{w} 第{l['_line']}行"
+            if l["type"] == "os" and os_only and l["character"] not in os_only:
+                e.err(where, f"OS 只属于 {'、'.join(e.cfg['os_only'])}，{l['name']} 只能用对白")
+            if l["type"] == "os" and prev and prev["character"] != l["character"]:
+                e.err(where, f"OS 紧跟在 {prev['name']} 的台词后面，容易串台（规则 6c）")
+            if l["type"] in ("dialogue", "shout") and l["character"] in on_screen \
+                    and l["character"] not in s["faces"]:
+                e.err(where, f"{l['name']} 在画面里说话，但不在 faces 里（说话的人第一帧必须露脸，规则 7d）")
+            for o in ONOMATOPOEIA:
+                if o in l["text"]:
+                    e.warn(where, f"台词里有象声词「{o}」，声音写进 motion")
+            if l["type"] == "shout":
+                k = re.sub(r"[\W_]", "", l["text"])
+                if k in shouts:
+                    e.err(where, f"shout「{l['text']}」和 {shouts[k]} 重复")
+                shouts.setdefault(k, w)
+            prev = l
+        # 专有名词
+        blob = s["keyframe"] + s["motion"] + s["visual"] + "".join(l["text"] for l in s["lines"])
+        for term, first in e.bible.terms.items():
+            if term in blob and e.ep < first:
+                e.err(w, f"专有名词「{term}」第 {first} 集才能出现")
+        # 提到了道具却没列
+        carried = "".join(e.bible.chars[c]["visual"] for c in s["characters"])  # 定妆里自带的随身物（如破布袋）不算漏写
+        for it in e.bible.items.values():
+            marks = [m for m in re.split(r"[，,；;]", e.bible.item_mark(it, e.ep)) if len(m) >= 4]
+            if it["id"] not in s["items"] and not any(a in carried for a in it["aliases"] + marks) \
+                    and any(a in s["keyframe"] + s["motion"] for a in it["aliases"]):
+                e.warn(w, f"keyframe/motion 提到了「{it['name']}」，但没写进 items（不会挂道具卡和辨认标记）")
+    # 全集
+    all_lines = [l for s in e.shots for l in s["lines"]]
+    n_shout = sum(1 for l in all_lines if l["type"] == "shout")
+    if all_lines and n_shout / len(all_lines) > 0.05:
+        e.warn("全集", f"shout {n_shout}/{len(all_lines)} 条，超过 5%")
+    total_sec = sum(s["seconds"] for s in e.shots)
+    total_chars = sum(clean_len(l["text"]) for l in all_lines)
+    if not 100 <= total_sec <= 140:
+        e.warn("全集", f"总时长 {total_sec} 秒，目标约 120")
+    n_main = sum(1 for s in e.shots if s["id"] != "S00")  # 冷开场不算
+    if not 14 <= n_main <= 18:
+        e.warn("全集", f"{n_main} 个镜头（不算冷开场），目标 14–18")
+    if not 450 <= total_chars <= 620:
+        e.warn("全集", f"台词共 {total_chars} 字，目标约 500–560")
+
+
+def profanity_count(e: Episode) -> int:
+    words = e.cfg.get("profanity", [])
+    return sum(l["text"].count(w) for s in e.shots for l in s["lines"] for w in words)
+
+
+def stats(e: Episode) -> str:
+    all_lines = [l for s in e.shots for l in s["lines"]]
+    sec = sum(s["seconds"] for s in e.shots)
+    chars = sum(clean_len(l["text"]) for l in all_lines)
+    n_os = sum(1 for l in all_lines if l["type"] == "os")
+    talk = sum(s["seconds"] - s["silence"] for s in e.shots if s["lines"])
+    return (f"{len(e.shots)} 镜，{sec} 秒，台词 {chars} 字（有台词的镜头平均每秒 {chars / talk:.1f} 字）"
+            if talk else f"{len(e.shots)} 镜，{sec} 秒，没有台词") + \
+        (f"，OS {n_os}/{len(all_lines)} 条" if all_lines else "")
+
+
+def print_report(e: Episode) -> None:
+    print(f"第 {e.ep} 集：{stats(e)}")
+    for m in e.errors:
+        print(f"  ❌ {m}")
+    for m in e.warnings:
+        print(f"  ⚠️ {m}")
+    if not e.errors and not e.warnings:
+        print("  ✅ 没有问题")
+
+
+# ============================================================
+# convert
+# ============================================================
+
+def _card_ids(series_dir: pathlib.Path) -> set:
+    """系列目录里已经有卡片的角色和道具 ID。"""
+    ids = set()
+    for sub in ("characters", "items"):
+        mp = series_dir / sub / "manifest.json"
+        if mp.exists():
+            for k, v in json.loads(mp.read_text(encoding="utf-8")).items():
+                if any(pathlib.Path(p).exists() for p in v.get("images", [])):
+                    ids.add(k)
+    return ids
+
+
+def project_dir(e: Episode) -> pathlib.Path:
+    return WORKSPACE_OUTPUT / f"{e.cfg['project_prefix']}_ep{e.ep:02d}"
+
+
+def _episode_card(e: Episode, cid: str) -> bool:
+    """本集临时人物的卡（网页「生成角色卡」生成在本集项目 characters/ 里）。"""
+    d = project_dir(e) / "characters"
+    return (d / f"{cid}_sheet.png").exists() or (d / f"{cid}_full.png").exists()
+
+
+def build_script(e: Episode) -> dict:
+    b = e.bible
+    card_ids = _card_ids(e.dir)
+    # 临时人物在画面里出现两镜及以上：本集出卡（存在本集项目里，不进全剧库），当作有卡角色挂参考图；
+    # 只出现一镜的不出卡，长相只靠 keyframe 文字，网页角色列表里也不显示（no_card）
+    shots_of = {}
+    for s in e.shots:
+        for x in s["extras"]:
+            shots_of[x] = shots_of.get(x, 0) + 1
+    carded_extras = {x for x, n in shots_of.items() if n >= 2}
+    card_ids |= {x for x in carded_extras if _episode_card(e, x)}
+    used = []
+    for s in e.shots:
+        for cid in s["characters"] + s["extras"] + [l["character"] for l in s["lines"]]:
+            if cid not in used:
+                used.append(cid)
+    chars = []
+    for cid in used:
+        src = b.chars.get(cid) or next(x for x in e.extras.values() if x["id"] == cid)
+        visual = src["visual"].rstrip("。")
+        if e.states.get(cid):
+            visual += "；本集：" + "；".join(e.states[cid])
+        c = {"id": cid, "name": src["name"], "visual": visual + "。", "personality": src["personality"],
+             "voice": src["voice"], "tier": src["tier"]}
+        if cid.startswith("X") and cid not in carded_extras:
+            c["no_card"] = True
+        chars.append(c)
+    scenes = []
+    for s in e.shots:
+        s = dict(s, characters=s["characters"] + [x for x in s["extras"] if x in carded_extras],
+                 extras=[x for x in s["extras"] if x not in carded_extras])
+        item_texts = [b.item_text(b.items[i], e.ep) for i in s["items"]]
+        kf = s["keyframe"] if s["keyframe"].startswith("竖构图") else "竖构图。" + s["keyframe"]
+        missing = [t for t, i in zip(item_texts, s["items"]) if b.item_mark(b.items[i], e.ep) not in kf]
+        if missing:
+            kf = kf.rstrip("。") + "；画面中的道具——" + "；".join(missing) + "。"
+        # 多人同框：逐一写死每个人的外观（规则 9）。只给参考图时，模型会把人和衣服配错
+        # （第 1 集 S16 打样：周拾被画成穿阿荞衣服的女人，2026-12-01）
+        kf = kf.rstrip("。；; ") + "。"
+        people = s["characters"] + s["extras"]
+        vis_by = {c["id"]: c for c in chars}
+        if len(people) >= 2:
+            kf += "画面中每个人的外观——" + "；".join(
+                f"{vis_by[c]['name']}：{vis_by[c]['visual'].rstrip('。')}" for c in people) + "。"
+        # 参考图顺序（与 run.collect_storyboard_refs 一致：有卡的角色在前、道具在后，合计最多 4 张）
+        refs = [vis_by[c]["name"] + "的角色设定图" for c in s["characters"] if c in card_ids][:4]
+        refs += [b.items[i]["name"] + "的道具图" for i in s["items"] if i in card_ids][:4 - len(refs)]
+        if refs:
+            kf += f"参考图依次是：{'、'.join(refs)}。"
+        visual = "；".join(x for x in [s["visual"].rstrip("。")] + item_texts if x)
+        motion = s["motion"].rstrip("。；; ")
+        if MOTION_TAIL not in motion:
+            motion += "，" + MOTION_TAIL
+        lines = [{"type": l["type"], "character": l["character"], "text": l["text"], "emotion": l["emotion"]}
+                 for l in s["lines"]]
+        scenes.append({
+            "id": s["id"], "location": s["location"], "time": s["time"], "characters": s["characters"],
+            "extras": s["extras"], "faces": s["faces"], "items": s["items"], "seconds": s["seconds"], "silence": s["silence"],
+            "keyframe": kf, "motion": motion,
+            "action": motion,  # 兼容旧字段（剪辑器/旧代码读 action）
+            "visual": visual, "blocking": "", "camera": s["camera"], "mood": s["mood"], "lines": lines,
+            # 兼容旧字段：字幕 / TTS / 剪辑器读 dialogue；OS 也进字幕
+            "dialogue": [{"character": l["character"], "text": l["text"], "type": l["type"], "intent": l["emotion"]}
+                         for l in lines],
+            "narration": "",
+        })
+    return {"title": f"{e.cfg['title']}·第{e.ep}集·{e.header.get('title', '')}", "version": 2,
+            "series": e.cfg["title"], "episode": e.ep, "characters": chars, "scenes": scenes}
+
+
+def _copy_cards(src_dir: pathlib.Path, dst_dir: pathlib.Path, ids: list[str], first: str) -> tuple[dict, list]:
+    """把系列卡片复制进项目，返回 (项目 manifest, 没有卡片的 ID)。first：排在最前的图（分镜优先参考）。"""
+    man = json.loads((src_dir / "manifest.json").read_text(encoding="utf-8")) if (src_dir / "manifest.json").exists() else {}
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    out, missing = {}, []
+    # 保留本集自己的卡（临时人物 X01…，在网页里生成在项目目录），不被系列卡覆盖掉
+    dst_man = dst_dir / "manifest.json"
+    if dst_man.exists():
+        for k, v in json.loads(dst_man.read_text(encoding="utf-8")).items():
+            if k.startswith("X") and any(pathlib.Path(p).exists() for p in v.get("images", [])):
+                out[k] = v
+    for i in ids:
+        imgs = [pathlib.Path(p) for p in (man.get(i) or {}).get("images", []) if pathlib.Path(p).exists()]
+        if not imgs:
+            missing.append(i)
+            continue
+        imgs.sort(key=lambda p: (first not in p.name, p.name))
+        copied = []
+        for p in imgs:
+            d = dst_dir / p.name
+            if not d.exists() or d.stat().st_mtime < p.stat().st_mtime or d.stat().st_size != p.stat().st_size:
+                shutil.copy2(p, d)
+            copied.append(str(d))
+        out[i] = {"name": man[i].get("name", i), "images": copied}
+    (dst_dir / "manifest.json").write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+    return out, missing
+
+
+def convert(e: Episode) -> pathlib.Path:
+    script = build_script(e)
+    p = project_dir(e)
+    pid = p.name
+    p.mkdir(parents=True, exist_ok=True)
+    # meta：保留已有的剪辑设置（transition、music_file 等），只更新系列相关字段
+    mp = p / "meta.json"
+    meta = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else {
+        "id": pid, "created_at": time.time(), "aspect": "portrait", "audio_mode": "native",
+        "enable_tts": True, "enable_sfx": True, "scene_duration": 5, "email": ""}
+    meta.update({"theme": script["title"], "style": e.cfg.get("style", "国风厚涂"), "genre": e.cfg.get("genre", "仙侠"),
+                 "n_scenes": len(script["scenes"]), "duration": sum(s["seconds"] for s in script["scenes"]),
+                 "series": e.cfg["title"], "episode": e.ep, "source": str(e.path)})
+    mp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    # script：旧版先备份（不删），再写新的，并列出改动的镜头
+    sp = p / "script.json"
+    if sp.exists():
+        old = json.loads(sp.read_text(encoding="utf-8"))
+        bak = p / f"script.{time.strftime('%Y%m%d_%H%M%S')}.json"
+        shutil.copy2(sp, bak)
+        old_by = {s["id"]: s for s in old.get("scenes", [])}
+        old_chars = {c["id"]: c for c in old.get("characters", [])}
+        re_sb, re_vid = [], []
+        for s in script["scenes"]:
+            o = old_by.get(s["id"])
+            chars_changed = any(old_chars.get(c, {}).get("visual") != next(
+                x["visual"] for x in script["characters"] if x["id"] == c) for c in s["characters"])
+            if not o or o.get("keyframe") != s["keyframe"] or o.get("items") != s["items"] \
+                    or o.get("characters") != s["characters"] or chars_changed:
+                re_sb.append(s["id"])
+            elif any(o.get(k) != s[k] for k in ("motion", "lines", "camera", "seconds", "visual")):
+                re_vid.append(s["id"])
+        print(f"  旧 script.json 已备份为 {bak.name}")
+        print(f"  分镜要重出（视频也要重出）：{', '.join(re_sb) or '无'}")
+        print(f"  只有视频要重出：{', '.join(re_vid) or '无'}")
+        gone = [sid for sid in old_by if sid not in {s['id'] for s in script['scenes']}]
+        if gone:
+            print(f"  这些镜头新稿里没有了（分镜和视频文件保留未删）：{', '.join(gone)}")
+    sp.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 卡片
+    cids = [c["id"] for c in script["characters"] if not c["id"].startswith("X")]
+    on_screen = sorted({c for s in script["scenes"] for c in s["characters"]})
+    _, miss_c = _copy_cards(e.dir / "characters", p / "characters", cids, "_sheet")
+    iids = sorted({i for s in script["scenes"] for i in s["items"]})
+    _, miss_i = _copy_cards(e.dir / "items", p / "items", iids, "")
+    cp_path = p / ".checkpoint.json"
+    cp = json.loads(cp_path.read_text(encoding="utf-8")) if cp_path.exists() else {}
+    cp["script"] = "done"
+    miss_screen = [c for c in miss_c if c in on_screen]
+    names = {c["id"]: c["name"] for c in script["characters"]}
+    miss_extra = [c for c in on_screen if c.startswith("X") and not _episode_card(e, c)]
+    if miss_screen:
+        print(f"  ⚠️ 这些出场角色还没有角色卡，先跑 cards：{', '.join(miss_screen)}")
+    if miss_extra:
+        print(f"  ⚠️ 本集临时人物出场两镜以上，要出卡（网页里点「生成角色卡」，只会补他们的）："
+              f"{'、'.join(names[c] for c in miss_extra)}")
+    if miss_screen or miss_extra:
+        cp.pop("characters", None)
+    else:
+        cp["characters"] = "done"
+    if miss_i:
+        print(f"  ⚠️ 这些道具还没有道具卡（分镜会只靠文字画）：{', '.join(miss_i)}")
+    cp_path.write_text(json.dumps(cp, ensure_ascii=False, indent=2), encoding="utf-8")
+    return p
+
+
+# ============================================================
+# cards
+# ============================================================
+
+class _NoCheckpoint:
+    """系列卡片按文件是否存在跳过，不用项目级 checkpoint。"""
+    def is_done(self, step): return False
+    def mark_done(self, step): pass
+    def mark_running(self, step): pass
+
+
+def _client():
+    from agnes_client import AgnesClient
+    import os
+    cfg_path = REPO / "web" / "config.json"
+    key = ""
+    if cfg_path.exists():
+        key = json.loads(cfg_path.read_text(encoding="utf-8")).get("AGNES_API_KEY", "")
+    key = key or os.environ.get("AGNES_API_KEY", "")
+    if not key:
+        raise SystemExit("没有 AGNES_API_KEY：在网页 ⚙️ 设置里配置")
+    return AgnesClient(api_key=key)
+
+
+def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
+    import run as generator
+    cfg = json.loads((series_dir / "series.json").read_text(encoding="utf-8"))
+    bible = Bible(series_dir / cfg["bible"])
+    style = cfg.get("style", "国风厚涂")
+    client, rl = _client(), generator.RateLimiter(rpm=18)
+    chars = [c for c in bible.chars.values() if not only or c["id"] in only]
+    if chars:
+        char_dir = series_dir / "characters"
+        char_dir.mkdir(parents=True, exist_ok=True)
+        man_path = char_dir / "manifest.json"
+        old = json.loads(man_path.read_text(encoding="utf-8")) if man_path.exists() else {}
+        new = generator.generate_characters(client, {"characters": chars}, style, char_dir, _NoCheckpoint(), rl)
+        old.update(new)  # --only 时保留其他角色的记录
+        man_path.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
+    items = [i for i in bible.items.values() if not only or i["id"] in only]
+    if items:
+        item_dir = series_dir / "items"
+        item_dir.mkdir(parents=True, exist_ok=True)
+        man_path = item_dir / "manifest.json"
+        man = json.loads(man_path.read_text(encoding="utf-8")) if man_path.exists() else {}
+        si = generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"])
+        print(f"\n🧰 道具卡（{len(items)} 件）...")
+        for it in items:
+            out = item_dir / f"{it['id']}.png"
+            if not out.exists():
+                prompt = (f"道具设定图，单个物件居中完整展示：{it['form']}；辨认标记清楚可见：{bible.item_mark(it, None)}；"
+                          f"纯浅灰色背景，没有人、没有手、没有场景，均匀柔和的棚拍光，略俯视角度；"
+                          f"{si['prefix']}，{si.get('quality', '')}，画面中不要出现任何可读的文字"
+                          f"，avoid: {si.get('negative', '')}")
+                rl.wait()
+                try:
+                    client.generate_image_to_file(prompt=prompt, out_path=out, size="1024x1024",
+                                                  reference_images=None, response_format="url")
+                    print(f"  ✅ {it['id']} {it['name']}")
+                except Exception as ex:
+                    print(f"  ❌ {it['id']} {it['name']}：{ex}")
+                    continue
+            else:
+                print(f"  {it['id']} {it['name']} 已存在，跳过")
+            man[it["id"]] = {"name": it["name"], "images": [str(out)]}
+        man_path.write_text(json.dumps(man, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+# ============================================================
+# CLI
+# ============================================================
+
+def _episodes(series_dir: pathlib.Path, ep: str) -> list[int]:
+    if ep == "all":
+        return sorted(int(m.group(1)) for f in (series_dir / "episodes").glob("ep*.md")
+                      if (m := re.fullmatch(r"ep(\d+)\.md", f.name)))
+    return [int(ep)]
+
+
+def main():
+    ap = argparse.ArgumentParser(description="系列剧流水线（docs/镜头展开格式.md）")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("lint"); a.add_argument("series_dir"); a.add_argument("episode", help="集号或 all")
+    a = sub.add_parser("convert"); a.add_argument("series_dir"); a.add_argument("episode")
+    a.add_argument("--force", action="store_true", help="lint 有错误也转换")
+    a = sub.add_parser("cards"); a.add_argument("series_dir"); a.add_argument("--only", help="逗号分隔的 ID，如 C01,I03")
+    args = ap.parse_args()
+    sd = pathlib.Path(args.series_dir).resolve()
+
+    if args.cmd == "cards":
+        cards(sd, split_names(args.only) if args.only else None)
+        return
+    bad = False
+    eps = []
+    for n in _episodes(sd, args.episode):
+        e = Episode(sd, n)
+        lint(e)
+        print_report(e)
+        eps.append(e)
+        bad |= bool(e.errors)
+        if args.cmd == "convert":
+            if e.errors and not args.force:
+                print("  有错误，没有转换（改完再来，或加 --force）")
+                continue
+            p = convert(e)
+            print(f"  ✅ 已写入项目 {p.name}：{p}")
+    if eps:  # 粗口按卷统计
+        cfg = eps[0].cfg
+        per = cfg.get("episodes_per_volume", 15)
+        vols: dict[int, int] = {}
+        for e in eps:
+            vols[(e.ep - 1) // per + 1] = vols.get((e.ep - 1) // per + 1, 0) + profanity_count(e)
+        for v, cnt in vols.items():
+            limit = cfg.get("profanity_per_volume", 3)
+            if cnt > limit:
+                print(f"⚠️ 卷{v}（已检查的集）粗口 {cnt} 处，超过 {limit}")
+    sys.exit(1 if bad and args.cmd == "lint" else 0)
+
+
+if __name__ == "__main__":
+    main()
