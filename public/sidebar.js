@@ -91,7 +91,7 @@
     if(savedTheme === "light") document.body.classList.add("light");
 
     var html = '<nav class="sidebar'+(collapsed?" collapsed":"")+'" id="sb-root">';
-    html += '<div class="brand"><span class="lg">🎭</span><span class="lbl">Agnes 漫剧</span></div>';
+    html += '<div class="brand"><span class="lg">🎥</span><span class="lbl">AgnesKai 漫剧</span></div>';
     html += '<div class="nav">';
     for(var g=0; g<SB_CONFIG.groups.length; g++){
       html += '<div class="nav-group">'+SB_CONFIG.groups[g].title+'</div>';

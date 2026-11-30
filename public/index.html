@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>🎭 Agnes 漫剧生成器</title>
+<title>🎥 AgnesKai 漫剧生成器</title>
 <link rel="stylesheet" href="/theme.css">
 <style>
 /* 基础样式（重置、按钮、卡片、表单、徽章、模态框、滚动条等）由 theme.css 统一提供，
@@ -365,6 +365,26 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
 }
 .scene-video video { width: 100%; max-height: 160px; }
 .scene-video .no-video { color: var(--text-muted); font-size: 11px; text-align: center; padding: 8px; }
+.scene-thumb img, .scene-video video, .char-images img { cursor: zoom-in; }
+
+/* 悬停放大预览（类似相册的按压预览） */
+.peek-backdrop {
+  position: fixed; inset: 0; z-index: 9000;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  opacity: 0; transition: opacity .26s ease;
+  pointer-events: none;
+}
+.peek-backdrop.show { opacity: 1; }
+.peek-media {
+  position: fixed; z-index: 9001;
+  border-radius: 14px;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
+  background: #000; object-fit: contain;
+  transform-origin: 0 0;
+  transition: transform .32s cubic-bezier(.2, .9, .25, 1.12), border-radius .32s ease;
+  pointer-events: none;
+}
 
 /* ===== Progress / Job ===== */
 .job-panel {
@@ -484,8 +504,8 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
   <!-- ===== Landing Page (落地页) ===== -->
   <section id="landing">
     <div class="landing-hero">
-      <div class="landing-logo">🎭</div>
-      <h1 class="landing-title text-gradient">Agnes 漫剧生成器</h1>
+      <div class="landing-logo">🎥</div>
+      <h1 class="landing-title text-gradient">AgnesKai 漫剧生成器</h1>
       <p class="landing-sub">免费 AI 漫剧 · 脚本 → 角色 → 成片，一站式创作你的专属短剧</p>
       <div class="landing-cta">
         <button class="btn-primary landing-btn-lg" onclick="openNewProjectModal()">🚀 创建新漫剧</button>
@@ -530,7 +550,7 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
   <!-- ===== Workspace (进入项目后显示) ===== -->
   <section id="workspace" class="hidden">
   <header>
-    <h1 class="text-gradient">🎭 Agnes 漫剧生成器</h1>
+    <h1 class="text-gradient">🎥 AgnesKai 漫剧生成器</h1>
     <p>免费 AI 漫剧 · 脚本 → 角色 → 成片</p>
   </header>
 
@@ -1436,6 +1456,94 @@ function checkVideo(sid) {
     })
     .catch(() => {});
 }
+
+// ── 悬停放大预览：在分镜图 / 分镜视频上停留片刻，从缩略图位置弹到屏幕中央 ──
+// 浮层不接收鼠标事件，鼠标仍停在缩略图上；移开、按下（准备拖拽）、滚动或按 Esc 即收回。
+const Peek = (() => {
+  const DELAY = 350;
+  let timer = null, src = null, layer = null;
+
+  function fitRect(w, h) {
+    const maxW = innerWidth * 0.82, maxH = innerHeight * 0.82;
+    const s = Math.min(maxW / w, maxH / h);
+    const fw = w * s, fh = h * s;
+    return { left: (innerWidth - fw) / 2, top: (innerHeight - fh) / 2, width: fw, height: fh };
+  }
+  function fromThumb(el, target) {
+    const r = el.getBoundingClientRect();
+    return `translate(${r.left - target.left}px, ${r.top - target.top}px) scale(${r.width / target.width}, ${r.height / target.height})`;
+  }
+
+  function open(el) {
+    close(true);
+    src = el;
+    const isVideo = el.tagName === 'VIDEO';
+    const w = (isVideo ? el.videoWidth : el.naturalWidth) || 16;
+    const h = (isVideo ? el.videoHeight : el.naturalHeight) || 9;
+    const target = fitRect(w, h);
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'peek-backdrop';
+    const media = document.createElement(isVideo ? 'video' : 'img');
+    media.className = 'peek-media';
+    media.src = el.currentSrc || el.src;
+    Object.assign(media.style, {
+      left: target.left + 'px', top: target.top + 'px',
+      width: target.width + 'px', height: target.height + 'px',
+      transform: fromThumb(el, target), borderRadius: '8px',
+    });
+    if (isVideo) {
+      el.pause();
+      media.loop = true; media.playsInline = true;
+      media.currentTime = el.currentTime || 0;
+      media.play().catch(() => { media.muted = true; media.play().catch(() => {}); });
+    }
+    document.body.append(backdrop, media);
+    layer = { backdrop, media, target };
+    media.getBoundingClientRect(); // 强制回流，确保从缩略图位置开始过渡
+    requestAnimationFrame(() => {
+      backdrop.classList.add('show');
+      media.style.transform = 'none';
+      media.style.borderRadius = '14px';
+    });
+  }
+
+  function close(instant) {
+    clearTimeout(timer); timer = null;
+    if (!layer) { src = null; return; }
+    const { backdrop, media, target } = layer;
+    const from = src;
+    layer = null; src = null;
+    if (media.tagName === 'VIDEO') media.pause();
+    if (instant || !from || !from.isConnected) { backdrop.remove(); media.remove(); return; }
+    backdrop.classList.remove('show');
+    media.style.transform = fromThumb(from, target);
+    media.style.borderRadius = '8px';
+    setTimeout(() => { backdrop.remove(); media.remove(); }, 300);
+  }
+
+  function bind(container, selector) {
+    container.addEventListener('mouseover', e => {
+      const el = e.target.closest(selector);
+      if (!el || el === src) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => open(el), DELAY);
+    });
+    container.addEventListener('mouseout', e => {
+      const el = e.target.closest(selector);
+      if (!el || (e.relatedTarget && el.contains(e.relatedTarget))) return;
+      close();
+    });
+    container.addEventListener('mousedown', () => close(true));
+    container.addEventListener('dragstart', () => close(true));
+  }
+  addEventListener('scroll', () => close(true), true);
+  addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+
+  return { bind };
+})();
+Peek.bind(document.getElementById('timeline'), '.scene-thumb img, .scene-video video');
+Peek.bind(document.getElementById('char-grid'), '.char-images img');
 
 function checkFinal() {
   const el = document.getElementById('final-preview');
