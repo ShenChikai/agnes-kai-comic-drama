@@ -75,6 +75,16 @@ STYLE_PRESETS = {
         "quality": "masterpiece, cinematic, ultra detailed, realistic material texture, film grain, sharp focus, professional animation, 8K",
         "negative": "low quality, blurry, deformed, ugly, bad anatomy, watermark, text, overexposed, neon glow, magical light pollution, excessive particles, floating aura, chibi, cartoonish, ethereal fairyland, over-the-top VFX, lens flare spam",
     },
+    # 《三艺破禁》（2026-12-01）：圣经定的画风是国风厚涂；底层土工、市井与修士墓穴，写实厚重、低饱和
+    "国风厚涂": {
+        "prefix": "国风厚涂动画风格，厚涂笔触，写实厚重的人物与材质质感，中国古代底层市井与墓穴的粗粝烟火气，非唯美飘逸",
+        "lighting": "电影级光影，光源方向明确，明暗对比强烈，暗部浓重，体积光与浮尘",
+        # 只写全剧通用的色调。场景专属的光（修士墓内苔藓符纹的幽绿微光）写进镜头 visual：
+        # 第一版把墓内绿光写在这里，结果家里、土坑里的分镜墙上全冒出发绿光的字（2026-12-01）
+        "palette": "土褐、灰青、墨黑为主，低饱和",
+        "quality": "masterpiece, thick impasto painting, cinematic, ultra detailed, realistic material texture, sharp focus, professional animation",
+        "negative": "low quality, blurry, deformed, ugly, bad anatomy, watermark, text, readable chinese characters, calligraphy, overexposed, neon glow, excessive particles, floating aura, chibi, cartoonish, ethereal fairyland, glossy skin, idol face",
+    },
 }
 
 GENRE_PRESETS = {
@@ -477,7 +487,11 @@ def improve_existing_script(client: AgnesClient, script: dict, rate_limiter: Rat
 def generate_characters(client: AgnesClient, script: dict, style: str,
                         char_dir: pathlib.Path, cp: Checkpoint,
                         rate_limiter: RateLimiter, aspect: str = "portrait") -> dict:
-    """用 agnes-image-2.1-flash 为每个角色生成 3 张图。aspect: portrait(默认)/landscape。"""
+    """用 agnes-image-2.1-flash 为每个角色出图：全身立绘、半身特写、三视图；tier == "main" 的角色再出一张表情图。
+
+    三视图（{cid}_sheet.png）是分镜的首选参考图（pick_storyboard_ref）：全身立绘被当参考图时，分镜会照搬
+    正面站桩和背景（规则 7c）。原来的 Q 版头像从来没被流水线用到，2026-12-01 起不再生成。
+    aspect: portrait(默认)/landscape，只影响全身和半身。"""
 
     if cp.is_done("characters"):
         print("✅ 角色卡已存在，跳过")
@@ -498,30 +512,42 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
 
     for char in script["characters"]:
         cid = char["id"]
+        if char.get("no_card"):  # 系列剧里只出现一镜的临时人物：不出卡，长相只靠 keyframe 文字
+            continue
         print(f"  生成角色 {char['name']}（{cid}）...")
 
-        # 每种图一张——全身 / 半身特写 / Q版
-        # 关键：先生成 full 立绘（文生图），再以 full 为参考图生图生成 close/chibi，
-        # 保证同一角色的三视图外观严格一致（发型/服饰/五官锁定），提升跨片段一致性。
+        # 每种图一张——全身 / 半身特写 / 三视图（/ 表情）
+        # 关键：先生成 full 立绘（文生图），再以 full 为参考图生图生成其余几张，
+        # 保证同一角色的各张图外观严格一致（发型/服饰/五官锁定），提升跨片段一致性。
+        pers = (char.get("personality") or "").strip()
         prompts = {
             "full": (
                 f"{style_prefix}，角色全身立绘设定图，{char['visual']}，"
-                f"{char['personality']}气质，优雅站姿，居中对称构图，纯净渐变背景，"
+                f"{pers + '气质，' if pers else ''}自然站姿，居中构图，纯净渐变背景，"
                 f"全身可见，手脚完整，精致服装纹理，{style_info['lighting']}，"
                 f"角色设定画，concept art，{quality_tags}{avoid_hint}"
             ),
             "close": (
                 f"{style_prefix}，角色半身特写肖像，{char['visual']}，"
-                f"{char['personality']}神情，肩部以上正面视角，细腻面部表情，"
+                f"{pers + '神情，' if pers else ''}肩部以上正面视角，细腻面部表情，"
                 f"眼神光，精致五官，头发丝缕分明，{style_info['lighting']}，"
                 f"portrait，{quality_tags}{avoid_hint}"
             ),
-            "chibi": (
-                f"{style_prefix}，Q版可爱头像，{char['visual']}简化版，"
-                f"圆润线条，大眼睛，2头身比例，柔和粉嫩配色，"
-                f"简洁纯色背景，chibi character，cute style，{quality_tags}{avoid_hint}"
+            "sheet": (
+                f"{style_prefix}，角色设定三视图，同一个人物从左到右依次是：正面全身、左侧面全身、背面全身，三个站姿并排，"
+                f"纯浅灰色背景，没有任何场景、地面纹理和光效，均匀柔和的棚拍光；人物：{char['visual']}；"
+                f"三个视角的发型、服装、配色、随身物品完全一致，背面能清楚看到后脑勺和后背的服装细节；"
+                f"{quality_tags}，画面中不要出现任何文字{avoid_hint}"
             ),
         }
+        if char.get("tier") == "main":
+            prompts["expr"] = (
+                f"{style_prefix}，角色表情设定图，同一个人物的六个头肩像排成两行三列，依次是：平静、笑、愤怒、惊讶、害怕、悲伤；"
+                f"纯浅灰色背景，均匀柔和的棚拍光；人物：{char['visual']}；六格的发型、服装、五官完全一致，只有表情不同；"
+                f"{quality_tags}，画面中不要出现任何文字{avoid_hint}"
+            )
+        # 三视图、表情图是横向排开的多格图，固定用横幅
+        sizes = {"sheet": "1792x1024", "expr": "1792x1024"}
 
         char_images = []
         full_path = None
@@ -539,7 +565,7 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
                     full_path = out_path
                 continue
 
-            # close / chibi 以 full 立绘作为参考图（图生图），锁定同一角色外观
+            # 其余几张以 full 立绘作为参考图（图生图），锁定同一角色外观
             ref = None
             if img_type != "full" and full_path is not None and full_path.exists():
                 ref = [str(full_path)]
@@ -549,7 +575,7 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
                 client.generate_image_to_file(
                     prompt=prompt,
                     out_path=out_path,
-                    size=image_size_for(aspect),
+                    size=sizes.get(img_type) or image_size_for(aspect),
                     reference_images=ref,
                     response_format="url",
                 )
@@ -602,7 +628,50 @@ def pick_storyboard_ref(images: list[str]) -> str | None:
             or next((img for img in existing if "full" in pathlib.Path(img).name), None))
 
 
-def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool) -> str:
+MAX_STORYBOARD_REFS = 4  # agnes-image 参考图上限
+
+
+def load_item_manifest(project_dir: pathlib.Path) -> dict:
+    """道具卡 manifest（项目 items/manifest.json，系列剧由 scripts/series.py convert 复制进来）。"""
+    mp = project_dir / "items" / "manifest.json"
+    if mp.exists():
+        try:
+            return json.loads(mp.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
+
+
+def collect_storyboard_refs(scene: dict, char_manifest: dict, item_manifest: dict | None = None
+                            ) -> tuple[list[str], list[str], int, list[str]]:
+    """本镜分镜参考图（批量与单镜接口共用）：先放出场角色（优先三视图），再放本镜道具卡（scene["items"]），
+    合计不超过 MAX_STORYBOARD_REFS 张，角色优先。
+
+    返回 (参考图, 缺参考图的角色 ID, 其中道具卡张数, 超出上限被丢掉的 ID)。缺角色参考图时调用方应让本镜失败；
+    缺道具卡不算失败（道具形制和辨认标记已写进 keyframe 文字）。
+    """
+    char_refs, missing, dropped = [], [], []
+    for cid in scene.get("characters", []):
+        img = pick_storyboard_ref((char_manifest.get(cid) or {}).get("images", []))
+        if not img:
+            missing.append(cid)
+        elif len(char_refs) < MAX_STORYBOARD_REFS:
+            char_refs.append(img)
+        else:
+            dropped.append(cid)
+    item_refs = []
+    for iid in scene.get("items") or []:
+        imgs = [i for i in ((item_manifest or {}).get(iid) or {}).get("images", []) if pathlib.Path(i).exists()]
+        if not imgs:
+            continue
+        if len(char_refs) + len(item_refs) < MAX_STORYBOARD_REFS:
+            item_refs.append(imgs[0])
+        else:
+            dropped.append(iid)
+    return char_refs + item_refs, missing, len(item_refs), dropped
+
+
+def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool, n_item_refs: int = 0) -> str:
     """分镜关键帧提示词（批量 generate_storyboard 与 server 单镜接口共用）。
 
     v2 剧本有 keyframe（起始画面）时只画起始画面——分镜图就是视频第一帧，
@@ -624,6 +693,11 @@ def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool) -> st
             "参考图只用来确定人物的长相、发型和服装，人物的姿势、朝向、景别、机位、构图和背景"
             "全部按文字描述来画，不要照搬参考图里的站姿、正面朝向和构图"
         )
+        if n_item_refs:
+            consistency_hint += (
+                f"；最后 {n_item_refs} 张参考图是道具，只用来确定道具的形状、材质和辨认标记，"
+                "道具的大小、位置、朝向和谁怎么拿着按文字描述来画，不要把道具单独摆在画面中央"
+            )
     # 主体和机位放最前面：画风前缀很长，排在前面时会冲淡姿势和朝向描述
     parts = [
         f"画面主体（定格瞬间）：{subject}",
@@ -664,9 +738,11 @@ def build_video_prompt(scene: dict, style_info: dict,
     location = scene.get('location', '')
     by_id = {c.get("id"): c for c in (characters or [])}
     appearance = ""
+    # 画面里的人：圣经角色 characters + 系列剧的临时人物 extras（没有角色卡，只靠文字）
+    on_screen = list(scene.get("characters", [])) + list(scene.get("extras") or [])
     if by_id:
         descs = [f"{by_id[cid].get('name', cid)}：{by_id[cid].get('visual', '')}"
-                 for cid in scene.get("characters", []) if cid in by_id]
+                 for cid in on_screen if cid in by_id]
         if descs:
             appearance = "角色外观全程保持不变——" + "；".join(descs) + "，"
 
@@ -686,10 +762,14 @@ def build_video_prompt(scene: dict, style_info: dict,
         voiced.add(cid)
         kind = ln.get("type", "dialogue")
         if kind == "os":
-            if cid in (scene.get("characters") or []):
+            if cid in on_screen:
                 speech_parts.append(f"{name}没有开口、嘴唇紧闭，画外传来{name}本人的内心独白{voice_hint}：「{text}」")
             else:  # 说 OS 的人不在画面里：只写画外音，避免模型把他画进来
                 speech_parts.append(f"画外传来{name}的内心独白（{name}不在画面中）{voice_hint}：「{text}」")
+        elif cid not in on_screen:
+            # 说话的人不在画面里（如隔着门、院外喊人）：只写画外音，否则模型会把他画进来，或让画面里的人对口型
+            how = "短促的一声" if kind == "shout" else "说话声"
+            speech_parts.append(f"画外传来{name}的{how}（{name}不在画面中，画面里的人不张嘴）{voice_hint}：「{text}」")
         elif kind == "shout":
             speech_parts.append(f"{name}短促地发出一声：「{text}」")
         else:
@@ -741,6 +821,7 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
     cp.mark_running("storyboard")
 
     style_info = STYLE_PRESETS.get(style, STYLE_PRESETS["三渲二国风"])
+    item_manifest = load_item_manifest(sb_dir.parent)
     manifest = {}
     # 已有的 manifest：跳过已存在的分镜时沿用其记录（含 Agnes 图片 url，视频首帧必须用它）
     old_manifest = {}
@@ -760,18 +841,12 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
             manifest[sid] = old_manifest.get(sid) or {"path": str(out_path), "prompt": ""}
             continue
 
-        # 收集该镜出场角色的参考图（优先三视图，其次全身立绘），用于锁定角色外观一致性
-        ref_images = []
-        missing = []
-        for cid in scene.get("characters", []):
-            full = pick_storyboard_ref((char_manifest.get(cid) or {}).get("images", []))
-            if full:
-                if len(ref_images) < 4:
-                    ref_images.append(full)
-            else:
-                missing.append(cid)
+        # 收集该镜出场角色（优先三视图，其次全身立绘）和道具卡的参考图，用于锁定外观一致性
+        ref_images, missing, n_item_refs, dropped = collect_storyboard_refs(scene, char_manifest, item_manifest)
+        if dropped:
+            print(f"  ⚠️ {sid} 参考图超过 {MAX_STORYBOARD_REFS} 张，没挂上：{dropped}")
 
-        prompt = build_storyboard_prompt(scene, style_info, bool(ref_images))
+        prompt = build_storyboard_prompt(scene, style_info, bool(ref_images), n_item_refs)
         if missing:
             # 缺参考图时本镜失败，不静默退化为文生图（否则会画出错误的角色）
             print(f"  ❌ {sid} 失败：出场角色 {missing} 缺少全身立绘参考图")

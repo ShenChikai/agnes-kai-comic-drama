@@ -459,7 +459,7 @@ def api_models():
 @app.route("/api/styles", methods=["GET"])
 def api_styles():
     return jsonify({
-        "styles": ["三渲二国风", "水墨", "赛博朋克", "日系动漫"],
+        "styles": ["三渲二国风", "水墨", "赛博朋克", "日系动漫", "古风权谋写实", "国风厚涂"],
         "genres": ["仙侠", "宫斗", "江湖", "都市"],
     })
 
@@ -695,7 +695,7 @@ def api_get_characters(project_id: str):
             if cid not in char_manifest:
                 # 检查磁盘上是否有该角色的图片
                 char_images = []
-                for img_type in ["full", "close", "chibi"]:
+                for img_type in ["sheet", "full", "close", "expr", "chibi"]:  # chibi：旧项目遗留
                     img_path = char_dir / f"{cid}_{img_type}.png"
                     if img_path.exists():
                         char_images.append(str(img_path))
@@ -709,6 +709,8 @@ def api_get_characters(project_id: str):
     if script:
         for char in script.get("characters", []):
             cid = char["id"]
+            if char.get("no_card"):  # 系列剧只出现一镜的临时人物：不出卡，列表里不显示
+                continue
             images = char_manifest.get(cid, {}).get("images", [])
             # 将绝对路径转为相对路径用于URL
             image_urls = []
@@ -983,22 +985,17 @@ def api_generate_storyboard_scene(project_id: str, sid: str):
                 style_info = generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"])
                 char_manifest = load_char_manifest(p)
 
-                ref_images = []
-                missing = []
-                for cid in scene.get("characters", []):
-                    # 优先三视图、其次全身立绘（规则 7c：全身立绘会被当成构图模板）
-                    full = generator.pick_storyboard_ref((char_manifest.get(cid) or {}).get("images", []))
-                    if full:
-                        if len(ref_images) < 4:
-                            ref_images.append(full)
-                    else:
-                        missing.append(cid)
+                # 与批量生成共用：角色优先三视图（规则 7c），再挂本镜道具卡，合计不超过 4 张
+                ref_images, missing, n_item_refs, dropped = generator.collect_storyboard_refs(
+                    scene, char_manifest, generator.load_item_manifest(p))
                 if missing:
                     # 缺参考图时直接失败，不再静默退化为文生图（否则会画出错误的角色）
                     raise RuntimeError(f"出场角色 {missing} 缺少全身立绘参考图，请先生成角色卡")
+                if dropped:
+                    log(f"⚠️ 参考图超过 {generator.MAX_STORYBOARD_REFS} 张，没挂上：{dropped}")
 
                 # 与批量生成共用同一套提示词（含 visual/blocking/负面词/角色一致性约束）
-                prompt = generator.build_storyboard_prompt(scene, style_info, bool(ref_images))
+                prompt = generator.build_storyboard_prompt(scene, style_info, bool(ref_images), n_item_refs)
 
                 rl.wait()
                 img_url = client.generate_image(
@@ -2077,6 +2074,9 @@ def api_list_jobs():
 
 
 # ============================================================
+# 路由 — 配置接口
+# ============================================================
+
 def _mask_key(k: str) -> str:
     return k[:4] + "*" * (len(k) - 8) + k[-4:] if len(k) > 8 else "****"
 
@@ -2103,9 +2103,6 @@ def _video_key_rows(cfg: dict) -> list:
     return rows
 
 
-# 路由 — 配置接口
-# ============================================================
-
 @app.route("/api/config", methods=["GET"])
 def api_get_config():
     cfg = load_config()
@@ -2115,10 +2112,10 @@ def api_get_config():
     resend_masked = ""
     if resend_key:
         resend_masked = resend_key[:6] + "*" * (len(resend_key) - 10) + resend_key[-4:] if len(resend_key) > 10 else "****"
-        "video_keys": _video_key_rows(cfg),
     return jsonify({
         "AGNES_API_KEY": masked,
         "has_key": bool(api_key),
+        "video_keys": _video_key_rows(cfg),
         "RESEND_API_KEY": resend_masked,
         "has_resend_key": bool(resend_key),
         "EMAIL_FROM": cfg.get("EMAIL_FROM", ""),
@@ -2132,6 +2129,9 @@ def api_set_config():
     if "AGNES_API_KEY" in body:
         key = body["AGNES_API_KEY"].strip()
         if key:
+            cfg["AGNES_API_KEY"] = key
+        else:
+            cfg.pop("AGNES_API_KEY", None)
     # 额外 Key 在页面上只显示打码值，所以不整体回写列表，只支持「加一个」「按下标删一个」
     extra = [k for k in (cfg.get("AGNES_API_KEYS_EXTRA") or [])]
     if "remove_extra_index" in body:
@@ -2153,9 +2153,6 @@ def api_set_config():
             cfg["AGNES_API_KEYS_EXTRA"] = extra
         else:
             cfg.pop("AGNES_API_KEYS_EXTRA", None)
-            cfg["AGNES_API_KEY"] = key
-        else:
-            cfg.pop("AGNES_API_KEY", None)
     if "RESEND_API_KEY" in body:
         key = body["RESEND_API_KEY"].strip()
         if key:
