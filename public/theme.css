@@ -323,6 +323,28 @@ textarea { resize: vertical; min-height: 70px; }
 
 .modal .form-group { margin-bottom: 16px; }
 
+/* 设置弹窗：按内容撑宽，不再挤在 520px 里 */
+.modal.modal-settings { width: auto; min-width: min(560px, 94vw); max-width: min(820px, 94vw); }
+.modal-settings .key-hint { font-size: 12px; color: var(--text-secondary, #888); margin-bottom: 8px; line-height: 1.6; }
+.modal-settings .key-list { display: flex; flex-direction: column; gap: 6px; }
+.modal-settings .key-row {
+  display: flex; align-items: center; gap: 10px; font-size: 13px;
+  padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px;
+}
+.modal-settings .key-row.main { border-color: var(--accent); }
+.modal-settings .key-row.dup { opacity: .5; }
+.modal-settings .key-label { min-width: 48px; white-space: nowrap; }
+.modal-settings .key-mask { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.modal-settings .key-tag { font-size: 12px; opacity: .75; white-space: nowrap; }
+.modal-settings .km { font-size: 12px; min-width: 16px; }
+.modal-settings .key-row button { padding: 3px 10px; white-space: nowrap; flex-shrink: 0; }
+.modal-settings .key-add { display: flex; gap: 8px; margin-top: 8px; }
+.modal-settings .key-add input { flex: 1; min-width: 0; }
+.modal-settings .key-add button { white-space: nowrap; flex-shrink: 0; }
+.modal-settings .key-empty { font-size: 12px; opacity: .7; padding: 4px 0; }
+.modal-settings .settings-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 4px; }
+.modal-settings #settings-msg { font-size: 13px; }
+
 /* 滚动条 */
 ::-webkit-scrollbar { width: 7px; height: 7px; }
 ::-webkit-scrollbar-track { background: transparent; }
