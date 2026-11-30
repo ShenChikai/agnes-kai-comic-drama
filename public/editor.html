@@ -793,7 +793,16 @@ function updateCaption(gt){
           || pv.subSegs.find(s=>gt>=s.startX/pps);
   if(!sub){el.innerHTML='';return;}
   const on=subAll&&!subOff.has(sub.sid)&&sub.enabled&&sub.dlg.length;
-  el.innerHTML=on?sub.dlg.map(d=>(d.text||'')).filter(Boolean).map(t=>`<span>${t}</span>`).join(' / '):'';
+  if(!on){el.innerHTML='';return;}
+  // 一次只显示当前这一句：按字数把本镜时长按比例分给各句（台词按固定语速铺满整镜，字数占比≈说话时间占比）。
+  // 以前是整镜所有台词用「/」拼成一条一直挂着。导出成片的 SRT 本来就是逐句、按人声检测对时（run._generate_srt_for_timeline）。
+  const texts=sub.dlg.map(d=>(d.text||'')).filter(Boolean);
+  const w=texts.map(t=>Math.max(1,t.replace(/[，。！？、…—「」：；,.!?\s]/g,'').length));
+  const total=w.reduce((a,b)=>a+b,0);
+  const frac=Math.min(0.999,Math.max(0,(gt-sub.startX/pps)/(sub.dur||1)));
+  let acc=0,i=0;
+  for(;i<w.length;i++){acc+=w[i]/total;if(frac<acc)break;}
+  el.innerHTML=`<span>${texts[Math.min(i,texts.length-1)]}</span>`;
 }
 
 // ---- 项目选择 ----
