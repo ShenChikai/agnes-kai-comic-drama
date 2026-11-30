@@ -829,47 +829,51 @@ def api_generate_storyboard_scene(project_id: str, sid: str):
         def log(msg):
             print(msg, flush=True)  # 经 _JobStdout 带时间戳写入 jobs[job_id]["logs"]
         try:
-            log(f"🖼️ 生成场景 {sid} 的分镜帧...")
-            client, rl = get_client_and_rl()
-            meta_path = p / "meta.json"
-            meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-            style = meta.get("style", "三渲二国风")
-            style_info = generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"])
-            char_manifest = load_char_manifest(p)
+            lock = project_image_lock(project_id)
+            if lock.locked():
+                log(f"⏳ 本项目有其他生图任务在进行，排队等待...")
+            with lock:
+                log(f"🖼️ 生成场景 {sid} 的分镜帧...")
+                client, rl = get_client_and_rl()
+                meta_path = p / "meta.json"
+                meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
+                style = meta.get("style", "三渲二国风")
+                style_info = generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"])
+                char_manifest = load_char_manifest(p)
 
-            # 构建提示词
-            prompt = f"{style_info['prefix']}，{scene['location']}，{scene['time']}。{scene['action']}。{scene['camera']}。{scene['mood']}氛围。{style_info['lighting']}。{style_info['palette']}。"
+                ref_images = []
+                missing = []
+                for cid in scene.get("characters", []):
+                    # 优先三视图、其次全身立绘（规则 7c：全身立绘会被当成构图模板）
+                    full = generator.pick_storyboard_ref((char_manifest.get(cid) or {}).get("images", []))
+                    if full:
+                        if len(ref_images) < 4:
+                            ref_images.append(full)
+                    else:
+                        missing.append(cid)
+                if missing:
+                    # 缺参考图时直接失败，不再静默退化为文生图（否则会画出错误的角色）
+                    raise RuntimeError(f"出场角色 {missing} 缺少全身立绘参考图，请先生成角色卡")
 
-            ref_images = []
-            for cid in scene.get("characters", []):
-                if cid in char_manifest:
-                    imgs = char_manifest[cid].get("images", [])
-                    for img in imgs:
-                        if "full" in img and pathlib.Path(img).exists():
-                            ref_images.append(img)
-                            break
-                    if len(ref_images) >= 4:
-                        break
+                # 与批量生成共用同一套提示词（含 visual/blocking/负面词/角色一致性约束）
+                prompt = generator.build_storyboard_prompt(scene, style_info, bool(ref_images))
 
-            rl.wait()
-            img_url = client.generate_image(
-                prompt=prompt,
-                size=generator.IMAGE_SIZES["landscape"],
-                reference_images=ref_images if ref_images else None,
-                response_format="url",
-            )
+                rl.wait()
+                img_url = client.generate_image(
+                    prompt=prompt,
+                    size=generator.image_size_for(project_aspect(meta)),
+                    reference_images=ref_images if ref_images else None,
+                    response_format="url",
+                )
 
-            import requests
-            sb_dir.mkdir(parents=True, exist_ok=True)
-            r = requests.get(img_url, stream=True, timeout=120)
-            r.raise_for_status()
-            with open(old_frame, "wb") as f:
-                for chunk in r.iter_content(8192):
-                    f.write(chunk)
+                # 下载：临时文件 + 校验 + 原子替换（成功后才覆盖旧分镜，失败时旧图保留）
+                sb_dir.mkdir(parents=True, exist_ok=True)
+                generator.download_image(img_url, old_frame)
 
-            # 更新 manifest
-            sb_manifest[sid] = {"path": str(old_frame), "url": img_url, "prompt": prompt}
-            (sb_dir / "manifest.json").write_text(json.dumps(sb_manifest, ensure_ascii=False, indent=2))
+                # 更新 manifest（锁内重新读取，避免覆盖其他任务刚写入的记录）
+                sb_manifest = load_sb_manifest(p)
+                sb_manifest[sid] = {"path": str(old_frame), "url": img_url, "prompt": prompt}
+                (sb_dir / "manifest.json").write_text(json.dumps(sb_manifest, ensure_ascii=False, indent=2))
 
             jobs[job_id]["status"] = "done"
             log(f"✅ 场景 {sid} 分镜帧生成完成")
