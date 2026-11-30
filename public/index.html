@@ -194,51 +194,6 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
   text-align: center;
 }
 
-/* 示例作品：用 flex 而非 grid，避免末行单个卡片被 1fr 拉伸满宽 */
-.landing-examples { display: flex; flex-wrap: wrap; gap: 16px; justify-content: center; }
-.landing-example {
-  flex: 1 1 260px;
-  max-width: 340px;
-  position: relative;
-  background: var(--surface-1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-  cursor: pointer;
-  transition: transform var(--transition-base), border-color var(--transition-base), box-shadow var(--transition-base);
-}
-.landing-example:hover {
-  border-color: var(--accent);
-  transform: translateY(-3px) scale(1.02);
-  box-shadow: var(--shadow-glow);
-}
-.landing-example video { width: 100%; display: block; aspect-ratio: 20/11; object-fit: cover; background: #000; }
-/* 视频未就绪（如生成中 404）时显示占位，避免黑屏像"坏了" */
-.landing-example.video-broken video { visibility: hidden; }
-.landing-example.video-broken::after {
-  content: "示例生成中…";
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-muted);
-  font-size: 14px;
-  background: linear-gradient(135deg, var(--surface-2), var(--surface-3));
-}
-.le-info {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 14px;
-  border-top: 1px solid var(--border);
-  background: linear-gradient(180deg, var(--surface-1), var(--surface-2));
-}
-.le-ic { font-size: 16px; }
-.le-title { font-size: 14px; font-weight: 600; flex: 1; }
-.le-go { color: var(--text-muted); font-size: 13px; }
-.le-go:hover { color: var(--accent-2); }
-
 /* ===== Character Cards ===== */
 .char-grid {
   display: grid;
@@ -542,9 +497,6 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
     <div id="landing-recent" class="landing-recent">
       <div class="landing-recent-loading">加载中…</div>
     </div>
-
-    <div class="landing-section-title">示例作品</div>
-    <div id="landing-examples" class="landing-examples"></div>
   </section>
 
   <!-- ===== Workspace (进入项目后显示) ===== -->
@@ -1997,29 +1949,6 @@ function enterEditor(){
 function esc(s){
   return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
-// ===== 示例作品展示 =====
-const EXAMPLES = [
-  { theme:"三界外卖奇遇（解说版）", file:"ex_takeout.mp4" },
-  { theme:"少年剑仙三年归来", file:"ex_sword-return.mp4" },
-  { theme:"深宫妃子博弈",     file:"ex_palace.mp4" },
-  { theme:"社畜周报封印魔尊", file:"ex_excel-shen.mp4" },
-  { theme:"少女穿越画中世界", file:"ex_painting-world.mp4" },
-  { theme:"最后武林大会",     file:"ex_martial-meet.mp4" },
-];
-function renderExamples(){
-  const box=document.getElementById('landing-examples');
-  if(!box) return;
-  const base=location.origin+'/videos/';
-  box.innerHTML=EXAMPLES.map(e=>{
-    const url=base+e.file;
-    return '<div class="landing-example">'+
-      '<video src="'+url+'" controls preload="metadata" muted playsinline'+
-      ' onerror="this.closest(\'.landing-example\').classList.add(\'video-broken\')"></video>'+
-      '<div class="le-info"><span class="le-ic">🎬</span><span class="le-title">'+esc(e.theme)+'</span>'+
-      '<a class="le-go" href="'+url+'" target="_blank" rel="noopener">▶ 完整</a></div></div>';
-  }).join('');
-}
-
 function loadRecentProjects(){
   const box=document.getElementById('landing-recent');
   if(!box) return;
@@ -2047,7 +1976,6 @@ function handleHash(){
 }
 document.addEventListener('DOMContentLoaded', () => {
   onScriptParamChange();
-  renderExamples();
   const wantP=new URLSearchParams(location.search).get('project');
   api('/api/projects').then(data => {
     const ps=data.projects||[];
