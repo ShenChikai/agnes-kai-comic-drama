@@ -697,7 +697,44 @@ function renderInspector(){
   document.getElementById('inspOut').value=st.out>0?+st.out.toFixed(2):'';
   document.getElementById('inspOut').placeholder='到结尾';
   document.getElementById('inspOut').max=(sel.track==='music')?9999:(origScenes.find(x=>x.sid===sel.sid)?.duration||5);
-  document.getElementById('inspDur').value=Math.max(0,(st.out>0?st.out:9999)-st.in).toFixed(2)+'s';
+  const isV=sel.track==='video';
+  const spEl=document.getElementById('inspSpeed');
+  spEl.disabled=!isV;spEl.value=isV?spd(sel.sid):'';spEl.placeholder=isV?'':'仅视频';
+  const raw=Math.max(0,(st.out>0?st.out:9999)-st.in);
+  document.getElementById('inspDur').value=(isV&&spd(sel.sid)!==1)
+    ?(raw.toFixed(2)+'s → '+(raw/spd(sel.sid)).toFixed(2)+'s'):raw.toFixed(2)+'s';
+}
+function setSelSpeed(v){
+  if(!sel||sel.track!=='video')return;
+  let n=parseFloat(v);if(isNaN(n))n=1;n=Math.min(4,Math.max(0.5,Math.round(n*100)/100));
+  vState[sel.sid].speed=n;
+  renderTimeline();renderInspector();if(!pv.playing)primePreview();else applySpeedLive();
+}
+function applySuggestedSpeed(){
+  order.forEach(sid=>{const s=origScenes.find(x=>x.sid===sid)||{};vState[sid].speed=(s.dialogue||[]).length?1.0:1.3;});
+  renderTimeline();if(sel)renderInspector();if(!pv.playing)primePreview();else applySpeedLive();
+}
+// 播放中改倍速：重建预览片段表（倍速改变了各段在时间轴上的位置），留在当前片段的当前画面上，立即换成新倍速
+function applySpeedLive(){
+  const cur=pv.segs[pv.idx];if(!cur)return;
+  const sid=cur.sid,t=pv.curT;
+  pv.segs=buildPreviewSegs();
+  const i=pv.segs.findIndex(s=>s.sid===sid);if(i<0)return;
+  pv.idx=i;pv.curT=t;
+  const v=document.getElementById('pvVideo');
+  if(pv.segs[i].hasVideo)v.playbackRate=pv.segs[i].speed||1;
+  else pv.segs[i]._t0=performance.now()-(Math.max(pv.segs[i].in,t)-pv.segs[i].in)/(pv.segs[i].speed||1)*1000;
+  startSegAudios(i,t);syncMusicGlobal(segGT(pv.segs[i],t));
+  updatePlayhead();updatePvTime();
+}
+async function loadTransition(){
+  try{const d=await api('/api/projects/'+pid);const t=parseFloat((d.meta||{}).transition);transitionSec=isNaN(t)?0.3:t;}catch(e){transitionSec=0.3;}
+  const el=document.getElementById('transIn');if(el)el.value=transitionSec;
+}
+async function setTransition(v){
+  let n=parseFloat(v);if(isNaN(n))n=0.3;n=Math.min(2,Math.max(0.1,Math.round(n*10)/10));transitionSec=n;
+  document.getElementById('transIn').value=n;
+  try{await api('/api/projects/'+pid+'/meta',{method:'PUT',body:{transition:n}});}catch(e){}
 }
 function origOf(){const s=origScenes.find(x=>x.sid===sel.sid)||{};return s.duration||5;}
 function toggleSel(v){const st=curState();if(st){st.enabled=v;renderTimeline();}}
@@ -1140,7 +1177,7 @@ function primePreview(){
   const seg=pv.segs[0],v=document.getElementById('pvVideo');
   if(seg.hasVideo){
     const s=origScenes.find(x=>x.sid===seg.sid)||{};
-    v.src=API+s.video_url;v.onloadedmetadata=()=>{try{v.currentTime=seg.in;}catch(e){}};
+    v.src=API+s.video_url;v.onloadedmetadata=()=>{try{v.currentTime=seg.in;}catch(e){}v.playbackRate=seg.speed||1;};
   }
   updatePlayhead();updatePvTime();updateCaption(0);
 }
@@ -1153,6 +1190,8 @@ function bindPreviewVideo(){
     if(!pv.segs.length)pv.segs=buildPreviewSegs();
     pv.playing=true;document.getElementById('pvPlay').textContent='⏸ 暂停';
     v.muted=pvVideoMuted();
+    // 点视频自带的播放键也要按本段倍速播（以前只有空格/「预览整片」按钮会设倍速，原生播放键永远 1 倍）
+    v.playbackRate=(pv.segs[pv.idx]&&pv.segs[pv.idx].speed)||1;
     startSegAudios(pv.idx,pv.curT);
     const seg=pv.segs[pv.idx];
     syncMusicGlobal(seg?segGT(seg,pv.curT):0);
