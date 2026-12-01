@@ -615,7 +615,7 @@ def carried_in(bible: "Bible", it: dict, ep: int, visuals: str) -> bool:
 
 def is_cold_open(s: dict) -> bool:
     """冷开场（闪前）：keyframe 以「冷开场」开头。"""
-    return s["keyframe"].lstrip("竖构图。 ").startswith("冷开场")
+    return re.sub(r"^\s*[竖横]构图[。，,.\s]*", "", s["keyframe"]).startswith("冷开场")
 
 
 def lint(e: Episode) -> None:
@@ -828,7 +828,9 @@ def build_script(e: Episode) -> dict:
         s = dict(s, characters=mention_order(s, s["characters"] + [x for x in s["extras"] if x in carded_extras]),
                  extras=[x for x in s["extras"] if x not in carded_extras])
         item_texts = [b.item_text(b.items[i], e.mark_ep) for i in s["items"]]
-        kf = s["keyframe"] if s["keyframe"].startswith("竖构图") else "竖构图。" + s["keyframe"]
+        # 构图方向跟圣经的画幅走；AI 写错方向（横屏剧写了「竖构图」）也纠正过来
+        orient = "横构图。" if e.cfg.get("aspect") == "landscape" else "竖构图。"
+        kf = orient + re.sub(r"^\s*[竖横]构图[。，,.\s]*", "", s["keyframe"])
         missing = [t for t, i in zip(item_texts, s["items"]) if b.item_mark(b.items[i], e.mark_ep) not in kf]
         if missing:
             kf = kf.rstrip("。") + "；画面中的道具——" + "；".join(missing) + "。"
