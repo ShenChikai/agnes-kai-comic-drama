@@ -2676,9 +2676,13 @@ def edit_render(project_dir: pathlib.Path, script: dict, edits: list,
             total_dur = get_video_duration(edited)
             if cin <= 0 and cout <= 0:
                 loop_inputs.add(gi)  # 未裁剪的配乐：循环铺满全片（内置曲目只有约 25s）
+            # start：成片第几秒音乐进入（剪辑器「进入时间」）。先截出剩余长度、做淡入淡出，再整体推迟
+            mstart = max(0.0, min(float(mc.get("start", 0) or 0), max(0.0, total_dur - 0.5)))
+            mlen = total_dur - mstart
+            delay = f",adelay={int(mstart * 1000)}|{int(mstart * 1000)}" if mstart > 0 else ""
             parts.append(f"[{gi}:a]volume={float(music_cfg.get('volume',0.5)):.3f},"
-                         f"atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS"
-                         f"{_music_fade_filter(total_dur)}[ml]")
+                         f"atrim=0:{mlen:.3f},asetpts=PTS-STARTPTS"
+                         f"{_music_fade_filter(mlen)}{delay}[ml]")
             track_labels.append("[ml]")
 
     if has_orig:  # 原声模式：视频自带的人声/音效作为主音轨
