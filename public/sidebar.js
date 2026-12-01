@@ -16,6 +16,7 @@
     groups: [
       { title: "漫剧生成器", items: [
         { id:"gen-home", scope:"gen", icon:"🏠", label:"首页", hash:"" },
+        { id:"series",   scope:"series", icon:"📚", label:"剧集（设定圣经）" },
         { id:"tab0",     scope:"gen", icon:"📝", label:"脚本创作",   tab:0, hash:"tab0" },
         { id:"tab1",     scope:"gen", icon:"🎨", label:"角色卡",     tab:1, hash:"tab1" },
         { id:"tab2",     scope:"gen", icon:"🖼️", label:"分镜与视频", tab:2, hash:"tab2" },
@@ -37,6 +38,7 @@
     return window.__PROJECT_ID__ || (new URLSearchParams(location.search).get("project")) || "";
   }
   function curPage(){
+    if(location.pathname.indexOf("series.html") >= 0) return "series";
     return location.pathname.indexOf("editor.html") >= 0 ? "editor" : "gen";
   }
   function findItem(id){
@@ -133,6 +135,7 @@
     var th = document.getElementById("sb-theme");
     if(th) th.addEventListener("click", toggleTheme);
 
+    if(page==="series") setActive(document.querySelector('.nav-item[data-sb="series"]'));
     // 当前在编辑器页时，高亮「剪辑器」父节点
     if(page==="editor"){
       var ep = document.querySelector('.nav-parent[data-parent="editor"]');
@@ -157,6 +160,7 @@
 
   function runItem(id, page){
     var it = findItem(id); if(!it) return;
+    if(it.scope==="series"){ goto("/series.html"); return; }  // 剧集页：系列剧流水线（public/series.html）
     if(it.scope==="editor"){
       if(page==="editor"){
         if(it.scroll){ var el=document.getElementById(it.scroll); if(el) el.scrollIntoView({behavior:"smooth",block:"start"}); }

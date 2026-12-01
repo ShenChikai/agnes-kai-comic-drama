@@ -2400,6 +2400,17 @@ def api_auto_run(project_id: str):
 
 
 # ============================================================
+# 剧集（系列剧流水线）：接口在 web/series_routes.py
+# ============================================================
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import series_routes  # noqa: E402
+
+series_routes.register(app, {"SKILL_DIR": SKILL_DIR, "PUBLIC_DIR": PUBLIC_DIR, "jobs": jobs,
+                             "start_job_thread": start_job_thread})
+
+
+# ============================================================
 # 启动
 # ============================================================
 

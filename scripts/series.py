@@ -4,6 +4,9 @@
     python scripts/series.py lint    output/三艺破禁 1        # 检查第 1 集（all = 全部，含跨集统计）
     python scripts/series.py convert output/三艺破禁 1        # 生成/更新第 1 集项目（lint 有错误时拒绝，--force 跳过）
     python scripts/series.py cards   output/三艺破禁          # 出全剧角色卡和道具卡（已有的跳过；--only C01,I03）
+    python scripts/series.py check   output/三艺破禁          # 圣经体检（必备内容见 docs/设定圣经模板.md）
+
+网页「剧集」页（public/series.html + web/series_routes.py）调用的也是这里的函数。
 
 圣经是角色、音色、道具、专有名词的唯一来源：
   4.3 定妆描述表 → visual（含 ID、别名、级别）；4.1 各角色「性格」→ personality；第 6 节音色卡 → voice；
@@ -79,15 +82,15 @@ def _aliases(name: str, extra: str = "") -> list[str]:
 
 class Bible:
     def __init__(self, path: pathlib.Path):
-        text = path.read_text(encoding="utf-8")
+        self.path = path
+        text = self.text = path.read_text(encoding="utf-8")
         self.chars: dict[str, dict] = {}
         for r in _md_table(text, ["ID", "角色"]):
             cid = r["ID"]
             self.chars[cid] = {"id": cid, "name": r["角色"], "aliases": _aliases(r["角色"], r.get("别名", "")),
                                "tier": "main" if "主要" in r.get("级别", "") else "minor",
+                               "tier_raw": r.get("级别", ""),
                                "visual": r.get("定妆描述", ""), "personality": "", "voice": ""}
-        if not self.chars:
-            raise SystemExit(f"圣经里没找到「| ID | 角色 |」开头的定妆描述表：{path}")
         # 4.1 性格：**名字（…）** 段落下的「- 性格：」
         for m in re.finditer(r"^\*\*([^*（(]+)(?:[（(][^*]*)?\*\*\s*\n((?:\s*-\s.*\n?)+)", text, re.M):
             c = self.char(m.group(1).strip())
@@ -145,6 +148,184 @@ class Bible:
 
     def item_text(self, it: dict, episode: int | None) -> str:
         return f"{it['name']}：{it['form']}，{self.item_mark(it, episode)}".rstrip("，")
+
+
+# ============================================================
+# 系列目录：圣经定位、制作参数、体检（格式见 docs/设定圣经模板.md）
+# ============================================================
+
+# 圣经「制作参数」表：中文参数名 → 配置键
+PARAM_KEYS = {"剧名": "title", "项目前缀": "project_prefix", "画风": "style", "题材": "genre", "画幅": "aspect",
+              "OS角色": "os_only", "粗口词": "profanity", "每卷粗口上限": "profanity_per_volume",
+              "每卷集数": "episodes_per_volume"}
+REQUIRED_PARAMS = ["剧名", "项目前缀", "画风", "OS角色"]
+CFG_DEFAULTS = {"genre": "仙侠", "aspect": "portrait", "os_only": [], "profanity": [],
+                "profanity_per_volume": 3, "episodes_per_volume": 15}
+
+
+def find_bible(series_dir: pathlib.Path) -> pathlib.Path:
+    """系列目录里唯一的「*设定圣经*.md」（备份文件除外）。"""
+    found = [p for p in series_dir.glob("*设定圣经*.md") if ".bak" not in p.name]
+    if not found:
+        raise SystemExit(f"{series_dir} 里没有设定圣经（文件名要包含「设定圣经」，扩展名 .md）")
+    if len(found) > 1:
+        raise SystemExit(f"{series_dir} 里有多份设定圣经，只能留一份：{', '.join(p.name for p in found)}")
+    return found[0]
+
+
+def parse_params(text: str) -> dict:
+    """制作参数表 → 配置字典（只含表里写了的项）。"""
+    cfg = {}
+    for r in _md_table(text, ["参数", "值"]):
+        key, val = PARAM_KEYS.get(r["参数"]), r["值"].strip()
+        if not key or not val:
+            continue
+        if key in ("os_only", "profanity"):
+            cfg[key] = split_names(val)
+        elif key in ("profanity_per_volume", "episodes_per_volume"):
+            cfg[key] = int(re.sub(r"\D", "", val) or 0)
+        elif key == "aspect":
+            cfg[key] = "landscape" if ("横" in val or "16:9" in val) else "portrait"
+        else:
+            cfg[key] = val
+    return cfg
+
+
+def load_series(series_dir: pathlib.Path) -> tuple[dict, Bible]:
+    """读系列：配置以圣经「制作参数」为准；旧的 series.json 只作兜底。"""
+    bible = Bible(find_bible(series_dir))
+    cfg = dict(CFG_DEFAULTS)
+    legacy = series_dir / "series.json"
+    if legacy.exists():
+        cfg.update({k: v for k, v in json.loads(legacy.read_text(encoding="utf-8")).items() if k != "bible"})
+    cfg.update(parse_params(bible.text))
+    return cfg, bible
+
+
+# 定妆描述完整性：每组至少命中一个词，否则提醒「没写到」（出图模型会自己编，每次编得不一样）
+VISUAL_ASPECTS = {
+    "年龄": r"岁|年纪|老人|老头|老年|中年|青年|少年|孩童|妇人|汉子",
+    "体型": r"身形|身材|个子|体型|身板|壮|瘦|胖|高大|矮|人多高|人高|丈高|尺高",
+    "发型": r"发|髻|光头|秃|头巾|帽",
+    "脸": r"脸|面|眉|眼|五官|头部",
+    "衣着": r"衣|袍|褂|衫|短打|甲|裙|裤",
+    "鞋": r"鞋|靴|赤脚|光脚|赤足|草履",
+    "颜色": r"[黑白灰青蓝红黄褐绿紫棕]|色",
+}
+NON_HUMAN = r"傀儡|残念|残魂|石灵|碑灵|兽|妖|鬼|灵体|半透明|人形"
+
+
+def check_bible(series_dir: pathlib.Path) -> dict:
+    """圣经体检。errors：必须改，否则不能出卡、转换；warnings：建议改；tips：提醒。"""
+    errors, warnings, tips = [], [], []
+    try:
+        bible = Bible(find_bible(series_dir))
+    except SystemExit as ex:
+        return {"ok": False, "errors": [str(ex)], "warnings": [], "tips": [], "params": {}, "stats": {}}
+    text = bible.text
+    params_raw = {r["参数"]: r["值"].strip() for r in _md_table(text, ["参数", "值"])}
+
+    # 1) 必备章节和表
+    if not re.search(r"^#+ .*世界观", text, re.M):
+        errors.append("缺「世界观」章节（标题里要有「世界观」三个字）")
+    if not params_raw:
+        errors.append("缺「制作参数」表（表头 | 参数 | 值 |）")
+    for k in REQUIRED_PARAMS:
+        if params_raw and not params_raw.get(k):
+            errors.append(f"制作参数缺「{k}」")
+    if not bible.chars:
+        errors.append("缺角色「定妆描述」表（表头 | ID | 角色 | 别名 | 级别 | 定妆描述 |）")
+    if not _md_table(text, ["角色", "音色描述"]):
+        errors.append("缺「音色卡」表（表头 | 角色 | 音色描述 |）")
+    if not re.search(r"^\|\s*道具\s*\|\s*形制\s*\|", text, re.M):
+        errors.append("缺「道具」表（表头 | 道具 | 形制 | 辨认标记 |；没有道具也要留表头）")
+    if not re.search(r"^\|\s*角色[^|]*\|\s*规则\s*\|", text, re.M):
+        errors.append("缺「持握规则」表（表头 | 角色 / 情形 | 规则 |）")
+    if not _md_table(text, ["专有名词", "首次出现"]):
+        tips.append("没有「专有名词首次出现」表：检查器就查不了专有名词有没有提前出现")
+
+    # 2) 制作参数取值
+    try:
+        import run as generator
+        styles = list(generator.STYLE_PRESETS)
+    except Exception:
+        styles = []
+    if params_raw.get("画风") and styles and params_raw["画风"] not in styles:
+        errors.append(f"画风「{params_raw['画风']}」不在预设里，可选：{'、'.join(styles)}")
+    if params_raw.get("项目前缀") and not re.fullmatch(r"[a-z][a-z0-9_]{1,19}", params_raw["项目前缀"]):
+        errors.append(f"项目前缀「{params_raw['项目前缀']}」只能用小写字母、数字、下划线，字母开头，2–20 位")
+    for n in split_names(params_raw.get("OS角色", "")):
+        if not bible.char(n):
+            errors.append(f"OS角色「{n}」不在定妆表里")
+
+    # 3) 角色
+    seen_alias = {}
+    for c in bible.chars.values():
+        w = f"{c['id']} {c['name']}"
+        if not re.fullmatch(r"C\d{2,3}", c["id"]):
+            errors.append(f"{w}：ID 要写成 C01、C02…")
+        if c["tier_raw"] not in ("主要", "功能"):
+            errors.append(f"{w}：级别只能写「主要」或「功能」（现在是「{c['tier_raw']}」）")
+        if not c["visual"]:
+            errors.append(f"{w}：定妆描述是空的")
+            continue
+        for a in c["aliases"]:
+            if a in seen_alias and seen_alias[a] != c["id"]:
+                errors.append(f"{w}：名字/别名「{a}」和 {seen_alias[a]} 重复，程序分不清是谁")
+            seen_alias.setdefault(a, c["id"])
+        non_human = re.search(NON_HUMAN, c["name"] + c["visual"][:30])
+        missing = [k for k, pat in VISUAL_ASPECTS.items()
+                   if not re.search(pat, c["visual"]) and not (non_human and k in ("鞋", "衣着", "发型", "年龄"))]
+        if missing:
+            warnings.append(f"{w}：定妆描述没写到 {'、'.join(missing)}——没写的地方出图模型每次会编得不一样")
+        if not c["voice"]:  # 非人角色（傀儡、残念等）多半不说话，只提示
+            (tips if non_human else warnings).append(f"{w}：没有音色卡（不说话的角色可以忽略）")
+        if c["tier"] == "main" and not c["personality"]:
+            tips.append(f"{w}：主要角色没找到「性格」（格式：**名字（…）** 段落下写「- 性格：…」）")
+    for r in _md_table(text, ["角色", "音色描述"]):
+        if not bible.char(r["角色"]):
+            tips.append(f"音色卡里的「{r['角色']}」还没写定妆描述，出场前要补进定妆表")
+
+    # 4) 道具
+    for it in bible.items.values():
+        w = f"{it['id']} {it['name']}"
+        if not it["form"]:
+            errors.append(f"{w}：形制是空的")
+        if not it["mark"]:
+            errors.append(f"{w}：辨认标记是空的（每镜都要靠它认出是同一件东西）")
+    hinted = set()
+    for r in _md_table(text, ["道具", "出图补充"]):
+        it = bible.item(r["道具"])
+        if not it:
+            errors.append(f"道具出图补充里的「{r['道具']}」不在道具表里")
+        else:
+            hinted.add(it["id"])
+    no_hint = [it["name"] for it in bible.items.values() if it["id"] not in hinted]
+    if no_hint:
+        tips.append(f"这些道具没有「出图补充」，出图时可能画成西式、现代的物件：{'、'.join(no_hint)}")
+
+    # 5) 持握规则里提到的角色
+    for r in _md_table(text, ["角色 / 情形", "规则"]):
+        name = re.sub(r"[（(].*$", "", r["角色 / 情形"]).strip()
+        if name and not bible.char(name):
+            warnings.append(f"持握规则里的「{name}」不在定妆表里")
+
+    return {"ok": not errors, "errors": errors, "warnings": warnings, "tips": tips,
+            "params": parse_params(text),
+            "stats": {"characters": len(bible.chars), "items": len(bible.items), "terms": len(bible.terms)}}
+
+
+def print_check(rep: dict) -> None:
+    s = rep.get("stats", {})
+    print(f"圣经体检：{s.get('characters', 0)} 个角色，{s.get('items', 0)} 件道具，{s.get('terms', 0)} 个专有名词")
+    for m in rep["errors"]:
+        print(f"  ❌ {m}")
+    for m in rep["warnings"]:
+        print(f"  ⚠️ {m}")
+    for m in rep["tips"]:
+        print(f"  💡 {m}")
+    if rep["ok"] and not rep["warnings"]:
+        print("  ✅ 必备内容齐全")
 
 
 # ============================================================
@@ -211,8 +392,10 @@ def parse_episode(path: pathlib.Path) -> tuple[dict, list[dict], list[str]]:
 class Episode:
     def __init__(self, series_dir: pathlib.Path, ep: int):
         self.dir = series_dir
-        self.cfg = json.loads((series_dir / "series.json").read_text(encoding="utf-8"))
-        self.bible = Bible(series_dir / self.cfg["bible"])
+        rep = check_bible(series_dir)
+        if not rep["ok"]:
+            raise SystemExit("圣经体检没通过，先改圣经：\n" + "\n".join("  ❌ " + m for m in rep["errors"]))
+        self.cfg, self.bible = load_series(series_dir)
         self.path = series_dir / "episodes" / f"ep{ep:02d}.md"
         if not self.path.exists():
             raise SystemExit(f"找不到镜头展开稿：{self.path}")
@@ -374,6 +557,11 @@ def lint(e: Episode) -> None:
                 e.err(w, f"台词 {total} 字 / {talk_sec:g} 秒 = 每秒 {rate:.1f} 字，超过 5.5")
             elif rate < 4.0 and not is_cold_open(s):  # 冷开场要给画面留气口，不查下限
                 e.warn(w, f"台词每秒 {rate:.1f} 字，低于 4.0（画面会空等）")
+        # 规则 6d：同一个人同一镜里既开口又有 OS，模型会让他把 OS 也张嘴说出来
+        for cid in {l["character"] for l in s["lines"] if l["type"] == "os"}:
+            if any(l["character"] == cid and l["type"] != "os" for l in s["lines"]):
+                e.err(w, f"{e.speaker_name(cid)} 在这一镜里既开口说话又有 OS，OS 会被张嘴说出来（规则 6d）；"
+                         "OS 只放在他整镜都不开口的镜头里")
         prev = None
         for l in s["lines"]:
             where = f"{w} 第{l['_line']}行"
@@ -589,7 +777,7 @@ def convert(e: Episode) -> pathlib.Path:
     # meta：保留已有的剪辑设置（transition、music_file 等），只更新系列相关字段
     mp = p / "meta.json"
     meta = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else {
-        "id": pid, "created_at": time.time(), "aspect": "portrait", "audio_mode": "native",
+        "id": pid, "created_at": time.time(), "aspect": e.cfg.get("aspect", "portrait"), "audio_mode": "native",
         "enable_tts": True, "enable_sfx": True, "scene_duration": 5, "email": ""}
     meta.update({"theme": script["title"], "style": e.cfg.get("style", "国风厚涂"), "genre": e.cfg.get("genre", "仙侠"),
                  "n_scenes": len(script["scenes"]), "duration": sum(s["seconds"] for s in script["scenes"]),
@@ -673,8 +861,11 @@ def _client():
 
 def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
     import run as generator
-    cfg = json.loads((series_dir / "series.json").read_text(encoding="utf-8"))
-    bible = Bible(series_dir / cfg["bible"])
+    rep = check_bible(series_dir)
+    if not rep["ok"]:
+        print_check(rep)
+        raise SystemExit("圣经体检没通过，先改圣经再出卡")
+    cfg, bible = load_series(series_dir)
     style = cfg.get("style", "国风厚涂")
     client, rl = _client(), generator.RateLimiter(rpm=18)
     chars = [c for c in bible.chars.values() if not only or c["id"] in only]
@@ -733,9 +924,14 @@ def main():
     a = sub.add_parser("convert"); a.add_argument("series_dir"); a.add_argument("episode")
     a.add_argument("--force", action="store_true", help="lint 有错误也转换")
     a = sub.add_parser("cards"); a.add_argument("series_dir"); a.add_argument("--only", help="逗号分隔的 ID，如 C01,I03")
+    a = sub.add_parser("check", help="圣经体检"); a.add_argument("series_dir")
     args = ap.parse_args()
     sd = pathlib.Path(args.series_dir).resolve()
 
+    if args.cmd == "check":
+        rep = check_bible(sd)
+        print_check(rep)
+        sys.exit(0 if rep["ok"] else 1)
     if args.cmd == "cards":
         cards(sd, split_names(args.only) if args.only else None)
         return

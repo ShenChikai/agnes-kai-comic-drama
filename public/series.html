@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>📚 剧集 · AgnesKai 漫剧</title>
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/sidebar.css">
+<style>
+/* 剧集页（系列剧流水线）：圣经 → 角色与道具卡 → 分集工作台（单集剧本 → 镜头展开 → 检查 → 转换） */
+.app { max-width: 1500px; margin: 0 auto; padding: 24px 28px 60px; }
+.crumb { font-size: 13px; color: var(--text-secondary); margin-bottom: 6px; }
+.crumb a { color: var(--text-secondary); text-decoration: none; }
+.crumb a:hover { color: var(--text-primary); }
+h1.page { font-size: 24px; font-weight: 800; margin-bottom: 18px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.grow { flex: 1; }
+.muted { color: var(--text-secondary); font-size: 13px; }
+.tabs { display: flex; gap: 6px; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
+.tabs button { background: none; border: none; color: var(--text-secondary); padding: 10px 14px; font-size: 14px;
+  border-bottom: 2px solid transparent; border-radius: 0; cursor: pointer; }
+.tabs button.active { color: var(--text-primary); border-bottom-color: var(--accent); }
+.grid-series { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+.s-card { cursor: pointer; transition: border-color var(--transition-fast); }
+.s-card:hover { border-color: var(--accent); }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-secondary); white-space: nowrap; }
+.chip.ok { color: var(--success); border-color: rgba(46,204,143,.35); background: var(--success-bg); }
+.chip.warn { color: var(--warning); border-color: rgba(241,196,15,.35); }
+.chip.err { color: var(--error); border-color: rgba(255,107,107,.4); }
+.report { display: flex; flex-direction: column; gap: 4px; font-size: 13px; line-height: 1.6; }
+.report .e { color: var(--error); } .report .w { color: var(--warning); } .report .t { color: var(--text-secondary); }
+.report .good { color: var(--success); }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
+.cc { display: flex; flex-direction: column; gap: 8px; }
+.cc .imgs { display: flex; gap: 6px; overflow-x: auto; min-height: 110px; align-items: flex-start; }
+.cc .imgs img { height: 110px; border-radius: var(--radius-sm); border: 1px solid var(--border); cursor: zoom-in; background: var(--surface-2); }
+.cc .noimg { height: 110px; display: flex; align-items: center; justify-content: center; flex: 1;
+  border: 1px dashed var(--border); border-radius: var(--radius-sm); color: var(--text-muted); font-size: 12px; }
+.cc .desc { font-size: 12px; color: var(--text-secondary); line-height: 1.55; max-height: 5.2em; overflow: hidden; cursor: pointer; }
+.cc .desc.open { max-height: none; }
+table.t { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.t th, table.t td { border-bottom: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
+table.t th { color: var(--text-secondary); font-weight: 600; white-space: nowrap; }
+table.t tr.click { cursor: pointer; } table.t tr.click:hover td { background: var(--surface-2); }
+textarea.big { width: 100%; min-height: 260px; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.55; }
+textarea.huge { width: 100%; min-height: 62vh; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.55; }
+.wb { display: grid; grid-template-columns: 340px 1fr; gap: 16px; align-items: start; }
+.wb .side { position: sticky; top: 16px; }
+.step { margin-bottom: 16px; }
+.step .card-title .st { margin-left: auto; }
+.md { font-size: 13px; line-height: 1.7; overflow-x: auto; }
+.md table { border-collapse: collapse; margin: 8px 0; font-size: 12.5px; }
+.md th, .md td { border: 1px solid var(--border); padding: 5px 8px; vertical-align: top; }
+.md h1, .md h2, .md h3 { margin: 12px 0 6px; font-size: 15px; }
+.md ul { padding-left: 20px; }
+.syn { white-space: pre-wrap; font-size: 13px; line-height: 1.7; color: var(--text-secondary); max-height: 70vh; overflow-y: auto; }
+.lines { font-size: 12.5px; line-height: 1.6; }
+.lines .os { color: var(--info); } .lines .shout { color: var(--warning); }
+.log { white-space: pre-wrap; font-family: var(--font-mono); font-size: 12px; max-height: 240px; overflow-y: auto;
+  background: var(--surface-2); border-radius: var(--radius-sm); padding: 8px 10px; }
+.lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.85); display: none; align-items: center; justify-content: center; z-index: 200; cursor: zoom-out; }
+.lightbox.show { display: flex; } .lightbox img { max-width: 94vw; max-height: 94vh; border-radius: var(--radius-md); }
+.toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--surface-3, #222); color: var(--text-primary);
+  border: 1px solid var(--border); padding: 8px 16px; border-radius: var(--radius-md); font-size: 13px; z-index: 300; display: none; }
+.toast.show { display: block; }
+.modal.wide { width: min(900px, 94vw); max-width: none; }
+@media (max-width: 1100px) { .wb { grid-template-columns: 1fr; } .wb .side { position: static; } }
+</style>
+</head>
+<body>
+<div class="app" id="app"><div class="muted">加载中…</div></div>
+
+<div class="lightbox" id="lightbox" onclick="this.classList.remove('show')"><img id="lightbox-img" alt=""></div>
+<div class="toast" id="toast"></div>
+
+<!-- 新建剧集 -->
+<div class="modal-overlay" id="modal-new">
+  <div class="modal wide">
+    <h2>📚 新建剧集</h2>
+    <div class="form-group"><label>剧名（也是目录名）</label><input id="n-name" placeholder="如：三艺破禁"></div>
+    <div class="form-group">
+      <label>设定圣经（必需）<span class="muted"> · 格式见 docs/设定圣经模板.md</span></label>
+      <div class="row" style="margin-bottom:6px"><input type="file" accept=".md,.txt" onchange="loadFile(this,'n-bible')"></div>
+      <textarea id="n-bible" class="big" placeholder="粘贴设定圣经全文，或用上面的按钮选择 .md 文件"></textarea>
+    </div>
+    <div class="form-group">
+      <label>分集梗概（可以以后再加）<span class="muted"> · 每集以「### 第N集：标题」开头</span></label>
+      <div class="row" style="margin-bottom:6px"><input type="file" accept=".md,.txt" onchange="loadFile(this,'n-syn')"></div>
+      <textarea id="n-syn" class="big" style="min-height:140px"></textarea>
+    </div>
+    <div class="form-group">
+      <label>提示词谱（可选，不填用通用模板）</label>
+      <div class="row" style="margin-bottom:6px"><input type="file" accept=".md,.txt" onchange="loadFile(this,'n-prompts')"></div>
+      <textarea id="n-prompts" class="big" style="min-height:100px"></textarea>
+    </div>
+    <div class="row"><button class="btn-primary" onclick="createSeries()">创建并体检</button>
+      <button class="btn-secondary" onclick="closeModal('modal-new')">取消</button><span class="muted" id="n-msg"></span></div>
+  </div>
+</div>
+
+<!-- 编辑文件（圣经 / 梗概 / 提示词谱） -->
+<div class="modal-overlay" id="modal-file">
+  <div class="modal wide">
+    <h2 id="f-title">编辑</h2>
+    <div class="muted" id="f-hint" style="margin-bottom:8px"></div>
+    <textarea id="f-text" class="huge"></textarea>
+    <div class="row" style="margin-top:10px"><button class="btn-primary" onclick="saveFile()">保存（旧版自动备份到 _history/）</button>
+      <button class="btn-secondary" onclick="closeModal('modal-file')">关闭</button><span class="muted" id="f-msg"></span></div>
+  </div>
+</div>
+
+<script>
+const Q = new URLSearchParams(location.search);
+const SNAME = Q.get('s'), EP = Q.get('ep') ? parseInt(Q.get('ep')) : null;
+let DATA = null, EPD = null, fileKind = null;
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { method: opts.method || 'GET', headers: { 'Content-Type': 'application/json' },
+    body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(j.error || res.statusText), { data: j });
+  return j;
+}
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function toast(msg, ms = 2200) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), ms); }
+function openModal(id) { $(id).classList.add('show'); }
+function closeModal(id) { $(id).classList.remove('show'); }
+function zoom(url) { $('lightbox-img').src = url; $('lightbox').classList.add('show'); }
+function loadFile(inp, target) { const f = inp.files[0]; if (!f) return; const r = new FileReader(); r.onload = () => { $(target).value = r.result; }; r.readAsText(f, 'utf-8'); }
+function link(params) { const u = new URLSearchParams(params); return '/series.html' + (u.toString() ? '?' + u : ''); }
+
+// 极简 Markdown：标题、表格、列表、加粗、段落（只用于预览单集剧本）
+function md(src) {
+  const lines = String(src || '').replace(/\r/g, '').split('\n'); let html = '', i = 0;
+  const inline = s => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^\s*\|/.test(l)) {
+      const rows = []; while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
+      const cells = r => r.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+      html += '<table>'; rows.forEach((r, k) => { if (k === 1 && /^[\s|:-]+$/.test(r)) return;
+        html += '<tr>' + cells(r).map(c => k === 0 ? `<th>${inline(c)}</th>` : `<td>${inline(c)}</td>`).join('') + '</tr>'; });
+      html += '</table>'; continue;
+    }
+    let m;
+    if ((m = l.match(/^(#{1,4})\s+(.*)/))) html += `<h3>${inline(m[2])}</h3>`;
+    else if ((m = l.match(/^\s*[-*]\s+(.*)/))) { html += '<ul>'; while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) html += `<li>${inline(lines[i++].replace(/^\s*[-*]\s+/, ''))}</li>`; html += '</ul>'; continue; }
+    else if (l.trim()) html += `<p>${inline(l)}</p>`;
+    i++;
+  }
+  return html;
+}
+function report(rep) {
+  if (!rep) return '';
+  let h = '<div class="report">';
+  (rep.errors || []).forEach(m => h += `<div class="e">❌ ${esc(m)}</div>`);
+  (rep.warnings || []).forEach(m => h += `<div class="w">⚠️ ${esc(m)}</div>`);
+  (rep.tips || []).forEach(m => h += `<div class="t">💡 ${esc(m)}</div>`);
+  if (!(rep.errors || []).length && !(rep.warnings || []).length) h += '<div class="good">✅ 没有问题</div>';
+  return h + '</div>';
+}
+
+// ===================== 剧集列表 =====================
+async function renderList() {
+  const r = await api('/api/series');
+  let h = `<h1 class="page">📚 剧集 <span class="grow"></span><button class="btn-primary" onclick="openModal('modal-new')">+ 新建剧集</button></h1>
+    <p class="muted" style="margin-bottom:16px">带着一本「设定圣经」来：体检 → 出全剧角色卡和道具卡 → 按分集梗概逐集写剧本、检查、转换成项目。旧的「写主题开干」在首页的快速模式里。</p>`;
+  if (!r.series.length) h += `<div class="empty"><div class="empty-icon">📚</div><p>还没有剧集</p></div>`;
+  h += '<div class="grid-series">' + r.series.map(s => `
+    <div class="card s-card" onclick="location.href='${link({ s: s.name })}'">
+      <div class="card-title">${esc(s.title)}</div>
+      <div class="chips">
+        <span class="chip ${s.ok ? 'ok' : 'err'}">${s.ok ? '圣经体检通过' : '圣经有 ' + s.errors + ' 个错误'}</span>
+        ${s.warnings ? `<span class="chip warn">${s.warnings} 条警告</span>` : ''}
+        <span class="chip">${s.stats.characters || 0} 角色 · ${s.stats.items || 0} 道具</span>
+        <span class="chip">${s.episodes_written}/${s.episodes} 集已展开</span>
+      </div></div>`).join('') + '</div>';
+  $('app').innerHTML = h;
+}
+async function createSeries() {
+  $('n-msg').textContent = '创建中…';
+  try {
+    const r = await api('/api/series', { method: 'POST', body: { name: $('n-name').value.trim(), bible: $('n-bible').value, synopsis: $('n-syn').value, prompts: $('n-prompts').value } });
+    location.href = link({ s: r.name });
+  } catch (e) { $('n-msg').textContent = '❌ ' + e.message; }
+}
+
+// ===================== 剧集主页 =====================
+let TAB = Q.get('tab') || 'bible';
+async function renderSeries() {
+  DATA = await api(`/api/series/${encodeURIComponent(SNAME)}`);
+  const c = DATA.check, p = DATA.params || {};
+  let h = `<div class="crumb"><a href="${link({})}">剧集</a> / ${esc(SNAME)}</div>
+    <h1 class="page">${esc(p.title || SNAME)}
+      <span class="chip ${c.ok ? 'ok' : 'err'}">${c.ok ? '圣经体检通过' : '圣经有错误'}</span>
+      ${p.style ? `<span class="chip">${esc(p.style)}</span>` : ''}${p.aspect ? `<span class="chip">${p.aspect === 'landscape' ? '横屏' : '竖屏'}</span>` : ''}
+      ${(p.os_only || []).length ? `<span class="chip">OS：${esc(p.os_only.join('、'))}</span>` : ''}</h1>
+    <div class="tabs">
+      ${[['bible', '📖 圣经体检'], ['cards', '🎨 角色与道具'], ['eps', '🎬 分集']].map(([k, t]) => `<button class="${TAB === k ? 'active' : ''}" onclick="setTab('${k}')">${t}</button>`).join('')}
+    </div><div id="tab-body"></div>`;
+  $('app').innerHTML = h;
+  renderTab();
+}
+function setTab(k) { TAB = k; history.replaceState(null, '', link({ s: SNAME, tab: k })); renderSeries(); }
+function renderTab() {
+  const b = $('tab-body');
+  if (TAB === 'bible') {
+    b.innerHTML = `<div class="card"><div class="card-title">体检报告
+        <span class="grow"></span><button class="btn-secondary" onclick="renderSeries()">重新体检</button></div>
+      <div class="muted" style="margin-bottom:10px">❌ 错误必须改，否则不能出卡、不能转换；⚠️ 警告建议改；💡 提示。必备内容和表头见 docs/设定圣经模板.md。</div>
+      ${report(DATA.check)}</div>
+      <div class="card"><div class="card-title">文件</div>
+        <div class="row">
+          <button class="btn-secondary" onclick="editFile('bible')">📖 设定圣经</button>
+          <button class="btn-secondary" onclick="editFile('synopsis')">🗂 分集梗概${DATA.files.synopsis.length ? '' : '（还没有）'}</button>
+          <button class="btn-secondary" onclick="editFile('prompts')">🧩 提示词谱${DATA.files.prompts.length ? '' : '（用通用模板）'}</button>
+        </div></div>`;
+  } else if (TAB === 'cards') {
+    const missing = [...DATA.characters, ...DATA.items].filter(x => !x.images.length).length;
+    const card = (x, isItem) => `<div class="card cc">
+        <div class="row"><b>${esc(x.id)} ${esc(x.name)}</b>
+          ${isItem ? '' : `<span class="chip">${esc(x.tier)}</span>`}${!isItem && !x.voice ? '<span class="chip warn">无音色</span>' : ''}
+          <span class="grow"></span>
+          <button class="btn-secondary" style="padding:3px 10px" onclick="genCards(['${x.id}'], ${x.images.length ? 'true' : 'false'})">${x.images.length ? '重出' : '出卡'}</button></div>
+        <div class="imgs">${x.images.length ? x.images.map(im => `<img src="${im.url}" title="${im.kind}" onclick="zoom('${im.url}')">`).join('') : '<div class="noimg">还没有卡片</div>'}</div>
+        <div class="desc" onclick="this.classList.toggle('open')">${esc(isItem ? x.form + '；辨认标记：' + x.mark : x.visual)}</div>
+      </div>`;
+    b.innerHTML = `<div class="row" style="margin-bottom:12px">
+        <button class="btn-primary" onclick="genCards([], false)" ${DATA.check.ok ? '' : 'disabled'}>🎨 补齐缺的卡片（${missing} 个）</button>
+        <span class="muted">全剧共用，每集转换时复制进项目。「重出」会先把旧卡挪进 *_old/ 备份。改外观请改圣经的定妆描述再重出。</span></div>
+      <div id="card-log"></div>
+      <h3 style="margin:8px 0">角色（${DATA.characters.length}）</h3><div class="cards">${DATA.characters.map(x => card(x, false)).join('')}</div>
+      <h3 style="margin:18px 0 8px">道具（${DATA.items.length}）</h3><div class="cards">${DATA.items.map(x => card(x, true)).join('')}</div>`;
+  } else {
+    if (!DATA.episodes.length) { b.innerHTML = `<div class="empty"><div class="empty-icon">🗂</div><p>还没有分集梗概。到「圣经体检」页添加分集梗概（每集以「### 第N集：标题」开头）。</p></div>`; return; }
+    const st = e => {
+      const pj = e.project, chips = [];
+      chips.push(`<span class="chip ${e.has_script ? 'ok' : ''}">单集剧本</span>`);
+      chips.push(`<span class="chip ${e.has_expansion ? 'ok' : ''}">镜头展开</span>`);
+      chips.push(`<span class="chip ${pj.exists ? 'ok' : ''}">已转换</span>`);
+      if (pj.exists) { chips.push(`<span class="chip ${pj.storyboards === pj.scenes ? 'ok' : ''}">分镜 ${pj.storyboards}/${pj.scenes}</span>`);
+        chips.push(`<span class="chip ${pj.videos === pj.scenes ? 'ok' : ''}">视频 ${pj.videos}/${pj.scenes}</span>`); }
+      return chips.join('');
+    };
+    b.innerHTML = `<div class="card"><table class="t"><tr><th>集</th><th>标题</th><th>进度</th><th></th></tr>
+      ${DATA.episodes.map(e => `<tr class="click" onclick="location.href='${link({ s: SNAME, ep: e.ep })}'">
+        <td>第 ${e.ep} 集</td><td>${esc(e.title)}</td><td><div class="chips">${st(e)}</div></td>
+        <td>${e.project.exists ? `<a href="/?project=${encodeURIComponent(e.project.id)}" onclick="event.stopPropagation()">打开项目 ↗</a>` : ''}</td></tr>`).join('')}
+      </table></div>`;
+  }
+}
+async function editFile(kind) {
+  fileKind = kind;
+  const r = await api(`/api/series/${encodeURIComponent(SNAME)}/file/${kind}`);
+  $('f-title').textContent = { bible: '📖 设定圣经', synopsis: '🗂 分集梗概', prompts: '🧩 提示词谱' }[kind];
+  $('f-hint').textContent = r.template ? '这部剧还没有自己的提示词谱，下面是通用模板；保存后成为这部剧专用的提示词谱。'
+    : (r.file ? '文件：' + r.file + (r.others && r.others.length ? '（另有 ' + r.others.join('、') + '，这里只编辑第一份）' : '') : '还没有这个文件，保存后创建。');
+  $('f-text').value = r.text; $('f-msg').textContent = ''; openModal('modal-file');
+}
+async function saveFile() {
+  $('f-msg').textContent = '保存中…';
+  try { await api(`/api/series/${encodeURIComponent(SNAME)}/file/${fileKind}`, { method: 'PUT', body: { text: $('f-text').value } });
+    $('f-msg').textContent = '✅ 已保存'; if (!EP) renderSeries(); } catch (e) { $('f-msg').textContent = '❌ ' + e.message; }
+}
+async function genCards(only, redo) {
+  if (redo && !confirm(`重出 ${only.join('、')}？旧卡会挪进 *_old/ 备份。`)) return;
+  try {
+    const r = await api(`/api/series/${encodeURIComponent(SNAME)}/cards`, { method: 'POST', body: { only, redo } });
+    pollJob(r.job_id, $('card-log'), () => renderSeries());
+  } catch (e) { toast('❌ ' + e.message); }
+}
+async function pollJob(id, box, done) {
+  box.innerHTML = '<div class="log">已开始…</div>';
+  const tick = async () => {
+    const j = await api('/api/jobs/' + id).catch(() => null); if (!j) return;
+    box.innerHTML = `<div class="log">${esc((j.logs || []).slice(-14).join('\n'))}</div>`;
+    if (j.status === 'running' || j.status === 'pending') setTimeout(tick, 3000); else { toast(j.status === 'done' ? '✅ 完成' : '❌ 失败'); done && done(); }
+  };
+  tick();
+}
+
+// ===================== 分集工作台 =====================
+async function renderEpisode() {
+  EPD = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}`);
+  const e = EPD, pj = e.project, L = e.lint;
+  const lintChip = !L ? '' : (L.errors.length ? `<span class="chip err">${L.errors.length} 个错误</span>` : `<span class="chip ok">检查通过</span>`);
+  let h = `<div class="crumb"><a href="${link({})}">剧集</a> / <a href="${link({ s: SNAME, tab: 'eps' })}">${esc(SNAME)}</a> / 第 ${e.ep} 集</div>
+    <h1 class="page">第 ${e.ep} 集：${esc(e.title)} ${lintChip}
+      <span class="grow"></span>
+      ${e.prev ? `<a class="btn-secondary" href="${link({ s: SNAME, ep: e.prev })}">← 第 ${e.prev} 集</a>` : ''}
+      ${e.next ? `<a class="btn-secondary" href="${link({ s: SNAME, ep: e.next })}">第 ${e.next} 集 →</a>` : ''}</h1>
+    <div class="wb"><div class="side card"><div class="card-title">本集梗概</div><div class="syn">${esc(e.synopsis || '分集梗概里没有这一集')}</div></div>
+    <div>
+      <div class="card step"><div class="card-title">① 单集剧本（人看）<span class="st chip ${e.script ? 'ok' : ''}">${e.script ? '已保存' : '未写'}</span></div>
+        <div class="muted" style="margin-bottom:8px">点「复制提示词」，贴给任意网页版 AI（已带上整本圣经、本集和上一集梗概、上一集剧本）；把它写的剧本贴回来保存。你只需审剧情和台词。</div>
+        <div class="row" style="margin-bottom:8px"><button class="btn-primary" onclick="copyPrompt('script')">📋 复制提示词</button>
+          <button class="btn-secondary" onclick="$('sc-edit').classList.toggle('hidden')">${e.script ? '✏️ 修改 / 重新粘贴' : '📥 粘贴剧本'}</button><span class="muted" id="sc-msg"></span></div>
+        <div id="sc-edit" class="${e.script ? 'hidden' : ''}"><textarea id="sc-text" class="big" placeholder="把 AI 写的单集剧本粘贴到这里">${esc(e.script)}</textarea>
+          <div class="row" style="margin-top:8px"><button class="btn-primary" onclick="saveScript()">保存单集剧本</button></div></div>
+        ${e.script ? `<details ${e.expansion ? '' : 'open'} style="margin-top:8px"><summary class="muted">预览单集剧本</summary><div class="md">${md(e.script)}</div></details>` : ''}
+      </div>
+
+      <div class="card step"><div class="card-title">② 镜头展开（程序读）<span class="st chip ${e.expansion ? 'ok' : ''}">${e.expansion ? '已保存' : '未写'}</span></div>
+        <div class="muted" style="margin-bottom:8px">提示词已带上格式文档、整本圣经和审定的单集剧本。AI 一次写不完时可以分段：填镜号范围，复制，结果用「按镜号合并」保存。</div>
+        <div class="row" style="margin-bottom:8px">
+          <span class="muted">镜号</span><input id="ex-from" type="number" min="1" style="width:70px" placeholder="从"><span class="muted">–</span><input id="ex-to" type="number" min="1" style="width:70px" placeholder="到">
+          <button class="btn-primary" onclick="copyPrompt('expand')" ${e.script ? '' : 'disabled title="先保存单集剧本"'}>📋 复制提示词</button>
+          <button class="btn-secondary" onclick="$('ex-edit').classList.toggle('hidden')">${e.expansion ? '✏️ 修改 / 重新粘贴' : '📥 粘贴展开稿'}</button><span class="muted" id="ex-msg"></span></div>
+        <div id="ex-edit" class="${e.expansion ? 'hidden' : ''}"><textarea id="ex-text" class="huge" placeholder="把 AI 写的镜头展开稿粘贴到这里">${esc(e.expansion)}</textarea>
+          <div class="row" style="margin-top:8px"><button class="btn-primary" onclick="saveExpansion('replace')">保存并检查（整份替换）</button>
+            <button class="btn-secondary" onclick="saveExpansion('merge')">按镜号合并（分段展开时用）</button></div></div>
+        ${L ? `<div style="margin-top:10px"><div class="muted" style="margin-bottom:4px">${esc(L.stats || '')}</div>${report(L)}</div>` : ''}
+        ${e.shots.length ? `<details style="margin-top:10px"><summary class="muted">镜头一览（${e.shots.length} 镜）</summary>
+          <table class="t" style="margin-top:6px"><tr><th>镜</th><th>秒</th><th>机位</th><th>出场 / 露脸</th><th>台词</th></tr>
+          ${e.shots.map(s => `<tr><td>${s.id}</td><td>${s.seconds}</td><td>${esc(s.camera)}<div class="muted">${esc(s.location)}</div></td>
+            <td>${esc(s.people.join('、') || '—')}<div class="muted">露脸：${esc(s.faces.join('、') || '无')}</div></td>
+            <td class="lines">${s.lines.map(l => `<div class="${l.type}">${l.type === 'os' ? 'OS ' : l.type === 'shout' ? '喊 ' : ''}<b>${esc(l.name)}</b>${l.emotion ? `（${esc(l.emotion)}）` : ''}：${esc(l.text)}</div>`).join('')}</td></tr>`).join('')}
+          </table></details>` : ''}
+      </div>
+
+      <div class="card step"><div class="card-title">③ 转换成项目<span class="st chip ${pj.exists ? 'ok' : ''}">${pj.exists ? '已转换' : '未转换'}</span></div>
+        <div class="muted" style="margin-bottom:8px">从圣经补全外观、音色、道具标记，生成项目 <b>${esc(pj.id)}</b>。已有项目时旧剧本自动备份，并列出要重出的分镜和视频（不删文件）。</div>
+        <div class="row"><button class="btn-primary" onclick="convertEp()" ${e.expansion && L && !L.errors.length ? '' : 'disabled title="镜头展开稿检查通过后才能转换"'}>🔁 转换</button>
+          ${pj.exists ? `<a class="btn-secondary" href="/?project=${encodeURIComponent(pj.id)}">打开项目（分镜 ${pj.storyboards}/${pj.scenes} · 视频 ${pj.videos}/${pj.scenes}）↗</a>
+            <a class="btn-secondary" href="/editor.html?project=${encodeURIComponent(pj.id)}">✂️ 剪辑器 ↗</a>` : ''}</div>
+        <div id="cv-log" style="margin-top:8px"></div>
+      </div>
+    </div></div>`;
+  $('app').innerHTML = h;
+}
+async function copyPrompt(stage) {
+  const body = { stage };
+  if (stage === 'expand' && $('ex-from').value && $('ex-to').value) { body.from = +$('ex-from').value; body.to = +$('ex-to').value; }
+  try {
+    const r = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/prompt`, { method: 'POST', body });
+    await navigator.clipboard.writeText(r.prompt);
+    toast(`📋 已复制提示词（${r.chars} 字），贴给网页版 AI`, 3000);
+  } catch (e) { toast('❌ ' + e.message, 4000); }
+}
+async function saveScript() {
+  try { await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/script`, { method: 'PUT', body: { text: $('sc-text').value } });
+    toast('✅ 单集剧本已保存'); renderEpisode(); } catch (e) { $('sc-msg').textContent = '❌ ' + e.message; }
+}
+async function saveExpansion(mode) {
+  $('ex-msg').textContent = '保存并检查中…';
+  try { await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/expansion`, { method: 'PUT', body: { text: $('ex-text').value, mode } });
+    toast('✅ 已保存并检查'); renderEpisode(); } catch (e) { $('ex-msg').textContent = '❌ ' + e.message; }
+}
+async function convertEp() {
+  $('cv-log').innerHTML = '<div class="log">转换中…</div>';
+  try { const r = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/convert`, { method: 'POST', body: {} });
+    toast('✅ 已转换'); await renderEpisode(); $('cv-log').innerHTML = `<div class="log">${esc(r.log)}</div>`;
+  } catch (e) { $('cv-log').innerHTML = `<div class="log">❌ ${esc(e.message)}\n${esc((e.data && e.data.log) || '')}</div>`; }
+}
+
+(async () => {
+  try { if (SNAME && EP) await renderEpisode(); else if (SNAME) await renderSeries(); else await renderList(); }
+  catch (e) { $('app').innerHTML = `<div class="empty"><div class="empty-icon">⚠️</div><p>${esc(e.message)}</p><p><a href="${link({})}">回到剧集列表</a></p></div>`; }
+})();
+</script>
+<script src="/sidebar.js"></script>
+</body>
+</html>
