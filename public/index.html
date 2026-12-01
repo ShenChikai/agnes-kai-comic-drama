@@ -322,6 +322,24 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
 .scene-video .no-video { color: var(--text-muted); font-size: 11px; text-align: center; padding: 8px; }
 .scene-thumb img, .scene-video video, .char-images img { cursor: zoom-in; }
 
+/* 窄屏（按列表实际宽度判断，侧边栏展开时也生效）：
+   上排 序号 | 分镜 | 视频，下排文字占满整行，避免文字被挤成一列 */
+.timeline { container-type: inline-size; }
+@container (max-width: 560px) {
+  .scene-row {
+    display: grid;
+    grid-template-columns: 24px minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas: "order thumb video" "content content content";
+    gap: 10px;
+    padding: 10px;
+  }
+  .scene-order { grid-area: order; min-width: 0; font-size: 15px; }
+  .scene-thumb { grid-area: thumb; width: auto; min-height: 120px; }
+  .scene-video { grid-area: video; width: auto; min-height: 120px; }
+  .scene-video video { max-height: 320px; }
+  .scene-content { grid-area: content; }
+}
+
 /* 悬停放大预览（类似相册的按压预览） */
 .peek-backdrop {
   position: fixed; inset: 0; z-index: 9000;
