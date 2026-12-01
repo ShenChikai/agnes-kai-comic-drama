@@ -177,7 +177,7 @@ KINDS = {"连续剧": "serial", "单元剧": "anthology"}
 
 
 def is_anthology(cfg: dict) -> bool:
-    """单元剧：固定班底、每集 20–60 秒、各集互相独立（docs/设定圣经模板.md「单元剧」）。"""
+    """单元剧：固定班底、每集 15–60 秒、各集互相独立（docs/设定圣经模板.md「单元剧」）。"""
     return cfg.get("kind") == "anthology"
 
 
@@ -719,11 +719,11 @@ def lint(e: Episode) -> None:
     total_sec = sum(s["seconds"] for s in e.shots)
     total_chars = sum(clean_len(l["text"]) for l in all_lines)
     if e.anthology:
-        # 单元剧：20–60 秒的短片；台词量由每镜每秒字数管，不设全集总字数
-        if not 20 <= total_sec <= 60:
-            e.warn("全集", f"总时长 {total_sec} 秒，单元剧目标 20–60")
-        if not 3 <= len(e.shots) <= 8:
-            e.warn("全集", f"{len(e.shots)} 个镜头，单元剧目标 3–8")
+        # 单元剧：15–60 秒的短片；台词量由每镜每秒字数管，不设全集总字数
+        if not 15 <= total_sec <= 60:
+            e.warn("全集", f"总时长 {total_sec} 秒，单元剧目标 15–60")
+        if not 2 <= len(e.shots) <= 8:
+            e.warn("全集", f"{len(e.shots)} 个镜头，单元剧目标 2–8")
         return
     if not 100 <= total_sec <= 140:
         e.warn("全集", f"总时长 {total_sec} 秒，目标约 120")
