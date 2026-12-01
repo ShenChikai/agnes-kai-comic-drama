@@ -174,7 +174,9 @@ class AgnesClient:
             MAX_SINGLE = 800 * 1024
             MAX_TOTAL = 1500 * 1024
             per_ref = min(750 * 1024, (MAX_TOTAL - 50 * 1024) // len(reference_images))
-            urls = [self._fit_reference_image(self._to_data_uri_or_url(img), max_bytes=per_ref)
+            # 下面的上限按 base64 payload 算，比原始字节大 4/3，所以压缩目标取 3/4
+            # （以前直接按 per_ref 压原始字节，压完 700KB 的图 base64 后 930KB，超过 MAX_SINGLE 直接失败）
+            urls = [self._fit_reference_image(self._to_data_uri_or_url(img), max_bytes=per_ref * 3 // 4)
                     for img in reference_images]
             filtered = []
             total = 0
