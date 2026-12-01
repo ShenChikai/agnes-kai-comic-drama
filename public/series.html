@@ -3,11 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>📚 剧集 · AgnesKai 漫剧</title>
+<title>📚 系列 · AgnesKai 漫剧</title>
 <link rel="stylesheet" href="/theme.css">
 <link rel="stylesheet" href="/sidebar.css">
 <style>
-/* 剧集页（系列剧流水线）：圣经 → 角色与道具卡 → 分集工作台（单集剧本 → 镜头展开 → 检查 → 转换） */
+/* 系列页：圣经 → 角色与道具卡 → 分集工作台。
+   连续剧：单集剧本 → 镜头展开 → 检查 → 转换；单元剧：点子 → 镜头稿（复制提示词 / 一键生成）→ 检查 → 转换 */
 .app { max-width: 1500px; margin: 0 auto; padding: 24px 28px 60px; }
 .crumb { font-size: 13px; color: var(--text-secondary); margin-bottom: 6px; }
 .crumb a { color: var(--text-secondary); text-decoration: none; }
@@ -65,6 +66,10 @@ textarea.huge { width: 100%; min-height: 62vh; font-family: var(--font-mono); fo
   border: 1px solid var(--border); padding: 8px 16px; border-radius: var(--radius-md); font-size: 13px; z-index: 300; display: none; }
 .toast.show { display: block; }
 .modal.wide { width: min(900px, 94vw); max-width: none; }
+.ref-row { font-size: 12px; gap: 8px; }
+.ref-thumb { height: 44px; border-radius: var(--radius-sm); border: 1px solid var(--accent); cursor: zoom-in; }
+.idea { font-size: 12.5px; color: var(--text-secondary); line-height: 1.55; max-width: 520px;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 @media (max-width: 1100px) { .wb { grid-template-columns: 1fr; } .wb .side { position: static; } }
 </style>
 </head>
@@ -77,15 +82,15 @@ textarea.huge { width: 100%; min-height: 62vh; font-family: var(--font-mono); fo
 <!-- 新建剧集 -->
 <div class="modal-overlay" id="modal-new">
   <div class="modal wide">
-    <h2>📚 新建剧集</h2>
-    <div class="form-group"><label>剧名（也是目录名）</label><input id="n-name" placeholder="如：三艺破禁"></div>
+    <h2>📚 新建系列</h2>
+    <div class="form-group"><label>系列名（也是目录名）</label><input id="n-name" placeholder="如：三艺破禁"></div>
     <div class="form-group">
-      <label>设定圣经（必需）<span class="muted"> · 格式见 docs/设定圣经模板.md</span></label>
+      <label>设定圣经（必需）<span class="muted"> · 格式见 docs/设定圣经模板.md；制作参数里「类型」写「单元剧」就是单元剧，不写是连续剧</span></label>
       <div class="row" style="margin-bottom:6px"><input type="file" accept=".md,.txt" onchange="loadFile(this,'n-bible')"></div>
       <textarea id="n-bible" class="big" placeholder="粘贴设定圣经全文，或用上面的按钮选择 .md 文件"></textarea>
     </div>
     <div class="form-group">
-      <label>分集梗概（可以以后再加）<span class="muted"> · 每集以「### 第N集：标题」开头</span></label>
+      <label>分集梗概 / 点子（可以以后再加）<span class="muted"> · 每集以「### 第N集：标题」开头；单元剧存成「点子.md」</span></label>
       <div class="row" style="margin-bottom:6px"><input type="file" accept=".md,.txt" onchange="loadFile(this,'n-syn')"></div>
       <textarea id="n-syn" class="big" style="min-height:140px"></textarea>
     </div>
@@ -109,6 +114,19 @@ textarea.huge { width: 100%; min-height: 62vh; font-family: var(--font-mono); fo
       <button class="btn-secondary" onclick="closeModal('modal-file')">关闭</button><span class="muted" id="f-msg"></span></div>
   </div>
 </div>
+
+<!-- 单元剧：新短片（标题 + 点子，追加进 点子.md） -->
+<div class="modal-overlay" id="modal-idea">
+  <div class="modal wide">
+    <h2>🎬 新短片</h2>
+    <div class="form-group"><label>标题</label><input id="i-title" placeholder="如：谁动了我的布丁"></div>
+    <div class="form-group"><label>点子<span class="muted"> · 几句话到一小段都行：什么处境、出了什么岔子、怎么收尾。越具体，AI 写出来越接近你想的样子</span></label>
+      <textarea id="i-idea" class="big" style="min-height:160px"></textarea></div>
+    <div class="row"><button class="btn-primary" onclick="addIdea()">创建</button>
+      <button class="btn-secondary" onclick="closeModal('modal-idea')">取消</button><span class="muted" id="i-msg"></span></div>
+  </div>
+</div>
+<input type="file" id="ref-file" accept="image/png,image/jpeg,image/webp" style="display:none" onchange="uploadRef(this)">
 
 <script>
 const Q = new URLSearchParams(location.search);
@@ -169,20 +187,26 @@ function report(rep) {
   return h + '</div>';
 }
 
-// ===================== 剧集列表 =====================
+// 单元剧：固定班底、每集 20–60 秒、各集互相独立；连续剧：按集推进的长故事
+const KIND_LABEL = { serial: '连续剧', anthology: '单元剧' };
+const isAnth = () => ((DATA && DATA.params && DATA.params.kind) || (EPD && EPD.kind)) === 'anthology';
+
+// ===================== 系列列表 =====================
 async function renderList() {
   const r = await api('/api/series');
-  let h = `<h1 class="page">📚 剧集 <span class="grow"></span><button class="btn-primary" onclick="openModal('modal-new')">+ 新建剧集</button></h1>
-    <p class="muted" style="margin-bottom:16px">带着一本「设定圣经」来：体检 → 出全剧角色卡和道具卡 → 按分集梗概逐集写剧本、检查、转换成项目。旧的「写主题开干」在首页的快速模式里。</p>`;
-  if (!r.series.length) h += `<div class="empty"><div class="empty-icon">📚</div><p>还没有剧集</p></div>`;
+  let h = `<h1 class="page">📚 系列 <span class="grow"></span><button class="btn-primary" onclick="openModal('modal-new')">+ 新建系列</button></h1>
+    <p class="muted" style="margin-bottom:16px">带着一本「设定圣经」来：体检 → 出全剧角色卡和道具卡 → 逐集写镜头稿、检查、转换成项目。
+      <b>连续剧</b>按分集梗概一集接一集；<b>单元剧</b>是固定班底的独立短片，一个点子一集。旧的「写主题开干」在首页的快速模式里。</p>`;
+  if (!r.series.length) h += `<div class="empty"><div class="empty-icon">📚</div><p>还没有系列</p></div>`;
   h += '<div class="grid-series">' + r.series.map(s => `
     <div class="card s-card" onclick="location.href='${link({ s: s.name })}'">
       <div class="card-title">${esc(s.title)}</div>
       <div class="chips">
+        <span class="chip">${KIND_LABEL[s.kind] || '连续剧'}</span>
         <span class="chip ${s.ok ? 'ok' : 'err'}">${s.ok ? '圣经体检通过' : '圣经有 ' + s.errors + ' 个错误'}</span>
         ${s.warnings ? `<span class="chip warn">${s.warnings} 条警告</span>` : ''}
         <span class="chip">${s.stats.characters || 0} 角色 · ${s.stats.items || 0} 道具</span>
-        <span class="chip">${s.episodes_written}/${s.episodes} 集已展开</span>
+        <span class="chip">${s.kind === 'anthology' ? `${s.episodes_written}/${s.episodes} 个短片已写镜头稿` : `${s.episodes_written}/${s.episodes} 集已展开`}</span>
       </div></div>`).join('') + '</div>';
   $('app').innerHTML = h;
 }
@@ -194,18 +218,19 @@ async function createSeries() {
   } catch (e) { $('n-msg').textContent = '❌ ' + e.message; }
 }
 
-// ===================== 剧集主页 =====================
+// ===================== 系列主页 =====================
 let TAB = Q.get('tab') || 'bible';
 async function renderSeries() {
   DATA = await api(`/api/series/${encodeURIComponent(SNAME)}`);
   const c = DATA.check, p = DATA.params || {};
-  let h = `<div class="crumb"><a href="${link({})}">剧集</a> / ${esc(SNAME)}</div>
+  let h = `<div class="crumb"><a href="${link({})}">系列</a> / ${esc(SNAME)}</div>
     <h1 class="page">${esc(p.title || SNAME)}
+      <span class="chip">${KIND_LABEL[p.kind] || '连续剧'}</span>
       <span class="chip ${c.ok ? 'ok' : 'err'}">${c.ok ? '圣经体检通过' : '圣经有错误'}</span>
       ${p.style ? `<span class="chip">${esc(p.style)}</span>` : ''}${p.aspect ? `<span class="chip">${p.aspect === 'landscape' ? '横屏' : '竖屏'}</span>` : ''}
       ${(p.os_only || []).length ? `<span class="chip">OS：${esc(p.os_only.join('、'))}</span>` : ''}</h1>
     <div class="tabs">
-      ${[['bible', '📖 圣经体检'], ['cards', '🎨 角色与道具'], ['eps', '🎬 分集']].map(([k, t]) => `<button class="${TAB === k ? 'active' : ''}" onclick="setTab('${k}')">${t}</button>`).join('')}
+      ${[['bible', '📖 圣经体检'], ['cards', '🎨 角色与道具'], ['eps', isAnth() ? '🎬 短片' : '🎬 分集']].map(([k, t]) => `<button class="${TAB === k ? 'active' : ''}" onclick="setTab('${k}')">${t}</button>`).join('')}
     </div><div id="tab-body"></div>`;
   $('app').innerHTML = h;
   renderTab();
@@ -216,12 +241,12 @@ function renderTab() {
   if (TAB === 'bible') {
     b.innerHTML = `<div class="card"><div class="card-title">体检报告
         <span class="grow"></span><button class="btn-secondary" onclick="renderSeries()">重新体检</button></div>
-      <div class="muted" style="margin-bottom:10px">❌ 错误必须改，否则不能出卡、不能转换；⚠️ 警告建议改；💡 提示。必备内容和表头见 docs/设定圣经模板.md。</div>
+      <div class="muted" style="margin-bottom:10px">要求：❌ 错误必须改，否则不能出卡、不能转换；⚠️ 警告建议改；💡 提示。必备内容和表头见 docs/设定圣经模板.md。</div>
       ${report(DATA.check)}</div>
       <div class="card"><div class="card-title">文件</div>
         <div class="row">
           <button class="btn-secondary" onclick="editFile('bible')">📖 设定圣经</button>
-          <button class="btn-secondary" onclick="editFile('synopsis')">🗂 分集梗概${DATA.files.synopsis.length ? '' : '（还没有）'}</button>
+          <button class="btn-secondary" onclick="editFile('synopsis')">${isAnth() ? '💡 点子' : '🗂 分集梗概'}${DATA.files.synopsis.length ? '' : '（还没有）'}</button>
           <button class="btn-secondary" onclick="editFile('prompts')">🧩 提示词谱${DATA.files.prompts.length ? '' : '（用通用模板）'}</button>
         </div></div>`;
   } else if (TAB === 'cards') {
@@ -232,6 +257,13 @@ function renderTab() {
           <span class="grow"></span>
           <button class="btn-secondary" style="padding:3px 10px" onclick="genCards(['${x.id}'], ${x.images.length ? 'true' : 'false'})">${x.images.length ? '重出' : '出卡'}</button></div>
         <div class="imgs">${x.images.length ? x.images.map(im => `<img src="${im.url}" title="${im.kind}" onclick="zoom('${im.url}')">`).join('') : '<div class="noimg">还没有卡片</div>'}</div>
+        ${isItem ? '' : `<div class="row ref-row">
+          ${x.ref ? `<img class="ref-thumb" src="${x.ref}" title="你提供的参考图" onclick="zoom('${x.ref}')">
+            <span class="muted">参考图：出卡时以它为准</span><span class="grow"></span>
+            <button class="btn-secondary" style="padding:3px 10px" onclick="pickRef('${x.id}')">换</button>
+            <button class="btn-secondary" style="padding:3px 10px" onclick="deleteRef('${x.id}')">删</button>`
+          : `<span class="muted">可以上传一张自己试好的正面图，出卡时以它为准</span><span class="grow"></span>
+            <button class="btn-secondary" style="padding:3px 10px" onclick="pickRef('${x.id}')">📎 参考图</button>`}</div>`}
         <div class="desc" onclick="this.classList.toggle('open')">${esc(isItem ? x.form + '；辨认标记：' + x.mark : x.visual)}</div>
       </div>`;
     b.innerHTML = `<div class="row" style="margin-bottom:12px">
@@ -240,6 +272,24 @@ function renderTab() {
       <div id="card-log"></div>
       <h3 style="margin:8px 0">角色（${DATA.characters.length}）</h3><div class="cards">${DATA.characters.map(x => card(x, false)).join('')}</div>
       <h3 style="margin:18px 0 8px">道具（${DATA.items.length}）</h3><div class="cards">${DATA.items.map(x => card(x, true)).join('')}</div>`;
+  } else if (isAnth()) {
+    // 单元剧：短片列表（编号只是 ID，不代表顺序）
+    const st = e => {
+      const pj = e.project, chips = [`<span class="chip ${e.has_expansion ? 'ok' : ''}">镜头稿</span>`,
+        `<span class="chip ${pj.exists ? 'ok' : ''}">已转换</span>`];
+      if (pj.exists) { chips.push(`<span class="chip ${pj.storyboards === pj.scenes ? 'ok' : ''}">分镜 ${pj.storyboards}/${pj.scenes}</span>`);
+        chips.push(`<span class="chip ${pj.videos === pj.scenes ? 'ok' : ''}">视频 ${pj.videos}/${pj.scenes}</span>`); }
+      return chips.join('');
+    };
+    b.innerHTML = `<div class="row" style="margin-bottom:12px">
+        <button class="btn-primary" onclick="openIdea()">+ 新短片</button>
+        <span class="muted">一个点子一集，各集互相独立。点子存在「点子.md」，在「圣经体检」页的「💡 点子」里可以整体编辑。</span></div>
+      ${DATA.episodes.length ? `<div class="card"><table class="t"><tr><th>#</th><th>标题 / 点子</th><th>进度</th><th></th></tr>
+        ${DATA.episodes.map(e => `<tr class="click" onclick="location.href='${link({ s: SNAME, ep: e.ep })}'">
+          <td>${e.ep}</td><td><b>${esc(e.title)}</b><div class="idea">${esc(e.idea)}</div></td><td><div class="chips">${st(e)}</div></td>
+          <td>${e.project.exists ? `<a href="/?project=${encodeURIComponent(e.project.id)}" onclick="event.stopPropagation()">打开项目 ↗</a>` : ''}</td></tr>`).join('')}
+        </table></div>`
+      : `<div class="empty"><div class="empty-icon">💡</div><p>还没有短片，点「+ 新短片」写下第一个点子</p></div>`}`;
   } else {
     if (!DATA.episodes.length) { b.innerHTML = `<div class="empty"><div class="empty-icon">🗂</div><p>还没有分集梗概。到「圣经体检」页添加分集梗概（每集以「### 第N集：标题」开头）。</p></div>`; return; }
     const st = e => {
@@ -261,7 +311,7 @@ function renderTab() {
 async function editFile(kind) {
   fileKind = kind;
   const r = await api(`/api/series/${encodeURIComponent(SNAME)}/file/${kind}`);
-  $('f-title').textContent = { bible: '📖 设定圣经', synopsis: '🗂 分集梗概', prompts: '🧩 提示词谱' }[kind];
+  $('f-title').textContent = { bible: '📖 设定圣经', synopsis: isAnth() ? '💡 点子' : '🗂 分集梗概', prompts: '🧩 提示词谱' }[kind];
   $('f-hint').textContent = r.template ? '这部剧还没有自己的提示词谱，下面是通用模板；保存后成为这部剧专用的提示词谱。'
     : (r.file ? '文件：' + r.file + (r.others && r.others.length ? '（另有 ' + r.others.join('、') + '，这里只编辑第一份）' : '') : '还没有这个文件，保存后创建。');
   $('f-text').value = r.text; $('f-msg').textContent = ''; openModal('modal-file');
@@ -269,15 +319,49 @@ async function editFile(kind) {
 async function saveFile() {
   $('f-msg').textContent = '保存中…';
   try { await api(`/api/series/${encodeURIComponent(SNAME)}/file/${fileKind}`, { method: 'PUT', body: { text: $('f-text').value } });
-    $('f-msg').textContent = '✅ 已保存'; if (!EP) renderSeries(); } catch (e) { $('f-msg').textContent = '❌ ' + e.message; }
+    $('f-msg').textContent = '✅ 已保存'; if (EP) renderEpisode(); else renderSeries(); } catch (e) { $('f-msg').textContent = '❌ ' + e.message; }
 }
-async function genCards(only, redo) {
-  if (redo && !confirm(`重出 ${only.join('、')}？旧卡会挪进 *_old/ 备份。`)) return;
+async function genCards(only, redo, confirmed) {
+  if (redo && !confirmed && !confirm(`重出 ${only.join('、')}？旧卡会挪进 *_old/ 备份。`)) return;
   try {
     const r = await api(`/api/series/${encodeURIComponent(SNAME)}/cards`, { method: 'POST', body: { only, redo } });
     pollJob(r.job_id, $('card-log'), () => renderSeries());
   } catch (e) { toast('❌ ' + e.message); }
 }
+// 单元剧：新短片
+function openIdea() { $('i-title').value = ''; $('i-idea').value = ''; $('i-msg').textContent = ''; openModal('modal-idea'); }
+async function addIdea() {
+  $('i-msg').textContent = '创建中…';
+  try {
+    const r = await api(`/api/series/${encodeURIComponent(SNAME)}/ideas`, { method: 'POST', body: { title: $('i-title').value.trim(), idea: $('i-idea').value.trim() } });
+    location.href = link({ s: SNAME, ep: r.ep });
+  } catch (e) { $('i-msg').textContent = '❌ ' + e.message; }
+}
+// 角色参考图：用户自己试好的正面图，出卡时以它为准
+let REF_CID = null;
+function pickRef(cid) { REF_CID = cid; $('ref-file').value = ''; $('ref-file').click(); }
+function uploadRef(inp) {
+  const f = inp.files[0]; if (!f || !REF_CID) return;
+  if (f.size > 15 * 1024 * 1024) { toast('❌ 图片太大（最多 15MB）'); return; }
+  const r = new FileReader();
+  r.onload = async () => {
+    try {
+      await api(`/api/series/${encodeURIComponent(SNAME)}/characters/${REF_CID}/ref`, { method: 'PUT', body: { data: r.result } });
+      const c = DATA.characters.find(x => x.id === REF_CID);
+      if (c && c.images.length && confirm(`参考图已保存。${c.name} 已经有卡片了，要用新参考图重出吗？旧卡会挪进 characters_old/ 备份。`)) {
+        await genCards([REF_CID], true, true); return;  // 上面已经确认过，不再二次确认
+      }
+      toast('✅ 参考图已保存，出卡时会以它为准'); renderSeries();
+    } catch (e) { toast('❌ ' + e.message, 4000); }
+  };
+  r.readAsDataURL(f);
+}
+async function deleteRef(cid) {
+  if (!confirm('删掉这张参考图？（会备份到 refs/_history/）已经出好的卡片不受影响。')) return;
+  try { await api(`/api/series/${encodeURIComponent(SNAME)}/characters/${cid}/ref`, { method: 'DELETE' }); renderSeries(); }
+  catch (e) { toast('❌ ' + e.message); }
+}
+
 async function pollJob(id, box, done) {
   box.innerHTML = '<div class="log">已开始…</div>';
   const tick = async () => {
@@ -291,9 +375,10 @@ async function pollJob(id, box, done) {
 // ===================== 分集工作台 =====================
 async function renderEpisode() {
   EPD = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}`);
+  if (EPD.kind === 'anthology') return renderAnthEpisode();
   const e = EPD, pj = e.project, L = e.lint;
   const lintChip = !L ? '' : (L.errors.length ? `<span class="chip err">${L.errors.length} 个错误</span>` : `<span class="chip ok">检查通过</span>`);
-  let h = `<div class="crumb"><a href="${link({})}">剧集</a> / <a href="${link({ s: SNAME, tab: 'eps' })}">${esc(SNAME)}</a> / 第 ${e.ep} 集</div>
+  let h = `<div class="crumb"><a href="${link({})}">系列</a> / <a href="${link({ s: SNAME, tab: 'eps' })}">${esc(SNAME)}</a> / 第 ${e.ep} 集</div>
     <h1 class="page">第 ${e.ep} 集：${esc(e.title)} ${lintChip}
       <span class="grow"></span>
       ${e.prev ? `<a class="btn-secondary" href="${link({ s: SNAME, ep: e.prev })}">← 第 ${e.prev} 集</a>` : ''}
@@ -337,6 +422,64 @@ async function renderEpisode() {
     </div></div>`;
   $('app').innerHTML = h;
 }
+// 镜头一览、检查结果、转换：连续剧和单元剧共用
+function shotsTable(e) {
+  return e.shots.length ? `<details style="margin-top:10px"><summary class="muted">镜头一览（${e.shots.length} 镜）</summary>
+    <table class="t" style="margin-top:6px"><tr><th>镜</th><th>秒</th><th>机位</th><th>出场 / 露脸</th><th>台词</th></tr>
+    ${e.shots.map(s => `<tr><td>${s.id}</td><td>${s.seconds}</td><td>${esc(s.camera)}<div class="muted">${esc(s.location)}</div></td>
+      <td>${esc(s.people.join('、') || '—')}<div class="muted">露脸：${esc(s.faces.join('、') || '无')}</div></td>
+      <td class="lines">${s.lines.map(l => `<div class="${l.type}">${l.type === 'os' ? 'OS ' : l.type === 'shout' ? '喊 ' : ''}<b>${esc(l.name)}</b>${l.emotion ? `（${esc(l.emotion)}）` : ''}：${esc(l.text)}</div>`).join('')}</td></tr>`).join('')}
+    </table></details>` : '';
+}
+
+// ===================== 单元剧工作台：点子 → 镜头稿 → 转换 =====================
+function renderAnthEpisode() {
+  const e = EPD, pj = e.project, L = e.lint;
+  const lintChip = !L ? '' : (L.errors.length ? `<span class="chip err">${L.errors.length} 个错误</span>` : `<span class="chip ok">检查通过</span>`);
+  $('app').innerHTML = `<div class="crumb"><a href="${link({})}">系列</a> / <a href="${link({ s: SNAME, tab: 'eps' })}">${esc(SNAME)}</a> / #${e.ep}</div>
+    <h1 class="page">#${e.ep} ${esc(e.title)} ${lintChip}</h1>
+    <div class="wb"><div class="side card"><div class="card-title">💡 点子
+        <span class="grow"></span><button class="btn-secondary" style="padding:3px 10px" onclick="editFile('synopsis')">✏️ 改</button></div>
+      <div class="syn">${esc(e.synopsis || '点子.md 里没有这一集')}</div></div>
+    <div>
+      <div class="card step"><div class="card-title">① 镜头稿<span class="st chip ${e.expansion ? 'ok' : ''}">${e.expansion ? '已保存' : '未写'}</span></div>
+        <div class="muted" style="margin-bottom:8px">点「复制提示词」贴给任意网页版 AI（已带上整本圣经、本集点子和格式要求），把它输出的代码块粘贴回来保存；
+          也可以「一键生成」，用 agnes-3.0-flash 直接写，写完自动检查，有错误或台词太少会让它自己改，最多两轮；这个模型写得偏简单，适合出个初稿再手改。</div>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn-primary" onclick="copyPrompt('draft')">📋 复制提示词</button>
+          <button class="btn-secondary" onclick="generateDraft()">⚡ 一键生成（Agnes）</button>
+          <button class="btn-secondary" onclick="$('ex-edit').classList.toggle('hidden')">${e.expansion ? '✏️ 修改 / 重新粘贴' : '📥 粘贴镜头稿'}</button>
+          <span class="muted" id="ex-msg"></span></div>
+        <div id="gen-log"></div>
+        <div id="ex-edit" class="${e.expansion ? 'hidden' : ''}"><textarea id="ex-text" class="huge" placeholder="把 AI 写的镜头稿粘贴到这里">${esc(e.expansion)}</textarea>
+          <div class="row" style="margin-top:8px"><button class="btn-primary" onclick="saveExpansion('replace')">保存并检查</button></div></div>
+        ${L ? `<div style="margin-top:10px"><div class="muted" style="margin-bottom:4px">${esc(L.stats || '')}</div>${report(L)}</div>` : ''}
+        ${shotsTable(e)}
+      </div>
+      ${convertCard(e, '②')}
+    </div></div>`;
+  // 刷新页面时如果一键生成还在跑，接着显示进度
+  if (e.gen_job) api('/api/jobs/' + e.gen_job).then(j => { if (j && (j.status === 'running' || j.status === 'pending')) watchDraft(e.gen_job); }).catch(() => {});
+}
+function convertCard(e, num) {
+  const pj = e.project, L = e.lint;
+  return `<div class="card step"><div class="card-title">${num} 转换成项目<span class="st chip ${pj.exists ? 'ok' : ''}">${pj.exists ? '已转换' : '未转换'}</span></div>
+    <div class="muted" style="margin-bottom:8px">从圣经补全外观、音色、道具标记${isAnthEp() ? '和固定场景' : ''}，生成项目 <b>${esc(pj.id)}</b>。已有项目时旧剧本自动备份，并列出要重出的分镜和视频（不删文件）。</div>
+    <div class="row"><button class="btn-primary" onclick="convertEp()" ${e.expansion && L && !L.errors.length ? '' : 'disabled title="镜头稿检查通过后才能转换"'}>🔁 转换</button>
+      ${pj.exists ? `<a class="btn-secondary" href="/?project=${encodeURIComponent(pj.id)}">打开项目（分镜 ${pj.storyboards}/${pj.scenes} · 视频 ${pj.videos}/${pj.scenes}）↗</a>
+        <a class="btn-secondary" href="/editor.html?project=${encodeURIComponent(pj.id)}">✂️ 剪辑器 ↗</a>` : ''}</div>
+    <div id="cv-log" style="margin-top:8px"></div></div>`;
+}
+const isAnthEp = () => EPD && EPD.kind === 'anthology';
+async function generateDraft() {
+  if (EPD.expansion && !confirm('已经有镜头稿了，一键生成会整份替换（旧稿备份到 episodes/_history/）。继续？')) return;
+  try {
+    const r = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/generate`, { method: 'POST', body: {} });
+    watchDraft(r.job_id);
+  } catch (e) { toast('❌ ' + e.message, 4000); }
+}
+function watchDraft(id) { pollJob(id, $('gen-log'), () => renderEpisode()); }
+
 async function copyPrompt(stage) {
   const body = { stage };
   if (stage === 'expand' && $('ex-from').value && $('ex-to').value) { body.from = +$('ex-from').value; body.to = +$('ex-to').value; }
@@ -364,7 +507,7 @@ async function convertEp() {
 
 (async () => {
   try { if (SNAME && EP) await renderEpisode(); else if (SNAME) await renderSeries(); else await renderList(); }
-  catch (e) { $('app').innerHTML = `<div class="empty"><div class="empty-icon">⚠️</div><p>${esc(e.message)}</p><p><a href="${link({})}">回到剧集列表</a></p></div>`; }
+  catch (e) { $('app').innerHTML = `<div class="empty"><div class="empty-icon">⚠️</div><p>${esc(e.message)}</p><p><a href="${link({})}">回到系列列表</a></p></div>`; }
 })();
 </script>
 <script src="/sidebar.js"></script>

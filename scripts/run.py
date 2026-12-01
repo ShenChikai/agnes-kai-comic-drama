@@ -533,9 +533,14 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
         # 关键：先生成 full 立绘（文生图），再以 full 为参考图生图生成其余几张，
         # 保证同一角色的各张图外观严格一致（发型/服饰/五官锁定），提升跨片段一致性。
         pers = (char.get("personality") or "").strip()
+        # 用户自己提供的参考图（系列剧「角色与道具」页上传，比如在网页 AI 上反复试出来的正面图）：
+        # full 以它为参考图生成，其余几张同时参考 full 和它
+        user_ref = char.get("ref_image")
+        follow_ref = ("严格按参考图里的角色来画：外形、体型、配色、五官、发型、服装都和参考图一致，"
+                      "只把姿势改成自然站姿、背景换成纯净渐变背景，") if user_ref else ""
         prompts = {
             "full": (
-                f"{style_prefix}，角色全身立绘设定图，{char['visual']}，"
+                f"{style_prefix}，角色全身立绘设定图，{follow_ref}{char['visual']}，"
                 f"{pers + '气质，' if pers else ''}自然站姿，居中构图，纯净渐变背景，"
                 f"全身可见，手脚完整，精致服装纹理，{style_info['lighting']}，"
                 f"角色设定画，concept art，{quality_tags}{avoid_hint}"
@@ -582,6 +587,8 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
             ref = None
             if img_type != "full" and full_path is not None and full_path.exists():
                 ref = [str(full_path)]
+            if user_ref:
+                ref = (ref or []) + [str(user_ref)]
 
             rate_limiter.wait()
             try:

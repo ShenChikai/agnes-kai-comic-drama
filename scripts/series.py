@@ -35,6 +35,8 @@ CAMERA_MOVES = re.compile(r"推|拉|摇|移|跟|升|降|环绕|转为特写|特�
 ONOMATOPOEIA = ["咔嚓", "咔嗒", "咔", "砰", "轰隆", "哗啦", "嗖", "叮当", "咚", "啪", "嘎吱", "吱呀", "噗", "嘭", "哐",
                 "呼呼", "沙沙", "滴答"]
 LINE_TYPES = ("os", "dialogue", "shout")
+# 单元剧各集互相独立：台词和画面里出现跨集指代就提醒
+CROSS_EPISODE = re.compile(r"上一集|上集|前情|下一集|下集预告")
 
 
 def clean_len(text: str) -> int:
@@ -112,6 +114,9 @@ class Bible:
             m = re.search(r"第(\d+)集", r["首次出现"])
             if m:
                 self.terms[r["专有名词"]] = int(m.group(1))
+        # 单元剧「固定场景」表：镜头 location 写到场景名时，把样子补进画面（各集的家长一样）
+        self.scenes = {r["场景"].strip(): r["样子"].strip() for r in _md_table(text, ["场景", "样子"])
+                       if r["场景"].strip() and r["样子"].strip()}
         # 7.1b 道具出图补充：有的话代替 7.1 的「形制」（出卡和写 keyframe 都用）
         for r in _md_table(text, ["道具", "出图补充"]):
             it = self.item(r["道具"])
@@ -149,6 +154,13 @@ class Bible:
     def item_text(self, it: dict, episode: int | None) -> str:
         return f"{it['name']}：{it['form']}，{self.item_mark(it, episode)}".rstrip("，")
 
+    def scene_for(self, location: str) -> tuple[str, str] | None:
+        """location 里包含哪个固定场景名（长名字优先，「小区楼下」先于「楼下」）。"""
+        for name in sorted(self.scenes, key=len, reverse=True):
+            if name in (location or ""):
+                return name, self.scenes[name]
+        return None
+
 
 # ============================================================
 # 系列目录：圣经定位、制作参数、体检（格式见 docs/设定圣经模板.md）
@@ -157,10 +169,16 @@ class Bible:
 # 圣经「制作参数」表：中文参数名 → 配置键
 PARAM_KEYS = {"剧名": "title", "项目前缀": "project_prefix", "画风": "style", "题材": "genre", "画幅": "aspect",
               "OS角色": "os_only", "粗口词": "profanity", "每卷粗口上限": "profanity_per_volume",
-              "每卷集数": "episodes_per_volume"}
+              "每卷集数": "episodes_per_volume", "类型": "kind"}
 REQUIRED_PARAMS = ["剧名", "项目前缀", "画风", "OS角色"]
 CFG_DEFAULTS = {"genre": "仙侠", "aspect": "portrait", "os_only": [], "profanity": [],
-                "profanity_per_volume": 3, "episodes_per_volume": 15}
+                "profanity_per_volume": 3, "episodes_per_volume": 15, "kind": "serial"}
+KINDS = {"连续剧": "serial", "单元剧": "anthology"}
+
+
+def is_anthology(cfg: dict) -> bool:
+    """单元剧：固定班底、每集 20–60 秒、各集互相独立（docs/设定圣经模板.md「单元剧」）。"""
+    return cfg.get("kind") == "anthology"
 
 
 def find_bible(series_dir: pathlib.Path) -> pathlib.Path:
@@ -180,8 +198,12 @@ def parse_params(text: str) -> dict:
         key, val = PARAM_KEYS.get(r["参数"]), r["值"].strip()
         if not key or not val:
             continue
-        if key in ("os_only", "profanity"):
+        if key == "os_only":
+            cfg[key] = [n for n in split_names(val) if n != "无"]  # 单元剧可以写「无」：全部用对白
+        elif key == "profanity":
             cfg[key] = split_names(val)
+        elif key == "kind":
+            cfg[key] = KINDS.get(val, "serial")
         elif key in ("profanity_per_volume", "episodes_per_volume"):
             cfg[key] = int(re.sub(r"\D", "", val) or 0)
         elif key == "aspect":
@@ -243,7 +265,16 @@ def check_bible(series_dir: pathlib.Path) -> dict:
         errors.append("缺「道具」表（表头 | 道具 | 形制 | 辨认标记 |；没有道具也要留表头）")
     if not re.search(r"^\|\s*角色[^|]*\|\s*规则\s*\|", text, re.M):
         errors.append("缺「持握规则」表（表头 | 角色 / 情形 | 规则 |）")
-    if not _md_table(text, ["专有名词", "首次出现"]):
+    kind_raw = params_raw.get("类型", "")
+    if kind_raw and kind_raw not in KINDS:
+        errors.append(f"制作参数「类型」只能写「连续剧」或「单元剧」（现在是「{kind_raw}」）")
+    anthology = KINDS.get(kind_raw) == "anthology"
+    if anthology:
+        if not re.search(r"^#+ .*相处模式", text, re.M):
+            tips.append("单元剧建议写「相处模式」章节（角色之间稳定的互动规律），AI 写出来的每一集才像同一部剧")
+        if not bible.scenes:
+            tips.append("单元剧建议写「固定场景」表（表头 | 场景 | 样子 |），各集反复出现的家、店才长得一样")
+    elif not _md_table(text, ["专有名词", "首次出现"]):
         tips.append("没有「专有名词首次出现」表：检查器就查不了专有名词有没有提前出现")
 
     # 2) 制作参数取值
@@ -257,7 +288,11 @@ def check_bible(series_dir: pathlib.Path) -> dict:
     if params_raw.get("项目前缀") and not re.fullmatch(r"[a-z][a-z0-9_]{1,19}", params_raw["项目前缀"]):
         errors.append(f"项目前缀「{params_raw['项目前缀']}」只能用小写字母、数字、下划线，字母开头，2–20 位")
     for n in split_names(params_raw.get("OS角色", "")):
-        if not bible.char(n):
+        if n == "无" and anthology:
+            continue
+        if n == "无":
+            errors.append("连续剧要指定 OS角色（只有单元剧可以写「无」）")
+        elif not bible.char(n):
             errors.append(f"OS角色「{n}」不在定妆表里")
 
     # 3) 角色
@@ -295,6 +330,8 @@ def check_bible(series_dir: pathlib.Path) -> dict:
             errors.append(f"{w}：形制是空的")
         if not it["mark"]:
             errors.append(f"{w}：辨认标记是空的（每镜都要靠它认出是同一件东西）")
+        if anthology and re.search(r"第\d+集(?:后|起)", it["mark"]):
+            warnings.append(f"{w}：单元剧各集没有先后，辨认标记里的「第N集后……」不会生效，道具永远是常态")
     hinted = set()
     for r in _md_table(text, ["道具", "出图补充"]):
         it = bible.item(r["道具"])
@@ -438,6 +475,9 @@ class Episode:
         if not self.path.exists():
             raise SystemExit(f"找不到镜头展开稿：{self.path}")
         self.ep = ep
+        self.anthology = is_anthology(self.cfg)
+        # 道具标记「第N集后……」按哪一集取舍：单元剧各集没有先后，一律用常态（None = 不加任何「第N集后」）
+        self.mark_ep = None if self.anthology else ep
         self.header, raw_shots, self.errors = parse_episode(self.path)
         self.warnings: list[str] = []
         self.extras: dict[str, dict] = {}
@@ -524,6 +564,8 @@ class Episode:
             m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*[-–~]\s*(\d+(?:\.\d+)?)", sh["silence"])
             if m and float(m.group(2)) > float(m.group(1)):
                 silence = float(m.group(2)) - float(m.group(1))
+            elif m and float(m.group(2)) == float(m.group(1)) or sh["silence"] in ("无", "-", "0"):
+                pass  # 「0-0」「无」：AI 常这样写「没有窗口」，当作没写
             else:
                 self.err(w, f"silence 要写成「起-止」秒，如 0-2：{sh['silence']}")
         lines = []
@@ -633,15 +675,23 @@ def lint(e: Episode) -> None:
                     e.err(where, f"shout「{l['text']}」和 {shouts[k]} 重复")
                 shouts.setdefault(k, w)
             prev = l
-        # 专有名词
         blob = s["keyframe"] + s["motion"] + s["visual"] + "".join(l["text"] for l in s["lines"])
-        for term, first in e.bible.terms.items():
-            if term in blob and e.ep < first:
-                e.err(w, f"专有名词「{term}」第 {first} 集才能出现")
+        if e.anthology:
+            # 单元剧：各集互相独立，不引用别的集；location 尽量用固定场景
+            m = CROSS_EPISODE.search(blob)
+            if m:
+                e.warn(w, f"出现「{m.group(0)}」：单元剧各集互相独立，不要引用别的集")
+            if e.bible.scenes and not e.bible.scene_for(s["location"]):
+                e.warn(w, f"location「{s['location']}」不在圣经固定场景表里（新场景可以用；反复出现的建议写进圣经）")
+        else:
+            # 专有名词
+            for term, first in e.bible.terms.items():
+                if term in blob and e.ep < first:
+                    e.err(w, f"专有名词「{term}」第 {first} 集才能出现")
         # 提到了道具却没列
         carried = "".join(e.bible.chars[c]["visual"] for c in s["characters"])  # 定妆里自带的随身物（如破布袋）不算漏写
         for it in e.bible.items.values():
-            if it["id"] not in s["items"] and not carried_in(e.bible, it, e.ep, carried) \
+            if it["id"] not in s["items"] and not carried_in(e.bible, it, e.mark_ep, carried) \
                     and any(a in s["keyframe"] + s["motion"] for a in it["aliases"]):
                 e.warn(w, f"keyframe/motion 提到了「{it['name']}」，但没写进 items（不会挂道具卡和辨认标记）")
         # 道具归属：道具名里带着某个角色的名字或别名（「父亲烟袋」→ 周大夯），这个角色却不在镜头里
@@ -655,7 +705,7 @@ def lint(e: Episode) -> None:
         # 参考图上限：有卡的角色 + 要挂卡的道具（定妆里自带的不挂）超过 4 张时，排在后面的挂不上
         cards = _card_ids(e.dir)
         n_char = sum(1 for c in s["characters"] if c in cards)
-        ref_items = [i for i in s["items"] if i in cards and not carried_in(e.bible, e.bible.items[i], e.ep, carried)]
+        ref_items = [i for i in s["items"] if i in cards and not carried_in(e.bible, e.bible.items[i], e.mark_ep, carried)]
         if n_char + len(ref_items) > 4:
             lost = (s["characters"] + ref_items)[4:]
             names = "、".join(e.bible.chars[x]["name"] if x in e.bible.chars else e.bible.items[x]["name"] for x in lost)
@@ -668,6 +718,13 @@ def lint(e: Episode) -> None:
         e.warn("全集", f"shout {n_shout}/{len(all_lines)} 条，超过 5%")
     total_sec = sum(s["seconds"] for s in e.shots)
     total_chars = sum(clean_len(l["text"]) for l in all_lines)
+    if e.anthology:
+        # 单元剧：20–60 秒的短片；台词量由每镜每秒字数管，不设全集总字数
+        if not 20 <= total_sec <= 60:
+            e.warn("全集", f"总时长 {total_sec} 秒，单元剧目标 20–60")
+        if not 3 <= len(e.shots) <= 8:
+            e.warn("全集", f"{len(e.shots)} 个镜头，单元剧目标 3–8")
+        return
     if not 100 <= total_sec <= 140:
         e.warn("全集", f"总时长 {total_sec} 秒，目标约 120")
     n_main = sum(1 for s in e.shots if not is_cold_open(s))  # 冷开场不算
@@ -770,11 +827,16 @@ def build_script(e: Episode) -> dict:
     for s in e.shots:
         s = dict(s, characters=mention_order(s, s["characters"] + [x for x in s["extras"] if x in carded_extras]),
                  extras=[x for x in s["extras"] if x not in carded_extras])
-        item_texts = [b.item_text(b.items[i], e.ep) for i in s["items"]]
+        item_texts = [b.item_text(b.items[i], e.mark_ep) for i in s["items"]]
         kf = s["keyframe"] if s["keyframe"].startswith("竖构图") else "竖构图。" + s["keyframe"]
-        missing = [t for t, i in zip(item_texts, s["items"]) if b.item_mark(b.items[i], e.ep) not in kf]
+        missing = [t for t, i in zip(item_texts, s["items"]) if b.item_mark(b.items[i], e.mark_ep) not in kf]
         if missing:
             kf = kf.rstrip("。") + "；画面中的道具——" + "；".join(missing) + "。"
+        # 固定场景：把圣经里写死的样子补进第一帧（各集的家长一样），已经写过的不重复
+        scene = b.scene_for(s["location"])
+        scene_text = f"{scene[0]}：{scene[1].rstrip('。')}" if scene else ""
+        if scene and scene[1][:12] not in kf:
+            kf = kf.rstrip("。") + "；场景——" + scene_text + "。"
         # 多人同框：逐一写死每个人的外观（规则 9）。只给参考图时，模型会把人和衣服配错
         # （第 1 集 S17 打样：周拾被画成穿阿荞衣服的女人，2026-12-01）
         kf = kf.rstrip("。；; ") + "。"
@@ -786,12 +848,12 @@ def build_script(e: Episode) -> dict:
         # 参考图顺序（与 run.collect_storyboard_refs 一致：有卡的角色在前、道具在后，合计最多 4 张）
         # 定妆里自带的随身物（周拾的锤子、布袋）已经画在角色三视图里，不再单独挂道具卡，省参考图名额
         visuals = "".join(vis_by[c]["visual"] for c in s["characters"] if c in vis_by)
-        ref_items = [i for i in s["items"] if not carried_in(b, b.items[i], e.ep, visuals)]
+        ref_items = [i for i in s["items"] if not carried_in(b, b.items[i], e.mark_ep, visuals)]
         refs = [vis_by[c]["name"] + "的角色设定图" for c in s["characters"] if c in card_ids][:4]
         refs += [b.items[i]["name"] + "的道具图" for i in ref_items if i in card_ids][:4 - len(refs)]
         if refs:
             kf += f"参考图依次是：{'、'.join(refs)}。"
-        visual = "；".join(x for x in [s["visual"].rstrip("。")] + item_texts if x)
+        visual = "；".join(x for x in [s["visual"].rstrip("。")] + item_texts + [scene_text] if x)
         motion = s["motion"].rstrip("。；; ")
         if MOTION_TAIL not in motion:
             motion += "，" + MOTION_TAIL
@@ -808,7 +870,9 @@ def build_script(e: Episode) -> dict:
                          for l in lines],
             "narration": "",
         })
-    return {"title": f"{e.cfg['title']}·第{e.ep}集·{e.header.get('title', '')}", "version": 2,
+    title = (f"{e.cfg['title']}·{e.header.get('title', '')}" if e.anthology  # 单元剧没有集序，标题就是短片名
+             else f"{e.cfg['title']}·第{e.ep}集·{e.header.get('title', '')}")
+    return {"title": title, "version": 2,
             "series": e.cfg["title"], "episode": e.ep, "characters": chars, "scenes": scenes}
 
 
@@ -917,6 +981,15 @@ class _NoCheckpoint:
     def mark_running(self, step): pass
 
 
+REF_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def char_ref(series_dir: pathlib.Path, cid: str) -> pathlib.Path | None:
+    """用户自己提供的角色参考图（characters/refs/C01.png，网页「角色与道具」页上传）。"""
+    return next((p for p in sorted((series_dir / "characters" / "refs").glob(f"{cid}.*"))
+                 if p.suffix.lower() in REF_EXTS), None)
+
+
 def _client():
     from agnes_client import AgnesClient
     import os
@@ -940,6 +1013,11 @@ def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
     style = cfg.get("style", "国风厚涂")
     client, rl = _client(), generator.RateLimiter(rpm=18)
     chars = [c for c in bible.chars.values() if not only or c["id"] in only]
+    for c in chars:  # 用户提供的参考图：出卡时以它为准
+        ref = char_ref(series_dir, c["id"])
+        if ref:
+            c["ref_image"] = str(ref)
+            print(f"  {c['id']} {c['name']} 有参考图：{ref.name}")
     if chars:
         char_dir = series_dir / "characters"
         char_dir.mkdir(parents=True, exist_ok=True)
@@ -1020,7 +1098,7 @@ def main():
                 continue
             p = convert(e)
             print(f"  ✅ 已写入项目 {p.name}：{p}")
-    if eps:  # 粗口按卷统计
+    if eps and not eps[0].anthology:  # 粗口按卷统计（单元剧没有卷）
         cfg = eps[0].cfg
         per = cfg.get("episodes_per_volume", 15)
         vols: dict[int, int] = {}
