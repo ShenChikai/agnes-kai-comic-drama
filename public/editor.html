@@ -304,8 +304,9 @@ body.nav-collapsed .loading{left:66px}
           <div class="insp-blk" id="inspBlk"></div>
           <div class="insp-ctrls">
             <label class="insp-enable"><input type="checkbox" id="inspEn" onchange="toggleSel(this.checked)"> 启用此片段</label>
-            <div class="f"><label>入点(秒)</label><input type="number" step="0.1" id="inspIn" onchange="setSelIn(this.value)"></div>
-            <div class="f"><label>出点(秒)</label><input type="number" step="0.1" id="inspOut" onchange="setSelOut(this.value)"></div>
+            <div class="f" id="inspStartF" style="display:none"><label>进入时间(秒)</label><input type="number" step="0.1" min="0" id="inspStart" onchange="setMusicStart(this.value)" title="成片第几秒音乐开始响"></div>
+            <div class="f"><label id="lblIn">入点(秒)</label><input type="number" step="0.1" id="inspIn" onchange="setSelIn(this.value)"></div>
+            <div class="f"><label id="lblOut">出点(秒)</label><input type="number" step="0.1" id="inspOut" onchange="setSelOut(this.value)"></div>
             <div class="f"><label>速度(倍)</label><input type="number" step="0.05" min="0.5" max="4" id="inspSpeed" onchange="setSelSpeed(this.value)" title="仅视频片段：画面与原声同步变速，原声不变调"></div>
             <div class="f"><label>片段时长</label><input id="inspDur" disabled></div>
           </div>
@@ -409,7 +410,7 @@ let pid=null, origScenes=[], order=[], tracksCfg=null, solo=new Set();
 (()=>{const v=document.getElementById('pvVideo');if(!v)return;
   v.addEventListener('loadedmetadata',()=>{v.parentElement.classList.toggle('portrait',v.videoHeight>v.videoWidth);});})();
 let charMap={};  // 角色 id -> 名称，字幕/标签只显示角色名，不显示 C1/C2 一类 id
-let vState={}, tState={}, aState={}, sState={}, mState={enabled:false,in:0,out:0};
+let vState={}, tState={}, aState={}, sState={}, mState={enabled:false,in:0,out:0,start:0};  // start：成片第几秒音乐进入；in/out：截取曲子的哪一段
 let sel=null, pps=26;
 let selectedTrack=null; // 轨道头部选中的轨道 key：video / tts / ambient / music / sub
 let pv={playing:false,segs:[],subSegs:[],idx:0,curT:0,raf:0,total:0};
@@ -458,7 +459,7 @@ async function selectProject(id){
       sState[s.sid]={in:0,out:d,enabled:true};
     });
     tracksCfg=data.audio_tracks||null;
-    mState={enabled:!!(tracksCfg&&tracksCfg.music&&tracksCfg.music.enabled), in:0, out:0};
+    mState={enabled:!!(tracksCfg&&tracksCfg.music&&tracksCfg.music.enabled), in:0, out:0, start:0};
     document.getElementById('toolbar').style.display='flex';
     document.getElementById('timeline').style.display='block';
     document.getElementById('preview').classList.add('show');
@@ -610,7 +611,7 @@ function renderTimeline(){
     const mOut=mState.out>0?mState.out:mTot;
     const mLen=Math.max(2,mOut-mIn);
     const w=Math.max(8,mLen*pps);
-    html+=`<div class="audio-clip ${mState.enabled&&mEn?'':'disabled'} ${sel&&sel.track==='music'?'sel':''}" style="width:${w}px;margin-left:${mIn*pps}px" onclick="selClip('music',null)">
+    html+=`<div class="audio-clip ${mState.enabled&&mEn?'':'disabled'} ${sel&&sel.track==='music'?'sel':''}" style="width:${w}px;margin-left:${(mState.start||0)*pps}px" onclick="selClip('music',null)">
       <canvas class="wf" data-kind="music" data-url="${API}${mt.url}" data-od="${mTot}" data-in="${mIn}" data-out="${mOut}"></canvas>
       <span class="cap">♪ ${mt.filename||'音乐'}</span>
       <div class="trim l" title="拖拽裁剪入点" onmousedown="startTrim(event,'music',null,'l')"></div>
@@ -724,6 +725,11 @@ function renderInspector(){
   document.getElementById('inspTitle').textContent=title;
   document.getElementById('inspMeta').textContent=meta;
   if(sel.track==='music'){document.getElementById('inspDlg').textContent='';document.getElementById('inspBlk').textContent='';document.getElementById('inspVideo').src='';}
+  const isM=sel.track==='music';
+  document.getElementById('inspStartF').style.display=isM?'':'none';
+  if(isM)document.getElementById('inspStart').value=+(st.start||0).toFixed(2);
+  document.getElementById('lblIn').textContent=isM?'曲子从第几秒放':'入点(秒)';
+  document.getElementById('lblOut').textContent=isM?'曲子放到第几秒':'出点(秒)';
   document.getElementById('inspEn').checked=st.enabled;
   document.getElementById('inspIn').value=+st.in.toFixed(2);
   document.getElementById('inspIn').max=(sel.track==='music')?9999:(origScenes.find(x=>x.sid===sel.sid)?.duration||5);
@@ -771,6 +777,7 @@ async function setTransition(v){
 }
 function origOf(){const s=origScenes.find(x=>x.sid===sel.sid)||{};return s.duration||5;}
 function toggleSel(v){const st=curState();if(st){st.enabled=v;renderTimeline();}}
+function setMusicStart(v){mState.start=Math.max(0,parseFloat(v)||0);renderTimeline();renderInspector();}
 function setSelIn(v){const st=curState();if(!st)return;let n=Math.max(0,parseFloat(v)||0);if(sel.track!=='music'&&n>st.out-0.2)n=st.out-0.2;st.in=n;renderTimeline();renderInspector();}
 function setSelOut(v){const st=curState();if(!st)return;let raw=parseFloat(v);if(isNaN(raw))raw=0;if(sel.track!=='music'&&raw>origOf())raw=origOf();if(raw<st.in+0.2)raw=st.in+0.2;st.out=raw;renderTimeline();renderInspector();}
 
@@ -1011,7 +1018,7 @@ function setZoom(v){pps=+v;document.getElementById('zoomVal').textContent=v;rend
 function resetAll(){
   vState={};tState={};aState={};sState={};
   origScenes.forEach(s=>{const d=s.duration||5;vState[s.sid]={in:0,out:d,enabled:true};tState[s.sid]={in:0,out:d,enabled:true};aState[s.sid]={in:0,out:d,enabled:true};sState[s.sid]={in:0,out:d,enabled:true};});
-  sel=null;solo.clear();mState={enabled:!!(tracksCfg&&tracksCfg.music&&tracksCfg.music.enabled),in:0,out:0};
+  sel=null;solo.clear();mState={enabled:!!(tracksCfg&&tracksCfg.music&&tracksCfg.music.enabled),in:0,out:0,start:0};
   if(tracksCfg)Object.values(tracksCfg).forEach(t=>{if(t.available)t.enabled=true;});
   document.getElementById('inspector').classList.remove('show');renderTimeline();
 }
@@ -1031,7 +1038,7 @@ function buildAudioClips(){
   if(!tracksCfg)return null;
   const tts={},amb={};
   order.forEach(sid=>{tts[sid]=tState[sid];amb[sid]=aState[sid];});
-  return {tts,ambient:amb,music:{enabled:mState.enabled,in:r2(mState.in),out:r2(mState.out)}};
+  return {tts,ambient:amb,music:{enabled:mState.enabled,in:r2(mState.in),out:r2(mState.out),start:r2(mState.start||0)}};
 }
 async function exportEdit(){
   if(!order.length)return;
@@ -1157,7 +1164,9 @@ function stopAllPvAudio(){
 function pvMusicAllowed(){return !!(tracksCfg&&tracksCfg.music&&tracksCfg.music.url&&pvTrackOn('music'));}
 function syncMusicGlobal(gt){
   if(!pv.playing||!pvMusicAllowed()){stopMusic();return;}
-  let want=Math.max(0,mState.in||0)+Math.max(0,gt||0);
+  const mStart=Math.max(0,mState.start||0);
+  if((gt||0)<mStart){stopMusic();return;}  // 还没到进入时间
+  let want=Math.max(0,mState.in||0)+Math.max(0,(gt||0)-mStart);
   if(mState.out>0&&want>=mState.out){stopMusic();return;}
   let a=pvAudioPool['music'];
   // 未裁剪的配乐循环播放（与导出一致；内置曲目只有约 25s）
@@ -1446,7 +1455,7 @@ function aiSnapshot(){
   const sc=origScenes.map(s=>({sid:s.sid,location:s.location||'',mood:s.mood||'',duration:s.duration||5,dialogue:(s.dialogue||[]).map(d=>({character:d.character||'',text:d.text||''}))}));
   const pack=st=>{const o={};for(const k in st)o[k]={in:st[k].in,out:st[k].out,enabled:st[k].enabled};return o;};
   return {order:order.slice(),scenes:sc,vState:pack(vState),tState:pack(tState),aState:pack(aState),sState:pack(sState),
-    tracksCfg:tracksCfg,mState:{enabled:mState.enabled,in:mState.in,out:mState.out},subAll:subAll,subOff:[...subOff],solo:[...solo]};
+    tracksCfg:tracksCfg,mState:{enabled:mState.enabled,in:mState.in,out:mState.out,start:mState.start||0},subAll:subAll,subOff:[...subOff],solo:[...solo]};
 }
 // 执行大模型返回的操作列表
 function applyOps(ops){ops.forEach(applyOp);}
@@ -1455,7 +1464,7 @@ function applyOp(o){
   const sid=idx!=null&&order[idx]?order[idx]:null;
   switch(o.op){
     case 'trim':{
-      if(o.track==='music'){if(o.in!=null)mState.in=Math.max(0,o.in);if(o.out!=null)mState.out=Math.max(mState.in,o.out);}
+      if(o.track==='music'){if(o.in!=null)mState.in=Math.max(0,o.in);if(o.out!=null)mState.out=Math.max(mState.in,o.out);if(o.start!=null)mState.start=Math.max(0,o.start);}
       else{const st=aiState(o.track,sid);if(!st)break;if(o.in!=null)st.in=aiClampIn(o.in,sid);if(o.out!=null)st.out=aiClampOut(o.out,sid,st);}
       break;}
     case 'setDuration':{const st=aiState(o.track,sid);if(!st)break;st.out=Math.max(st.in+0.2,Math.min(st.in+(o.duration||0),aiOD(sid)));break;}
