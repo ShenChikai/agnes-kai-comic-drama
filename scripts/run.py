@@ -536,12 +536,15 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
         # 用户自己提供的参考图（系列剧「角色与道具」页上传，比如在网页 AI 上反复试出来的正面图）：
         # full 以它为参考图生成，其余几张同时参考 full 和它
         user_ref = char.get("ref_image")
+        # 四足动物（定妆描述里写了「四足」，比如宠物狗）：模板里的「站姿」会让模型把它画成用后腿站起来的人形
+        quadruped = "四足" in char["visual"]
+        pose = "四条腿着地的自然姿态（四足动物，不用后腿站起来）" if quadruped else "自然站姿"
         follow_ref = ("严格按参考图里的角色来画：外形、体型、配色、五官、发型、服装都和参考图一致，"
-                      "只把姿势改成自然站姿、背景换成纯净渐变背景，") if user_ref else ""
+                      f"只把姿势改成{pose}、背景换成纯净渐变背景，") if user_ref else ""
         prompts = {
             "full": (
                 f"{style_prefix}，角色全身立绘设定图，{follow_ref}{char['visual']}，"
-                f"{pers + '气质，' if pers else ''}自然站姿，居中构图，纯净渐变背景，"
+                f"{pers + '气质，' if pers else ''}{pose}，居中构图，纯净渐变背景，"
                 f"全身可见，手脚完整，精致服装纹理，{style_info['lighting']}，"
                 f"角色设定画，concept art，{quality_tags}{avoid_hint}"
             ),
@@ -552,7 +555,8 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
                 f"portrait，{quality_tags}{avoid_hint}"
             ),
             "sheet": (
-                f"{style_prefix}，角色设定三视图，同一个人物从左到右依次是：正面全身、左侧面全身、背面全身，三个站姿并排，"
+                f"{style_prefix}，角色设定三视图，同一个人物从左到右依次是：正面全身、左侧面全身、背面全身，"
+                f"{'三个四条腿着地的姿态并排（四足动物，不用后腿站起来；侧面视角能看到四条腿都踩在地上，身体是横向的）' if quadruped else '三个站姿并排'}，"
                 f"纯浅灰色背景，没有任何场景、地面纹理和光效，均匀柔和的棚拍光；人物：{char['visual']}；"
                 f"三个视角的发型、服装、配色、随身物品完全一致，背面能清楚看到后脑勺和后背的服装细节；"
                 f"{quality_tags}，画面中不要出现任何文字{avoid_hint}"
