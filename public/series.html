@@ -135,8 +135,15 @@ function link(params) { const u = new URLSearchParams(params); return '/series.h
 function md(src) {
   const lines = String(src || '').replace(/\r/g, '').split('\n'); let html = '', i = 0;
   const inline = s => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+  // 网页 AI 常用全角「｜」分隔的行（不是 Markdown 表格）：连续的这种行也画成表格，第一行当表头
+  const fw = s => (s.match(/｜/g) || []).length >= 3;
   while (i < lines.length) {
     const l = lines[i];
+    if (fw(l)) {
+      const rows = []; while (i < lines.length && (fw(lines[i]) || !lines[i].trim())) { if (lines[i].trim()) rows.push(lines[i]); i++; }
+      html += '<table>' + rows.map((r, k) => '<tr>' + r.split('｜').map(c => k === 0 && /镜号/.test(rows[0]) ? `<th>${inline(c.trim())}</th>` : `<td>${inline(c.trim())}</td>`).join('') + '</tr>').join('') + '</table>';
+      continue;
+    }
     if (/^\s*\|/.test(l)) {
       const rows = []; while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
       const cells = r => r.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
@@ -303,7 +310,7 @@ async function renderEpisode() {
       </div>
 
       <div class="card step"><div class="card-title">② 镜头展开（程序读）<span class="st chip ${e.expansion ? 'ok' : ''}">${e.expansion ? '已保存' : '未写'}</span></div>
-        <div class="muted" style="margin-bottom:8px">提示词已带上格式文档、整本圣经和审定的单集剧本。AI 一次写不完时可以分段：填镜号范围，复制，结果用「按镜号合并」保存。</div>
+        <div class="muted" style="margin-bottom:8px">提示词已带上格式文档、整本圣经和审定的单集剧本。两个框留空就是一次展开全部镜头。AI 一次写不完时可以分段：填镜号范围，复制，结果用「按镜号合并」保存。</div>
         <div class="row" style="margin-bottom:8px">
           <span class="muted">镜号</span><input id="ex-from" type="number" min="1" style="width:70px" placeholder="从"><span class="muted">–</span><input id="ex-to" type="number" min="1" style="width:70px" placeholder="到">
           <button class="btn-primary" onclick="copyPrompt('expand')" ${e.script ? '' : 'disabled title="先保存单集剧本"'}>📋 复制提示词</button>
