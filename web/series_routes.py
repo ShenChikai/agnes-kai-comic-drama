@@ -343,8 +343,21 @@ def register(app, ctx: dict):
         prev = find_ep(d, ep - 1)
         if stage == "script" and prev:
             parts.append(f"【上一集（第{ep - 1}集：{prev['title']}）梗概】\n" + prev["text"])
-            psp = ep_paths(d, ep - 1)[0]
-            if psp.exists():
+            psp, pxp = ep_paths(d, ep - 1)
+            # 上一集以定稿的镜头展开稿为准（单集剧本可能没改干净，展开稿才是实际生产用的）
+            final = []
+            if pxp.exists():
+                try:
+                    pe = S.Episode(d, ep - 1)
+                    for s in pe.shots:
+                        who = "、".join(pe.speaker_name(c) for c in s["characters"] + s["extras"]) or "无人"
+                        said = "；".join(f"{'OS ' if l['type'] == 'os' else ''}{l['name']}：{l['text']}" for l in s["lines"])
+                        final.append(f"{s['id']}｜{s['location']}｜画面里：{who}｜{said or '（无台词）'}")
+                except SystemExit:
+                    final = []
+            if final:
+                parts.append("【上一集定稿（镜头展开稿里的场景、出场和台词，衔接以它为准）】\n" + "\n".join(final))
+            elif psp.exists():
                 parts.append(f"【上一集的单集剧本（衔接用）】\n" + psp.read_text(encoding="utf-8"))
         parts.append(f"【本集梗概：第{ep}集：{syn['title']}】\n" + syn["text"])
         nxt = find_ep(d, ep + 1)

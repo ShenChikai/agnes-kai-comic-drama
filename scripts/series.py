@@ -555,6 +555,20 @@ class Episode:
 # lint
 # ============================================================
 
+def carried_in(bible: "Bible", it: dict, ep: int, visuals: str) -> bool:
+    """道具是否已经写在出场角色的定妆描述里（如周拾的锤子、布袋）：这种道具在角色三视图里已经画了，
+    不再单独挂道具卡（省参考图名额），只在文字里写辨认标记。"""
+    if any(a in visuals for a in it["aliases"]):
+        return True
+    # 辨认标记逐段比对，允许措辞小差别（「锤头右侧一块月牙形缺口」vs 定妆「锤头右侧有一块月牙形缺口」）：
+    # 标记里任意连续 5 个字出现在定妆描述里就算
+    for m in re.split(r"[，,；;]", bible.item_mark(it, ep)):
+        m = re.sub(r"\s", "", m)
+        if any(m[i:i + 5] in visuals for i in range(max(0, len(m) - 4))):
+            return True
+    return False
+
+
 def is_cold_open(s: dict) -> bool:
     """冷开场（闪前）：keyframe 以「冷开场」开头。"""
     return s["keyframe"].lstrip("竖构图。 ").startswith("冷开场")
@@ -625,10 +639,26 @@ def lint(e: Episode) -> None:
         # 提到了道具却没列
         carried = "".join(e.bible.chars[c]["visual"] for c in s["characters"])  # 定妆里自带的随身物（如破布袋）不算漏写
         for it in e.bible.items.values():
-            marks = [m for m in re.split(r"[，,；;]", e.bible.item_mark(it, e.ep)) if len(m) >= 4]
-            if it["id"] not in s["items"] and not any(a in carried for a in it["aliases"] + marks) \
+            if it["id"] not in s["items"] and not carried_in(e.bible, it, e.ep, carried) \
                     and any(a in s["keyframe"] + s["motion"] for a in it["aliases"]):
                 e.warn(w, f"keyframe/motion 提到了「{it['name']}」，但没写进 items（不会挂道具卡和辨认标记）")
+        # 道具归属：道具名里带着某个角色的名字或别名（「父亲烟袋」→ 周大夯），这个角色却不在镜头里
+        for iid in s["items"]:
+            it = e.bible.items[iid]
+            for c in e.bible.chars.values():
+                if c["id"] not in s["characters"] and any(len(a) >= 2 and a in it["name"] for a in c["aliases"]):
+                    e.warn(w, f"道具「{it['name']}」看名字属于 {c['name']}，但 {c['name']} 不在这一镜；"
+                              "别人手里相似的东西不要标成这件道具，只在文字里描述")
+                    break
+        # 参考图上限：有卡的角色 + 要挂卡的道具（定妆里自带的不挂）超过 4 张时，排在后面的挂不上
+        cards = _card_ids(e.dir)
+        n_char = sum(1 for c in s["characters"] if c in cards)
+        ref_items = [i for i in s["items"] if i in cards and not carried_in(e.bible, e.bible.items[i], e.ep, carried)]
+        if n_char + len(ref_items) > 4:
+            lost = (s["characters"] + ref_items)[4:]
+            names = "、".join(e.bible.chars[x]["name"] if x in e.bible.chars else e.bible.items[x]["name"] for x in lost)
+            e.warn(w, f"参考图会有 {n_char + len(ref_items)} 张，超过 4 张，挂不上：{names}。"
+                      "不重要的道具从 items 去掉（文字里照样写），或者拆镜、让人在画外（规则 9a）")
     # 全集
     all_lines = [l for s in e.shots for l in s["lines"]]
     n_shout = sum(1 for l in all_lines if l["type"] == "shout")
@@ -752,8 +782,11 @@ def build_script(e: Episode) -> dict:
             kf += "画面中每个人的外观——" + "；".join(
                 f"{vis_by[c]['name']}：{vis_by[c]['visual'].rstrip('。')}" for c in people) + "。"
         # 参考图顺序（与 run.collect_storyboard_refs 一致：有卡的角色在前、道具在后，合计最多 4 张）
+        # 定妆里自带的随身物（周拾的锤子、布袋）已经画在角色三视图里，不再单独挂道具卡，省参考图名额
+        visuals = "".join(vis_by[c]["visual"] for c in s["characters"] if c in vis_by)
+        ref_items = [i for i in s["items"] if not carried_in(b, b.items[i], e.ep, visuals)]
         refs = [vis_by[c]["name"] + "的角色设定图" for c in s["characters"] if c in card_ids][:4]
-        refs += [b.items[i]["name"] + "的道具图" for i in s["items"] if i in card_ids][:4 - len(refs)]
+        refs += [b.items[i]["name"] + "的道具图" for i in ref_items if i in card_ids][:4 - len(refs)]
         if refs:
             kf += f"参考图依次是：{'、'.join(refs)}。"
         visual = "；".join(x for x in [s["visual"].rstrip("。")] + item_texts if x)
@@ -764,7 +797,7 @@ def build_script(e: Episode) -> dict:
                  for l in s["lines"]]
         scenes.append({
             "id": s["id"], "location": s["location"], "time": s["time"], "characters": s["characters"],
-            "extras": s["extras"], "faces": s["faces"], "items": s["items"], "seconds": s["seconds"], "silence": s["silence"],
+            "extras": s["extras"], "faces": s["faces"], "items": s["items"], "ref_items": ref_items, "seconds": s["seconds"], "silence": s["silence"],
             "keyframe": kf, "motion": motion,
             "action": motion,  # 兼容旧字段（剪辑器/旧代码读 action）
             "visual": visual, "blocking": "", "camera": s["camera"], "mood": s["mood"], "lines": lines,
