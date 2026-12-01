@@ -85,6 +85,19 @@ STYLE_PRESETS = {
         "quality": "masterpiece, thick impasto painting, cinematic, ultra detailed, realistic material texture, sharp focus, professional animation",
         "negative": "low quality, blurry, deformed, ugly, bad anatomy, watermark, text, readable chinese characters, calligraphy, overexposed, neon glow, excessive particles, floating aura, chibi, cartoonish, ethereal fairyland, glossy skin, idol face",
     },
+    # 《嘟噜大王和小嘟妹》（2026-12-02）：单元剧，3D 粘土毛绒质感的 Q版软萌治愈系
+    "3D粘土毛绒": {
+        "prefix": "Q版3D粘土毛绒动画风格，软萌治愈系，3D粘土与毛绒质感，Q版大头圆润比例，头身比约1:1，造型圆滚滚无尖角，魔性夸张的五官表情，原创卡通角色，非写实动物",
+        # 不写「棚拍光」：lighting 会进每一张分镜，写了会让家里、夜里的场景都像影棚（角色卡的提示词自己会加棚拍光）
+        "lighting": "柔和明亮的暖光，暖色主光配柔和补光，柔和环境光遮蔽，毛绒边缘有细腻的轮廓光，阴影浅而柔和",
+        # 只写全剧通用的色调，场景专属的颜色写进镜头 visual
+        "palette": "高饱和暖色调，奶油、蜜桃、焦糖、暖黄为主，干净明快，色块简洁",
+        "quality": "masterpiece, best quality, 3D render, claymation style, plush felt texture, soft subsurface scattering, cute chibi proportions, clean composition, sharp focus, 8K",
+        # negative 是以「avoid: …」拼进正文提示词的，写进去的词模型照样会看到：只留必要的。
+        # 不写 panda eyes（角色是动物造型，可能反把熊猫特征引进来）、dark atmosphere / low saturation（夜景会被压成白天）、
+        # horror / creepy（本来不会往那画，写了反而提了这个词）
+        "negative": "low quality, blurry, deformed, bad anatomy, watermark, text, readable chinese characters, realistic animal, photorealistic fur, real photo, 2D flat illustration, anime style, thin lineart, sharp edges",
+    },
 }
 
 GENRE_PRESETS = {
