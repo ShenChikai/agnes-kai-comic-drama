@@ -1039,9 +1039,11 @@ def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
         for it in items:
             out = item_dir / f"{it['id']}.png"
             if not out.exists():
-                prompt = (f"道具设定图，单个物件居中完整展示：{it['form']}；辨认标记清楚可见：{bible.item_mark(it, None)}；"
+                # 画风放最前面：放在末尾时模型几乎不理，3D粘土剧的道具卡画成了写实照片
+                prompt = (f"{si['prefix']}，道具设定图，单个物件居中完整展示，质感和画风与角色一致：{it['form']}；"
+                          f"辨认标记清楚可见：{bible.item_mark(it, None)}；"
                           f"纯浅灰色背景，没有人、没有手、没有场景，均匀柔和的棚拍光，略俯视角度；"
-                          f"{si['prefix']}，{si.get('quality', '')}，画面中不要出现任何可读的文字"
+                          f"{si.get('quality', '')}，不是写实照片，画面中不要出现任何可读的文字"
                           f"，avoid: {si.get('negative', '')}")
                 rl.wait()
                 try:
