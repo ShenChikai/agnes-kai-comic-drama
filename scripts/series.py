@@ -339,15 +339,50 @@ LIST_KEYS = {"extras", "states", "lines"}
 KEY_RE = re.compile(r"^([a-z_]+)\s*[:：]\s*(.*)$")
 
 
+SHOT_HEAD_RE = re.compile(r"^(?:#{1,6}\s*)?\**\s*S(\d{1,3})\s*\**\s*[:：]?\s*$")
+LIST_ITEM_RE = re.compile(r"^\s*(?:[-*•·]\s*)?(.*\|.*)$")
+
+
+def canonicalize(text: str) -> str:
+    """把网页 AI 输出（尤其是从渲染后的页面复制出来的）整理成标准格式，行数保持不变（行号报错才对得上）：
+    代码块围栏 → 空行；**加粗字段名** → 字段名；「S01」「**S01**」「#### S01」→「### S01」；
+    lines/extras/states 下面丢了「- 」的「os | 周拾 | …」行补上「- 」（复制渲染后的列表会丢掉列表符号）。"""
+    out, in_list = [], False
+    for ln in text.replace("\r\n", "\n").split("\n"):
+        s = ln.strip()
+        if s.startswith("```"):
+            out.append("")
+            continue
+        s = re.sub(r"^\*\*([a-z_]+)\*\*\s*([:：])", r"\1\2", s)
+        s = re.sub(r"^\*\*([a-z_]+)[:：]\*\*", r"\1:", s)
+        m = SHOT_HEAD_RE.match(s)
+        if m:
+            out.append(f"### S{int(m.group(1)):02d}")
+            in_list = False
+            continue
+        k = KEY_RE.match(s)
+        if k:
+            in_list = k.group(1) in LIST_KEYS
+            out.append(s)
+            continue
+        if in_list and s and not s.startswith("- "):
+            li = LIST_ITEM_RE.match(s)
+            if li:
+                out.append("- " + li.group(1).strip())
+                continue
+        out.append(s if s.startswith(("- ", "#", ">")) or not s else ln.rstrip())
+    return "\n".join(out)
+
+
 def parse_episode(path: pathlib.Path) -> tuple[dict, list[dict], list[str]]:
-    """返回 (集头, 镜头列表, 解析错误)。"""
+    """返回 (集头, 镜头列表, 解析错误)。读之前先 canonicalize，容忍网页 AI 的常见格式偏差。"""
     header: dict = {}
     shots: list[dict] = []
     errors: list[str] = []
     cur = header
     where = "集头"
     last_key = None
-    for n, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for n, raw in enumerate(canonicalize(path.read_text(encoding="utf-8")).splitlines(), 1):
         ln = raw.rstrip()
         s = ln.strip()
         m_shot = re.match(r"^###\s+(S\d+)\s*$", s)
@@ -357,7 +392,8 @@ def parse_episode(path: pathlib.Path) -> tuple[dict, list[dict], list[str]]:
             where, last_key = m_shot.group(1), None
             continue
         if not s or s.startswith("#") or s.startswith(">"):
-            last_key = None if not s else last_key
+            if not s and last_key not in LIST_KEYS:  # 空行结束续行；列表（lines 等）中间的空行不打断列表
+                last_key = None
             continue
         m = KEY_RE.match(s)
         allowed = HEADER_KEYS if cur is header else SHOT_KEYS

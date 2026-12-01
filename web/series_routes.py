@@ -334,7 +334,8 @@ def register(app, ctx: dict):
             parts.append("【输出格式——程序会直接解析，必须一字不差地遵守】\n" + fmt)
             hdr = "集头（episode、title、extras、states）和" if (not a or int(a) == 1) else ""
             parts.append(f"请把第{ep}集的{rng}展开成上面格式的镜头展开稿，输出{hdr}每一镜的完整字段。"
-                         "角色和道具一律写圣经里的名字。只输出镜头展开稿本身，不要解释，不要用代码块包起来。")
+                         "角色和道具一律写圣经里的名字。把整份镜头展开稿放在一个 ```markdown 代码块里（方便复制原文，"
+                         "不会丢掉 ### 和 - 这些符号），代码块外面不要写任何东西。")
         parts.append("=" * 20 + " 以下是参考资料 " + "=" * 20)
         parts.append("【设定圣经】\n" + bible.text)
         if syn.get("volume_intro"):
@@ -346,6 +347,10 @@ def register(app, ctx: dict):
             if psp.exists():
                 parts.append(f"【上一集的单集剧本（衔接用）】\n" + psp.read_text(encoding="utf-8"))
         parts.append(f"【本集梗概：第{ep}集：{syn['title']}】\n" + syn["text"])
+        nxt = find_ep(d, ep + 1)
+        if nxt:  # 规则 22：写的 AI 要知道后面有什么，才能避免提前写出来
+            parts.append(f"【下一集（第{ep + 1}集：{nxt['title']}）梗概——只用来知道哪些信息、现象、反转属于后面，"
+                         f"不能提前写进本集，不要写进本集】\n" + nxt["text"])
         if stage == "expand":
             parts.append("【本集单集剧本（已审定，镜头、秒数、台词以它为准）】\n" + sp.read_text(encoding="utf-8"))
             if xp.exists() and body.get("from"):
@@ -367,17 +372,6 @@ def register(app, ctx: dict):
         sp.write_text(text + "\n", encoding="utf-8")
         return jsonify({"ok": True})
 
-    def normalize_expansion(text: str) -> str:
-        """网页 AI 常见的格式偏差：代码块围栏、**加粗字段名**。"""
-        out = []
-        for ln in text.replace("\r\n", "\n").split("\n"):
-            if ln.strip().startswith("```"):
-                continue
-            ln = re.sub(r"^(\s*)\*\*([a-z_]+)\*\*\s*([:：])", r"\1\2\3", ln)
-            ln = re.sub(r"^(\s*)\*\*([a-z_]+)[:：]\*\*", r"\1\2:", ln)
-            out.append(ln)
-        return "\n".join(out).strip()
-
     def split_blocks(text: str) -> tuple[str, dict]:
         parts = re.split(r"(?m)^(?=###\s+S\d+\s*$)", text)
         head, blocks = parts[0], {}
@@ -393,7 +387,7 @@ def register(app, ctx: dict):
         if not d:
             return jsonify({"error": "剧集不存在"}), 404
         body = request.get_json(force=True, silent=True) or {}
-        text = normalize_expansion(body.get("text") or "")
+        text = S.canonicalize(body.get("text") or "").strip()
         if not text:
             return jsonify({"error": "内容是空的"}), 400
         _, xp = ep_paths(d, ep)
