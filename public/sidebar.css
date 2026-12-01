@@ -56,7 +56,8 @@ body.nav-collapsed{ padding-left:66px; }
 }
 .nav-item.active{
   background: linear-gradient(90deg, rgba(124,108,255,0.18) 0%, rgba(124,108,255,0.06) 100%);
-  color:#fff;
+  color:var(--text-primary);  /* 不要写死 #fff：白天模式背景是浅色，白字看不见 */
+  font-weight:600;
   box-shadow: inset 3px 0 0 var(--accent);
 }
 .nav-item.active .ic { filter: drop-shadow(0 0 6px var(--accent-glow)); }
