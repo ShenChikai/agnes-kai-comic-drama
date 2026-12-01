@@ -24,6 +24,9 @@ import series as S  # scripts/ 已在 sys.path 里
 
 NAME_RE = re.compile(r"^[^\\/:*?\"<>|.\s][^\\/:*?\"<>|]{0,39}$")
 FILE_KINDS = {"bible": "设定圣经", "synopsis": "分集梗概", "prompts": "提示词谱"}
+IDEAS_FILE = "点子.md"  # 单元剧的「分集梗概」：每集一个点子，编号只是 ID
+# 一键生成时，这几类警告也发回去让模型改（和错误一起）；其余警告留给人看
+KEY_WARNINGS = ("低于 4.0", "少于 25", "没写进 items", "单元剧目标", "不要引用别的集")
 
 
 def register(app, ctx: dict):
@@ -33,6 +36,7 @@ def register(app, ctx: dict):
     start_job_thread = ctx["start_job_thread"]
     BASE = SKILL_DIR / "output"
     DOCS = SKILL_DIR / "docs"
+    gen_jobs: dict = {}  # (剧名, 集号) → 一键生成镜头稿的 job_id，页面刷新后接着看进度
 
     # ---------------- 工具 ----------------
     def is_series(d: pathlib.Path) -> bool:
@@ -50,7 +54,21 @@ def register(app, ctx: dict):
         if kind == "prompts":
             p = d / "提示词谱.md"
             return [p] if p.exists() else []
-        return sorted(p for p in d.glob(f"*{FILE_KINDS[kind]}*.md") if ".bak" not in p.name)
+        files = sorted(p for p in d.glob(f"*{FILE_KINDS[kind]}*.md") if ".bak" not in p.name)
+        if kind == "synopsis" and (d / IDEAS_FILE).exists():  # 单元剧用「点子.md」代替分集梗概，格式相同
+            files.append(d / IDEAS_FILE)
+        return files
+
+    def anthology(d: pathlib.Path) -> bool:
+        try:
+            return S.is_anthology(S.load_series(d)[0])
+        except SystemExit:
+            return False
+
+    def prompt_template(d: pathlib.Path) -> pathlib.Path:
+        return DOCS / ("提示词谱模板_单元剧.md" if anthology(d) else "提示词谱模板.md")
+
+    char_ref = S.char_ref  # 用户自己提供的角色参考图（characters/refs/C01.png）：出卡时以它为准
 
     def backup(path: pathlib.Path):
         """改文件前先备份到 _history/（不删任何文件）。"""
@@ -148,6 +166,7 @@ def register(app, ctx: dict):
                 eps = parse_synopsis(d)
                 done = sum(1 for e in eps if ep_paths(d, e["ep"])[1].exists())
                 out.append({"name": d.name, "title": rep["params"].get("title", d.name), "ok": rep["ok"],
+                            "kind": rep["params"].get("kind", "serial"),
                             "errors": len(rep["errors"]), "warnings": len(rep["warnings"]),
                             "stats": rep.get("stats", {}), "episodes": len(eps), "episodes_written": done})
         return jsonify({"series": out})
@@ -168,7 +187,8 @@ def register(app, ctx: dict):
         (d / "episodes").mkdir()
         (d / f"《{name}》设定圣经.md").write_text(bible + "\n", encoding="utf-8")
         if (body.get("synopsis") or "").strip():
-            (d / f"《{name}》分集梗概.md").write_text(body["synopsis"].strip() + "\n", encoding="utf-8")
+            syn_name = IDEAS_FILE if S.is_anthology(S.parse_params(bible)) else f"《{name}》分集梗概.md"
+            (d / syn_name).write_text(body["synopsis"].strip() + "\n", encoding="utf-8")
         if (body.get("prompts") or "").strip():
             (d / "提示词谱.md").write_text(body["prompts"].strip() + "\n", encoding="utf-8")
         return jsonify({"name": name, "check": S.check_bible(d)}), 201
@@ -183,15 +203,19 @@ def register(app, ctx: dict):
             cfg, bible = S.load_series(d)
         except SystemExit as ex:
             return jsonify({"name": name, "check": {**rep, "errors": rep["errors"] or [str(ex)]}})
-        chars = [{"id": c["id"], "name": c["name"], "tier": c["tier_raw"], "aliases": c["aliases"][1:],
-                  "visual": c["visual"], "voice": c["voice"]} for c in bible.chars.values()]
+        chars = []
+        for c in bible.chars.values():
+            ref = char_ref(d, c["id"])
+            chars.append({"id": c["id"], "name": c["name"], "tier": c["tier_raw"], "aliases": c["aliases"][1:],
+                          "visual": c["visual"], "voice": c["voice"],
+                          "ref": file_url(name, ref, d) if ref else None})
         items = [{"id": i["id"], "name": i["name"], "form": i["form"], "mark": i["mark"]}
                  for i in bible.items.values()]
         eps = []
         for e in parse_synopsis(d):
             sp, xp = ep_paths(d, e["ep"])
             eps.append({"ep": e["ep"], "title": e["title"], "has_script": sp.exists(), "has_expansion": xp.exists(),
-                        "project": project_status(cfg, e["ep"])})
+                        "idea": e["text"], "project": project_status(cfg, e["ep"])})
         return jsonify({"name": name, "check": rep, "params": cfg,
                         "characters": card_list(name, d, "characters", chars),
                         "items": card_list(name, d, "items", items), "episodes": eps,
@@ -204,7 +228,7 @@ def register(app, ctx: dict):
             return jsonify({"error": "不存在"}), 404
         files = kind_files(d, kind)
         if not files and kind == "prompts":
-            t = (DOCS / "提示词谱模板.md").read_text(encoding="utf-8")
+            t = prompt_template(d).read_text(encoding="utf-8")
             return jsonify({"text": t, "file": None, "template": True})
         return jsonify({"text": files[0].read_text(encoding="utf-8") if files else "",
                         "file": files[0].name if files else None, "others": [p.name for p in files[1:]]})
@@ -216,7 +240,14 @@ def register(app, ctx: dict):
             return jsonify({"error": "不存在"}), 404
         text = (request.get_json(force=True, silent=True) or {}).get("text", "")
         files = kind_files(d, kind)
-        path = files[0] if files else d / ("提示词谱.md" if kind == "prompts" else f"《{name}》{FILE_KINDS[kind]}.md")
+        if files:
+            path = files[0]
+        elif kind == "prompts":
+            path = d / "提示词谱.md"
+        elif kind == "synopsis" and anthology(d):
+            path = d / IDEAS_FILE
+        else:
+            path = d / f"《{name}》{FILE_KINDS[kind]}.md"
         backup(path)
         path.write_text(text.rstrip() + "\n", encoding="utf-8")
         return jsonify({"ok": True, "file": path.name, "check": S.check_bible(d)})
@@ -284,7 +315,8 @@ def register(app, ctx: dict):
             except SystemExit:
                 pass
         return jsonify({"ep": ep, "title": syn["title"] if syn else "", "synopsis": syn["text"] if syn else "",
-                        "shots": shots,
+                        "kind": cfg.get("kind", "serial"), "shots": shots,
+                        "gen_job": gen_jobs.get((name, ep)),
                         "script": sp.read_text(encoding="utf-8") if sp.exists() else "",
                         "expansion": xp.read_text(encoding="utf-8") if xp.exists() else "",
                         "lint": lint_report(d, ep), "project": project_status(cfg, ep),
@@ -292,7 +324,7 @@ def register(app, ctx: dict):
 
     def prompt_sections(d: pathlib.Path, cfg: dict) -> dict:
         files = kind_files(d, "prompts")
-        t = files[0].read_text(encoding="utf-8") if files else (DOCS / "提示词谱模板.md").read_text(encoding="utf-8")
+        t = files[0].read_text(encoding="utf-8") if files else prompt_template(d).read_text(encoding="utf-8")
         hero = (cfg.get("os_only") or ["主角"])[0]
         t = t.replace("【主角】", hero)
         secs = {}
@@ -302,30 +334,42 @@ def register(app, ctx: dict):
                 secs["script"] = block
             elif "镜头展开" in first:
                 secs["expand"] = block
+            elif "镜头稿" in first:  # 单元剧：点子 → 镜头稿，一步出稿
+                secs["draft"] = block
         return secs
 
-    @app.route("/api/series/<name>/episodes/<int:ep>/prompt", methods=["POST"])
-    def episode_prompt(name, ep):
-        d = series_dir(name)
-        if not d:
-            return jsonify({"error": "剧集不存在"}), 404
-        body = request.get_json(force=True, silent=True) or {}
-        stage = body.get("stage")
+    class PromptError(Exception):
+        pass
+
+    def build_prompt(d: pathlib.Path, ep: int, stage: str, body: dict) -> str:
+        """组装给 AI 的提示词。连续剧：script（单集剧本）/ expand（镜头展开）；单元剧：draft（点子 → 镜头稿）。"""
         cfg, bible = S.load_series(d)
         syn = find_ep(d, ep)
         if not syn:
-            return jsonify({"error": f"分集梗概里没有第 {ep} 集"}), 400
+            raise PromptError(f"{'点子' if S.is_anthology(cfg) else '分集梗概'}里没有第 {ep} 集")
         secs = prompt_sections(d, cfg)
         if stage not in secs:
-            return jsonify({"error": "提示词谱里找不到这一步的提示词（一级标题要含「单集剧本」或「镜头展开」）"}), 400
+            raise PromptError("提示词谱里找不到这一步的提示词（一级标题要含「单集剧本」「镜头展开」或「镜头稿」）")
         sp, xp = ep_paths(d, ep)
         head = secs[stage].replace("【N】", str(ep))
         parts = [head.strip()]
+        if stage == "draft":
+            fmt = (DOCS / "镜头展开格式.md").read_text(encoding="utf-8")
+            parts.append("【输出格式——程序会直接解析，必须一字不差地遵守】\n" + fmt)
+            parts.append(f"请根据第{ep}号点子，直接写出这一集完整的镜头稿：集头（episode: {ep}、title）和每一镜的完整字段。"
+                         "角色和道具一律写圣经里的名字。把整份镜头稿放在一个 ```markdown 代码块里（方便复制原文，"
+                         "不会丢掉 ### 和 - 这些符号），代码块外面不要写任何东西。")
+            parts.append("=" * 20 + " 以下是参考资料 " + "=" * 20)
+            parts.append("【设定圣经】\n" + bible.text)
+            parts.append(f"【本集点子：第{ep}号：{syn['title']}】\n" + syn["text"])
+            if xp.exists() and body.get("revise"):
+                parts.append("【当前的镜头稿（在它的基础上修改）】\n" + xp.read_text(encoding="utf-8"))
+            return "\n\n".join(parts)
         if stage == "script":
             parts.append(f"请写第{ep}集的单集剧本，严格按上面的要求和【输出格式】。只输出剧本本身，不要输出解释和客套话。")
         else:
             if not sp.exists():
-                return jsonify({"error": "先保存本集的单集剧本，镜头展开要以它为准"}), 400
+                raise PromptError("先保存本集的单集剧本，镜头展开要以它为准")
             a, b = body.get("from"), body.get("to")
             rng = f"S{int(a):02d}–S{int(b):02d}" if a and b else "全部镜头"
             head = head.replace("【X–Y】", rng)
@@ -368,8 +412,169 @@ def register(app, ctx: dict):
             parts.append("【本集单集剧本（已审定，镜头、秒数、台词以它为准）】\n" + sp.read_text(encoding="utf-8"))
             if xp.exists() and body.get("from"):
                 parts.append("【本集已经展开的部分（保持一致，不要重复输出）】\n" + xp.read_text(encoding="utf-8"))
-        prompt = "\n\n".join(parts)
+        return "\n\n".join(parts)
+
+    @app.route("/api/series/<name>/episodes/<int:ep>/prompt", methods=["POST"])
+    def episode_prompt(name, ep):
+        d = series_dir(name)
+        if not d:
+            return jsonify({"error": "剧集不存在"}), 404
+        body = request.get_json(force=True, silent=True) or {}
+        try:
+            prompt = build_prompt(d, ep, body.get("stage"), body)
+        except PromptError as ex:
+            return jsonify({"error": str(ex)}), 400
         return jsonify({"prompt": prompt, "chars": len(prompt)})
+
+    # ---------------- 单元剧：新短片、一键生成镜头稿 ----------------
+    @app.route("/api/series/<name>/ideas", methods=["POST"])
+    def idea_add(name):
+        """新短片：往点子.md 末尾追加「### 第N集：标题」+ 点子，N = 现有最大编号 + 1。"""
+        d = series_dir(name)
+        if not d:
+            return jsonify({"error": "剧集不存在"}), 404
+        body = request.get_json(force=True, silent=True) or {}
+        title, idea = (body.get("title") or "").strip(), (body.get("idea") or "").strip()
+        if not title or not idea:
+            return jsonify({"error": "标题和点子都要写"}), 400
+        if "\n" in title or "#" in title:
+            return jsonify({"error": "标题写一行，不要带 #"}), 400
+        ep = max([e["ep"] for e in parse_synopsis(d)] or [0]) + 1
+        path = d / IDEAS_FILE
+        old = path.read_text(encoding="utf-8").rstrip() if path.exists() else "# 点子\n\n每集以「### 第N集：标题」开头，N 只是编号，不代表顺序。"
+        backup(path)
+        path.write_text(f"{old}\n\n### 第{ep}集：{title}\n{idea}\n", encoding="utf-8")
+        return jsonify({"ep": ep}), 201
+
+    def extract_markdown(text: str) -> str:
+        """AI 回复里取出 ```markdown 代码块；没有代码块就整段用。"""
+        m = re.search(r"```(?:markdown|md)?[ \t]*\n(.*?)```", text, re.S)
+        return (m.group(1) if m else text).strip()
+
+    @app.route("/api/series/<name>/episodes/<int:ep>/generate", methods=["POST"])
+    def episode_generate(name, ep):
+        """单元剧一键生成镜头稿（后台任务）：agnes-3.0-flash 按提示词写 → 保存 → 检查；
+        有错误就把检查结果发回去让它改一轮。旧稿先备份到 _history/。"""
+        d = series_dir(name)
+        if not d:
+            return jsonify({"error": "剧集不存在"}), 404
+        if not anthology(d):
+            return jsonify({"error": "一键生成目前只给单元剧用；连续剧请复制提示词给网页版 AI"}), 400
+        try:
+            prompt = build_prompt(d, ep, "draft", {})
+        except PromptError as ex:
+            return jsonify({"error": str(ex)}), 400
+        running = gen_jobs.get((name, ep))
+        if running and jobs.get(running, {}).get("status") in ("pending", "running"):
+            return jsonify({"job_id": running})
+        _, xp = ep_paths(d, ep)
+        job_id = f"series_{uuid.uuid4().hex[:8]}_draft"
+        jobs[job_id] = {"id": job_id, "project_id": f"series:{name}", "task_type": "draft", "status": "pending",
+                        "logs": [], "result": None, "created_at": time.time()}
+        gen_jobs[(name, ep)] = job_id
+
+        def save(text: str) -> dict:
+            xp.parent.mkdir(exist_ok=True)
+            backup(xp)
+            xp.write_text(S.canonicalize(text).strip() + "\n", encoding="utf-8")
+            return lint_report(d, ep) or {"errors": ["保存失败"], "warnings": []}
+
+        def shot_targets() -> list[str]:
+            """按镜头算出具体要写多少字。模型听不懂「每秒 4.5–5.0 字」，给它每镜的目标字数才会补
+            （2026-12-02 实测：只给警告时，它把秒数缩短了，台词还是每秒 1.6 字）。"""
+            try:
+                e = S.Episode(d, ep)
+            except SystemExit:
+                return []
+            out = []
+            for s in e.shots:
+                talk = s["seconds"] - s["silence"]
+                have = sum(S.clean_len(l["text"]) for l in s["lines"])
+                mot = S.clean_len(s["motion"].replace(S.MOTION_TAIL, ""))
+                need = []
+                if s["lines"] and talk > 0 and have / talk < 4.0:
+                    need.append(f"台词要 {round(talk * 4.5)}–{round(talk * 5)} 字，现在只有 {have} 字")
+                if s["seconds"] and mot / s["seconds"] < 25:
+                    need.append(f"motion 要不少于 {s['seconds'] * 25} 字，现在只有 {mot} 字")
+                if need:
+                    win = f"，其中 {s['silence']:g} 秒音效窗口" if s["silence"] else ""
+                    out.append(f"- {s['id']}（{s['seconds']} 秒{win}）：" + "；".join(need))
+            return out
+
+        def _run():
+            jobs[job_id]["status"] = "running"
+            try:
+                client = S._client()
+                msgs = [{"role": "user", "content": prompt}]
+                print(f"✍️ 正在请 agnes-3.0-flash 写镜头稿（提示词 {len(prompt)} 字）…")
+                reply = client.chat(msgs, max_tokens=32000)
+                rep = save(extract_markdown(reply))
+                print(f"📋 初稿：{rep.get('stats', '')}；{len(rep['errors'])} 个错误，{len(rep['warnings'])} 条警告")
+                # 错误和关键警告发回去改，最多两轮。模型写的台词普遍偏少、motion 偏短，要给出每镜的具体字数
+                for rnd in (1, 2):
+                    key_warn = [m for m in rep["warnings"] if any(k in m for k in KEY_WARNINGS)]
+                    if not rep["errors"] and not key_warn:
+                        break
+                    print(f"🔧 第 {rnd} 轮修改：{len(rep['errors'])} 个错误、{len(key_warn)} 条关键警告发回去…")
+                    fb = ["程序检查了你的镜头稿，请逐条改好，输出改好的完整镜头稿"
+                          "（同样放在一个 ```markdown 代码块里，代码块外面不要写任何东西）。剧情、结尾和镜头顺序不要改。"]
+                    if rep["errors"]:
+                        fb.append("【错误，必须改】\n" + "\n".join("- " + m for m in rep["errors"]))
+                    targets = shot_targets()
+                    if targets:
+                        fb.append("【每镜要写够的字数（不含标点），不要靠缩短 seconds 来凑】\n" + "\n".join(targets)
+                                  + "\n台词补法：让画面里的角色多说几句——斗嘴、撒娇、嘴硬、吐槽，口语短句，有态度，不播报画面。"
+                                    "\nmotion 补法：每 2 秒写清谁、对什么、怎么动、引出下一拍什么，加上声音。")
+                    other = [m for m in key_warn if "低于 4.0" not in m and "少于 25" not in m]
+                    if other:
+                        fb.append("【警告，也要改】\n" + "\n".join("- " + m for m in other))
+                    msgs += [{"role": "assistant", "content": reply}, {"role": "user", "content": "\n\n".join(fb)}]
+                    reply = client.chat(msgs, max_tokens=32000)
+                    rep = save(extract_markdown(reply))
+                    print(f"📋 改后：{rep.get('stats', '')}；{len(rep['errors'])} 个错误，{len(rep['warnings'])} 条警告")
+                jobs[job_id]["status"] = "done"
+                print("✅ 镜头稿已保存" + ("，还有错误要手动改" if rep["errors"] else ""))
+            except BaseException as ex:
+                jobs[job_id]["status"] = "failed"
+                print(f"❌ {ex}")
+
+        start_job_thread(job_id, _run)
+        return jsonify({"job_id": job_id})
+
+    # ---------------- 角色参考图：用户自己提供的正面图，出卡时以它为准 ----------------
+    @app.route("/api/series/<name>/characters/<cid>/ref", methods=["PUT"])
+    def char_ref_put(name, cid):
+        """body: {data: "data:image/png;base64,..."}。存成 characters/refs/<cid>.<扩展名>，替换旧的（旧的进 _history/）。"""
+        d = series_dir(name)
+        if not d or not re.fullmatch(r"C\d{2,3}", cid):
+            return jsonify({"error": "不存在"}), 404
+        m = re.match(r"data:image/(png|jpe?g|webp);base64,(.+)", (request.get_json(force=True, silent=True) or {}).get("data", ""), re.S)
+        if not m:
+            return jsonify({"error": "只支持 PNG、JPG、WEBP 图片"}), 400
+        import base64
+        raw = base64.b64decode(m.group(2))
+        if len(raw) > 15 * 1024 * 1024:
+            return jsonify({"error": "图片太大（最多 15MB）"}), 400
+        old = char_ref(d, cid)
+        if old:
+            backup(old)
+            old.unlink()
+        ext = {"jpeg": ".jpg", "jpg": ".jpg"}.get(m.group(1), "." + m.group(1))
+        out = d / "characters" / "refs" / f"{cid}{ext}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(raw)
+        return jsonify({"ok": True, "url": file_url(name, out, d)})
+
+    @app.route("/api/series/<name>/characters/<cid>/ref", methods=["DELETE"])
+    def char_ref_delete(name, cid):
+        d = series_dir(name)
+        if not d or not re.fullmatch(r"C\d{2,3}", cid):
+            return jsonify({"error": "不存在"}), 404
+        old = char_ref(d, cid)
+        if old:
+            backup(old)
+            old.unlink()
+        return jsonify({"ok": True})
 
     @app.route("/api/series/<name>/episodes/<int:ep>/script", methods=["PUT"])
     def episode_script_put(name, ep):
