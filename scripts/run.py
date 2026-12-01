@@ -660,7 +660,8 @@ def collect_storyboard_refs(scene: dict, char_manifest: dict, item_manifest: dic
         else:
             dropped.append(cid)
     item_refs = []
-    for iid in scene.get("items") or []:
+    # ref_items：系列剧转换器算好的「要挂卡的道具」（去掉了角色定妆里自带的随身物）；旧剧本没有就用 items
+    for iid in (scene["ref_items"] if "ref_items" in scene else scene.get("items")) or []:
         imgs = [i for i in ((item_manifest or {}).get(iid) or {}).get("images", []) if pathlib.Path(i).exists()]
         if not imgs:
             continue
