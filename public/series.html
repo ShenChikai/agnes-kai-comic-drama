@@ -250,7 +250,8 @@ function renderTab() {
           <button class="btn-secondary" onclick="editFile('prompts')">🧩 提示词谱${DATA.files.prompts.length ? '' : '（用通用模板）'}</button>
         </div></div>`;
   } else if (TAB === 'cards') {
-    const missing = [...DATA.characters, ...DATA.items].filter(x => !x.images.length).length;
+    const scenes = DATA.scenes || [];
+    const missing = [...DATA.characters, ...DATA.items, ...scenes].filter(x => !x.images.length).length;
     const card = (x, isItem) => `<div class="card cc">
         <div class="row"><b>${esc(x.id)} ${esc(x.name)}</b>
           ${isItem ? '' : `<span class="chip">${esc(x.tier)}</span>`}${!isItem && !x.voice ? '<span class="chip warn">无音色</span>' : ''}
@@ -264,14 +265,17 @@ function renderTab() {
             <button class="btn-secondary" style="padding:3px 10px" onclick="deleteRef('${x.id}')">删</button>`
           : `<span class="muted">可以上传一张自己试好的正面图，出卡时以它为准</span><span class="grow"></span>
             <button class="btn-secondary" style="padding:3px 10px" onclick="pickRef('${x.id}')">📎 参考图</button>`}</div>`}
-        <div class="desc" onclick="this.classList.toggle('open')">${esc(isItem ? x.form + '；辨认标记：' + x.mark : x.visual)}</div>
+        <div class="desc" onclick="this.classList.toggle('open')">${esc(isItem ? x.form + (x.mark ? '；辨认标记：' + x.mark : '') : x.visual)}</div>
       </div>`;
     b.innerHTML = `<div class="row" style="margin-bottom:12px">
         <button class="btn-primary" onclick="genCards([], false)" ${DATA.check.ok ? '' : 'disabled'}>🎨 补齐缺的卡片（${missing} 个）</button>
         <span class="muted">全剧共用，每集转换时复制进项目。「重出」会先把旧卡挪进 *_old/ 备份。改外观请改圣经的定妆描述再重出。</span></div>
       <div id="card-log"></div>
       <h3 style="margin:8px 0">角色（${DATA.characters.length}）</h3><div class="cards">${DATA.characters.map(x => card(x, false)).join('')}</div>
-      <h3 style="margin:18px 0 8px">道具（${DATA.items.length}）</h3><div class="cards">${DATA.items.map(x => card(x, true)).join('')}</div>`;
+      <h3 style="margin:18px 0 8px">道具（${DATA.items.length}）</h3><div class="cards">${DATA.items.map(x => card(x, true)).join('')}</div>
+      ${scenes.length ? `<h3 style="margin:18px 0 8px">场景（${scenes.length}）</h3>
+        <div class="muted" style="margin-bottom:8px">圣经「固定场景」表里的空镜设定图。镜头的 location 写到场景名时，分镜会挂上它当参考图，家里的布局和灯每镜一样。</div>
+        <div class="cards">${scenes.map(x => card(x, true)).join('')}</div>` : ''}`;
   } else if (isAnth()) {
     // 单元剧：短片列表（编号只是 ID，不代表顺序）
     const st = e => {

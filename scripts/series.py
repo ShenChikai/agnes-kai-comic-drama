@@ -117,6 +117,8 @@ class Bible:
         # 单元剧「固定场景」表：镜头 location 写到场景名时，把样子补进画面（各集的家长一样）
         self.scenes = {r["场景"].strip(): r["样子"].strip() for r in _md_table(text, ["场景", "样子"])
                        if r["场景"].strip() and r["样子"].strip()}
+        # 场景卡 ID 按表格顺序 L01、L02……，所以固定场景表和道具表一样只能往后追加
+        self.scene_ids = {n: f"L{i + 1:02d}" for i, n in enumerate(self.scenes)}
         # 7.1b 道具出图补充：有的话代替 7.1 的「形制」（出卡和写 keyframe 都用）
         for r in _md_table(text, ["道具", "出图补充"]):
             it = self.item(r["道具"])
@@ -706,10 +708,16 @@ def lint(e: Episode) -> None:
         cards = _card_ids(e.dir)
         n_char = sum(1 for c in s["characters"] if c in cards)
         ref_items = [i for i in s["items"] if i in cards and not carried_in(e.bible, e.bible.items[i], e.mark_ep, carried)]
-        if n_char + len(ref_items) > 4:
-            lost = (s["characters"] + ref_items)[4:]
-            names = "、".join(e.bible.chars[x]["name"] if x in e.bible.chars else e.bible.items[x]["name"] for x in lost)
-            e.warn(w, f"参考图会有 {n_char + len(ref_items)} 张，超过 4 张，挂不上：{names}。"
+        sc = e.bible.scene_for(s["location"])
+        scene_card = [e.bible.scene_ids[sc[0]]] if sc and e.bible.scene_ids.get(sc[0]) in cards else []
+        if scene_card:  # 场景卡里本来就有的道具不再挂卡（与 build_script 一致）
+            ref_items = [i for i in ref_items if not any(a in sc[1] for a in e.bible.items[i]["aliases"])]
+        if n_char + len(scene_card) + len(ref_items) > 4:
+            lost = (s["characters"] + scene_card + ref_items)[4:]
+            scene_names = {v: k for k, v in e.bible.scene_ids.items()}
+            names = "、".join(e.bible.chars[x]["name"] if x in e.bible.chars else
+                             (scene_names[x] + "的场景卡") if x in scene_names else e.bible.items[x]["name"] for x in lost)
+            e.warn(w, f"参考图会有 {n_char + len(scene_card) + len(ref_items)} 张，超过 4 张，挂不上：{names}。"
                       "不重要的道具从 items 去掉（文字里照样写），或者拆镜、让人在画外（规则 9a）")
     # 全集
     all_lines = [l for s in e.shots for l in s["lines"]]
@@ -765,9 +773,9 @@ def print_report(e: Episode) -> None:
 # ============================================================
 
 def _card_ids(series_dir: pathlib.Path) -> set:
-    """系列目录里已经有卡片的角色和道具 ID。"""
+    """系列目录里已经有卡片的角色、道具和场景 ID。"""
     ids = set()
-    for sub in ("characters", "items"):
+    for sub in ("characters", "items", "scenes"):
         mp = series_dir / sub / "manifest.json"
         if mp.exists():
             for k, v in json.loads(mp.read_text(encoding="utf-8")).items():
@@ -831,11 +839,14 @@ def build_script(e: Episode) -> dict:
         # 构图方向跟圣经的画幅走；AI 写错方向（横屏剧写了「竖构图」）也纠正过来
         orient = "横构图。" if e.cfg.get("aspect") == "landscape" else "竖构图。"
         kf = orient + re.sub(r"^\s*[竖横]构图[。，,.\s]*", "", s["keyframe"])
-        missing = [t for t, i in zip(item_texts, s["items"]) if b.item_mark(b.items[i], e.mark_ep) not in kf]
+        scene = b.scene_for(s["location"])
+        # 固定场景的样子里本来就有的道具（树洞窝里的狗食盆）不再单独补一遍文字，写两遍会画出两个
+        in_scene = {i for i in s["items"] if scene and any(x in scene[1] for x in b.items[i]["aliases"])}
+        missing = [t for t, i in zip(item_texts, s["items"])
+                   if i not in in_scene and b.item_mark(b.items[i], e.mark_ep) not in kf]
         if missing:
             kf = kf.rstrip("。") + "；画面中的道具——" + "；".join(missing) + "。"
         # 固定场景：把圣经里写死的样子补进第一帧（各集的家长一样），已经写过的不重复
-        scene = b.scene_for(s["location"])
         scene_text = f"{scene[0]}：{scene[1].rstrip('。')}" if scene else ""
         if scene and scene[1][:12] not in kf:
             kf = kf.rstrip("。") + "；场景——" + scene_text + "。"
@@ -851,7 +862,15 @@ def build_script(e: Episode) -> dict:
         # 定妆里自带的随身物（周拾的锤子、布袋）已经画在角色三视图里，不再单独挂道具卡，省参考图名额
         visuals = "".join(vis_by[c]["visual"] for c in s["characters"] if c in vis_by)
         ref_items = [i for i in s["items"] if not carried_in(b, b.items[i], e.mark_ep, visuals)]
+        # 固定场景的样子里本来就有的道具（树洞窝里的狗食盆）已经画在场景卡里，再挂道具卡会画出两个
+        if scene and (b.scene_ids.get(scene[0]) in card_ids):
+            ref_items = [i for i in ref_items if not any(a in scene[1] for a in b.items[i]["aliases"])]
         refs = [vis_by[c]["name"] + "的角色设定图" for c in s["characters"] if c in card_ids][:4]
+        # 固定场景有场景卡就挂上（排在角色后、道具前），家里的布局和灯每镜才一样
+        scene_ref = b.scene_ids.get(scene[0]) if scene else None
+        scene_ref = scene_ref if scene_ref in card_ids else None
+        if scene_ref and len(refs) < 4:
+            refs.append(scene[0] + "的场景图")
         refs += [b.items[i]["name"] + "的道具图" for i in ref_items if i in card_ids][:4 - len(refs)]
         if refs:
             kf += f"参考图依次是：{'、'.join(refs)}。"
@@ -863,7 +882,7 @@ def build_script(e: Episode) -> dict:
                  for l in s["lines"]]
         scenes.append({
             "id": s["id"], "location": s["location"], "time": s["time"], "characters": s["characters"],
-            "extras": s["extras"], "faces": s["faces"], "items": s["items"], "ref_items": ref_items, "seconds": s["seconds"], "silence": s["silence"],
+            "extras": s["extras"], "faces": s["faces"], "items": s["items"], "ref_items": ref_items, "scene_ref": scene_ref, "seconds": s["seconds"], "silence": s["silence"],
             "keyframe": kf, "motion": motion,
             "action": motion,  # 兼容旧字段（剪辑器/旧代码读 action）
             "visual": visual, "blocking": "", "camera": s["camera"], "mood": s["mood"], "lines": lines,
@@ -951,6 +970,9 @@ def convert(e: Episode) -> pathlib.Path:
     _, miss_c = _copy_cards(e.dir / "characters", p / "characters", cids, "_sheet")
     iids = sorted({i for s in script["scenes"] for i in s["items"]})
     _, miss_i = _copy_cards(e.dir / "items", p / "items", iids, "")
+    lids = sorted({s["scene_ref"] for s in script["scenes"] if s.get("scene_ref")})
+    if lids:
+        _copy_cards(e.dir / "scenes", p / "scenes", lids, "")
     cp_path = p / ".checkpoint.json"
     cp = json.loads(cp_path.read_text(encoding="utf-8")) if cp_path.exists() else {}
     cp["script"] = "done"
@@ -1056,6 +1078,35 @@ def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
             else:
                 print(f"  {it['id']} {it['name']} 已存在，跳过")
             man[it["id"]] = {"name": it["name"], "images": [str(out)]}
+        man_path.write_text(json.dumps(man, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 场景卡：固定场景的空镜设定图，分镜时挂成参考图，让反复出现的家、店每镜布局和灯光一样
+    scenes = [(sid, n, bible.scenes[n]) for n, sid in bible.scene_ids.items() if not only or sid in only]
+    if scenes:
+        scene_dir = series_dir / "scenes"
+        scene_dir.mkdir(parents=True, exist_ok=True)
+        man_path = scene_dir / "manifest.json"
+        man = json.loads(man_path.read_text(encoding="utf-8")) if man_path.exists() else {}
+        si = generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"])
+        aspect = cfg.get("aspect", "portrait")
+        print(f"\n🏠 场景卡（{len(scenes)} 个）...")
+        for sid, name, look in scenes:
+            out = scene_dir / f"{sid}.png"
+            if not out.exists():
+                prompt = (f"{si['prefix']}，场景设定图，空镜，画面里没有任何人物和动物：{name}——{look}；"
+                          f"全景，平视，完整展示整个空间的布局、陈设和灯光，{si['lighting']}，{si['palette']}；"
+                          f"{si.get('quality', '')}，不是写实照片，画面中不要出现任何可读的文字"
+                          f"，avoid: {si.get('negative', '')}, character, person, animal")
+                rl.wait()
+                try:
+                    client.generate_image_to_file(prompt=prompt, out_path=out, size=generator.image_size_for(aspect),
+                                                  reference_images=None, response_format="url")
+                    print(f"  ✅ {sid} {name}")
+                except Exception as ex:
+                    print(f"  ❌ {sid} {name}：{ex}")
+                    continue
+            else:
+                print(f"  {sid} {name} 已存在，跳过")
+            man[sid] = {"name": name, "images": [str(out)]}
         man_path.write_text(json.dumps(man, ensure_ascii=False, indent=2), encoding="utf-8")
 
 

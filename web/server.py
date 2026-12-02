@@ -987,7 +987,7 @@ def api_generate_storyboard_scene(project_id: str, sid: str):
 
                 # 与批量生成共用：角色优先三视图（规则 7c），再挂本镜道具卡，合计不超过 4 张
                 ref_images, missing, n_item_refs, dropped = generator.collect_storyboard_refs(
-                    scene, char_manifest, generator.load_item_manifest(p))
+                    scene, char_manifest, generator.load_item_manifest(p), generator.load_scene_manifest(p))
                 if missing:
                     # 缺参考图时直接失败，不再静默退化为文生图（否则会画出错误的角色）
                     raise RuntimeError(f"出场角色 {missing} 缺少全身立绘参考图，请先生成角色卡")
