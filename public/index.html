@@ -659,6 +659,8 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
         <button class="btn-primary" id="btn-gen-all-sb" onclick="generateAllStoryboard()">🖼️ 生成分镜</button>
         <button class="btn-primary" id="btn-gen-all-vid" onclick="generateAllVideos()">📹 生成视频</button>
         <button class="btn-success" id="btn-render" onclick="renderFinal()">🎬 拼接成片</button>
+        <button class="btn-danger" onclick="clearOutputs('storyboard')" title="把全部分镜帧挪到 storyboard_old/，之后点「生成分镜」会全部重出">🧹 清空分镜帧</button>
+        <button class="btn-danger" onclick="clearOutputs('videos')" title="把全部视频挪到 videos_old/，之后点「生成视频」会全部重出">🧹 清空视频</button>
         <span style="flex:1"></span>
         <label class="switch" title="开：成片保留 Agnes 视频原声（人声+音效）；关：edge-tts 配音 + 合成环境音">
           <input type="checkbox" class="meta-toggle" data-key="audio_mode" data-on="native" data-off="tts" checked onchange="setMetaToggle(this)">
@@ -1678,6 +1680,20 @@ async function generateVideoScene(sid) {
   } catch (e) { alert(e.message); }
 }
 
+// 一键清空：批量生成会跳过已有的分镜/视频，要整批重出先清空。文件只是挪到 *_old/<时间>/，不删除
+async function clearOutputs(kind) {
+  if (!currentProject) return;
+  const what = kind === 'storyboard' ? '分镜帧' : '视频';
+  const dir = kind === 'storyboard' ? 'storyboard_old' : 'videos_old';
+  const tip = kind === 'storyboard' ? '\n（已出的视频不受影响；要连视频一起重做，再点「清空视频」）' : '';
+  if (!confirm(`把本项目的全部${what}挪到 ${dir}/<时间>/ 里（不会删除，需要时可以拿回来）。\n之后点「生成${kind === 'storyboard' ? '分镜' : '视频'}」会全部重新出。${tip}\n\n确定清空${what}？`)) return;
+  try {
+    const r = await api(`/api/projects/${currentProject}/${kind}/clear`, { method: 'POST' });
+    alert(r.moved ? `已清空 ${r.moved} 个${what}，备份在项目的 ${r.backup}/` : `没有${what}可清空`);
+    refreshProduction();
+  } catch (e) { alert(e.message); }
+}
+
 async function renderFinal() {
   if (!currentProject) return;
   try {
@@ -1692,7 +1708,7 @@ function editSceneBySid(sid) {
 }
 
 async function deleteSceneBySid(sid) {
-  if (!confirm(`删除场景 ${sid}？`)) return;
+  if (!confirm(`删除镜头 ${sid}？\n镜头数据、分镜图和视频会挪到项目的 _deleted/ 目录里，需要时可以拿回来。`)) return;
   await api(`/api/projects/${currentProject}/scenes/${sid}`, { method: 'DELETE' });
   script.scenes = script.scenes.filter(s => s.id !== sid);
   refreshProduction();
