@@ -254,6 +254,82 @@ def register(app, ctx: dict):
         path.write_text(text.rstrip() + "\n", encoding="utf-8")
         return jsonify({"ok": True, "file": path.name, "check": S.check_bible(d)})
 
+    @app.route("/api/series/<name>/batch", methods=["POST"])
+    def series_batch(name):
+        """批量分镜 / 批量视频（后台任务）：按集号逐集调用和项目页同一套生成逻辑，已有的分镜、视频跳过。
+        stage：storyboard / videos / both（每集先分镜再视频）；episodes：集号列表，空 = 全部已转换的集。
+        没转换的集、正被别的任务占用的集跳过；出视频前分镜不齐的集跳过；某集出错只记日志，接着跑下一集。"""
+        d = series_dir(name)
+        if not d:
+            return jsonify({"error": "剧集不存在"}), 404
+        body = request.get_json(force=True, silent=True) or {}
+        stage = body.get("stage")
+        if stage not in ("storyboard", "videos", "both"):
+            return jsonify({"error": "stage 只能是 storyboard、videos 或 both"}), 400
+        cfg, _ = S.load_series(d)
+        eps = sorted({int(x) for x in (body.get("episodes") or []) if str(x).isdigit()})
+        if not eps:
+            eps = [e["ep"] for e in parse_synopsis(d) if project_status(cfg, e["ep"])["exists"]]
+        if not eps:
+            return jsonify({"error": "没有已转换的集"}), 400
+        if any(j.get("task_type") == "series_batch" and j.get("series") == name
+               and j.get("status") in ("pending", "running") for j in jobs.values()):
+            return jsonify({"error": "这部剧已经有一个批量任务在跑"}), 409
+
+        job_id = f"series_{uuid.uuid4().hex[:8]}_batch"
+        jobs[job_id] = {"id": job_id, "project_id": f"series:{name}", "task_type": "series_batch", "series": name,
+                        "status": "pending", "logs": [], "result": None, "created_at": time.time(),
+                        "current_project": None}
+        steps = ["storyboard", "videos"] if stage == "both" else [stage]
+        label = {"storyboard": "分镜", "videos": "视频"}
+
+        def _run():
+            jobs[job_id]["status"] = "running"
+            done, skipped, failed = [], [], []
+            print(f"🚚 批量{'分镜+视频' if stage == 'both' else label[stage]}：第 {'、'.join(map(str, eps))} 集")
+            for ep in eps:
+                pid = project_status(cfg, ep)["id"]
+                p = ctx["validate_project"](pid)
+                script = ctx["load_script"](p) if p else None
+                if not script:
+                    print(f"⏭️ 第 {ep} 集还没转换，跳过")
+                    skipped.append(ep)
+                    continue
+                if ctx["project_busy"](pid, exclude=job_id):
+                    print(f"⏭️ 第 {ep} 集正在跑别的任务，跳过")
+                    skipped.append(ep)
+                    continue
+                jobs[job_id]["current_project"] = pid
+                print(f"\n━━ 第 {ep} 集（{pid}）━━")
+                try:
+                    for step in steps:
+                        if step == "videos":
+                            st = project_status(cfg, ep)
+                            if st["storyboards"] < st["scenes"]:
+                                print(f"⏭️ 分镜只有 {st['storyboards']}/{st['scenes']}，先补齐分镜再出视频，跳过本集")
+                                skipped.append(ep)
+                                break
+                        ctx["reset_step"](p, step)
+                        if step == "storyboard":
+                            ctx["run_storyboard_all"](pid, p, script, print)
+                        else:
+                            ctx["run_videos_all"](p, script, job_id, print)
+                    else:
+                        done.append(ep)
+                        print(f"✅ 第 {ep} 集完成")
+                except Exception as ex:  # 一集出错不影响后面的集
+                    failed.append(ep)
+                    print(f"❌ 第 {ep} 集失败：{ex}")
+                finally:
+                    jobs[job_id]["current_project"] = None
+            jobs[job_id]["result"] = {"done": done, "skipped": skipped, "failed": failed}
+            jobs[job_id]["status"] = "failed" if failed and not done else "done"
+            print(f"\n🏁 批量结束：完成 {len(done)} 集，跳过 {len(skipped)} 集，失败 {len(failed)} 集"
+                  + (f"（失败：第 {'、'.join(map(str, failed))} 集）" if failed else ""))
+
+        start_job_thread(job_id, _run)
+        return jsonify({"job_id": job_id, "episodes": eps})
+
     @app.route("/api/series/<name>/cards", methods=["POST"])
     def series_cards(name):
         """出卡（后台任务）：only 为空 = 补齐所有缺的卡；redo = 先把这些 ID 的旧卡挪进 *_old/<时间>/ 再重出。"""
