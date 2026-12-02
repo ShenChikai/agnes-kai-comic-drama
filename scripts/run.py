@@ -837,6 +837,13 @@ def build_video_prompt(scene: dict, style_info: dict,
     # 角色 voice 字段（若有）在每个镜头都带上，尽量保持同一角色跨镜头音色一致。
     speech_parts = []
     voiced = set()  # 声音描述只在角色本镜第一次出声时写一次
+
+    def mouth_hint(ch: dict) -> str:
+        # 定妆描述里写了牙齿（卡通角色「上下各一排连续的牙」），挪到开口说话旁边再说一遍：
+        # 埋在大段外貌描述中间时视频模型看不到，《兜兜大王》张嘴还是一颗颗分开的牙
+        m = re.search(r"[^。；]*牙齿[^。；]*", ch.get("visual") or "")
+        return f"（{name}张嘴时：{m.group(0).strip('，, ')}）" if m else ""
+
     for ln in _scene_lines(scene):
         text = ln["text"].strip()
         cid = ln.get("character", "")
@@ -860,7 +867,14 @@ def build_video_prompt(scene: dict, style_info: dict,
         elif kind == "shout":
             speech_parts.append(f"{name}短促地发出一声：「{text}」")
         else:
-            speech_parts.append(f"{name}开口{voice_hint}用中文说：「{text}」，嘴唇随说话自然开合")
+            speech_parts.append(f"{name}开口{voice_hint}用中文说：「{text}」，嘴唇随说话自然开合{mouth_hint(ch)}")
+    # 画面里的角色不说话也会笑：定妆里写了牙齿的，整镜再提醒一次（不只是开口说话那句）
+    teeth = []
+    for cid in on_screen:
+        ch = by_id.get(cid, {})
+        m = re.search(r"[^。；]*牙齿[^。；]*", ch.get("visual") or "")
+        if m:
+            teeth.append(f"{ch.get('name', cid)}笑或张嘴时：{m.group(0).strip('，, ')}")
     speech = ""
     if speech_parts:
         speech = "；".join(speech_parts) + "。"
@@ -878,6 +892,8 @@ def build_video_prompt(scene: dict, style_info: dict,
     if blocking:
         head.append(f"人物站位与构图：{blocking}")
     head.append(camera)
+    if teeth:  # 放在外貌描述后面单独说，模型才看得到
+        head.append("；".join(teeth))
     return (
         "，".join(x for x in head if x) + "，"
         f"{appearance}"

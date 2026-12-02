@@ -858,6 +858,12 @@ def build_script(e: Episode) -> dict:
         if len(people) >= 2:
             kf += "画面中每个人的外观——" + "；".join(
                 f"{vis_by[c]['name']}：{vis_by[c]['visual'].rstrip('。')}" for c in people) + "。"
+        # 定妆里写了牙齿的卡通角色：单独补一句放在最后，埋在大段外貌里时出图模型照样画一颗颗的牙
+        # （《兜兜大王》S03 第一帧咧嘴笑露出一颗颗刻出来的牙，视频照着往下画，2026-12-02）
+        for c in people:
+            m = re.search(r"[^。；]*牙齿[^。；]*", vis_by[c]["visual"]) if c in vis_by else None
+            if m:
+                kf += f"{vis_by[c]['name']}笑或张嘴时：{m.group(0).strip('，, ')}。"
         # 参考图顺序（与 run.collect_storyboard_refs 一致：有卡的角色在前、道具在后，合计最多 4 张）
         # 定妆里自带的随身物（周拾的锤子、布袋）已经画在角色三视图里，不再单独挂道具卡，省参考图名额
         visuals = "".join(vis_by[c]["visual"] for c in s["characters"] if c in vis_by)
