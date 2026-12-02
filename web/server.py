@@ -1147,19 +1147,18 @@ def api_generate_video_scene(project_id: str, sid: str):
             meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
             scene_duration = meta.get("scene_duration", 5)
 
-            image_input = frame_url if frame_url else frame_path
             style = meta.get("style", "三渲二国风")
             style_info = generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"])
-            # 与批量生成共用同一套提示词
-            video_prompt = generator.build_video_prompt(scene, style_info, script.get("characters"))
+            # 与批量生成共用：首尾帧 / reference（挂角色参考音）按镜头选，提示词同一套
+            req, label = generator.video_request(p, scene, script, style_info, frame_info)
+            log(f"🎬 视频模式：{label}")
 
             vid_dir.mkdir(parents=True, exist_ok=True)
 
             client.generate_video_full(
-                prompt=video_prompt,
                 out_path=old_vid,
-                first_frame=image_input,
                 seconds=generator.scene_seconds(scene, scene_duration),
+                **req,
             )
             try:  # 一拍二（一顿一顿）的视频自动插帧补成流畅的 24 帧，原片留成 .raw.mp4
                 generator.fix_on_twos(old_vid)
@@ -1522,6 +1521,58 @@ def music_library() -> list[dict]:
 @app.route("/api/music/library", methods=["GET"])
 def api_music_library():
     return jsonify({"items": music_library()})
+
+
+# ---------------- 视频模式（首尾帧 / reference 挂角色参考音） ----------------
+
+def _voice_ref_url(project_id: str, p: pathlib.Path, f: pathlib.Path) -> str:
+    """参考音文件的访问地址：剧目录里的走 series-files，项目里的走 project-files。"""
+    v = f"?v={int(f.stat().st_mtime)}"
+    for d in generator.voice_ref_dirs(p):
+        if f.parent == d and d != p / "characters" / "voices":
+            series = d.parent.parent.name
+            return f"/api/series-files/{series}/characters/voices/{f.name}{v}"
+    return f"/api/project-files/{project_id}/characters/voices/{f.name}{v}"
+
+
+@app.route("/api/projects/<project_id>/video-modes", methods=["GET"])
+def api_video_modes(project_id: str):
+    """每镜的视频模式设置和实际会用的模式、要挂的参考音；以及本项目能用的角色参考音。"""
+    p = validate_project(project_id)
+    if not p:
+        return jsonify({"error": "项目不存在"}), 404
+    script = load_script(p) or {}
+    refs = generator.project_voice_refs(p)
+    names = {c["id"]: c.get("name", c["id"]) for c in script.get("characters", [])}
+    scenes = {}
+    for s in script.get("scenes", []):
+        mode, voices = generator.resolve_video_mode(s, refs)
+        scenes[s["id"]] = {"setting": s.get("video_mode") or "auto", "mode": mode, "voices": voices}
+    return jsonify({"scenes": scenes,
+                    "voices": {cid: {"name": names.get(cid, cid), "url": _voice_ref_url(project_id, p, f)}
+                               for cid, f in refs.items()}})
+
+
+@app.route("/api/projects/<project_id>/scenes/<sid>/video-mode", methods=["POST"])
+def api_set_video_mode(project_id: str, sid: str):
+    """设置某镜的视频模式。body: {mode: auto | keyframe | reference}"""
+    p = validate_project(project_id)
+    if not p:
+        return jsonify({"error": "项目不存在"}), 404
+    mode = (request.get_json(force=True, silent=True) or {}).get("mode")
+    if mode not in generator.VIDEO_MODES:
+        return jsonify({"error": "模式只能是 auto、keyframe、reference"}), 400
+    script = load_script(p)
+    scene = next((s for s in (script or {}).get("scenes", []) if s["id"] == sid), None)
+    if not scene:
+        return jsonify({"error": "镜头不存在"}), 404
+    if mode == "auto":
+        scene.pop("video_mode", None)
+    else:
+        scene["video_mode"] = mode
+    save_script(p, script)
+    m, voices = generator.resolve_video_mode(scene, generator.project_voice_refs(p))
+    return jsonify({"ok": True, "setting": mode, "mode": m, "voices": voices})
 
 
 @app.route("/api/projects/<project_id>/edit/scenes", methods=["GET"])

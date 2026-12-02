@@ -806,6 +806,125 @@ def fix_on_twos(path: pathlib.Path) -> bool:
     return True
 
 
+# ===================== 视频模式：首尾帧 / reference（参考音频固定音色） =====================
+# Agnes 2.5 视频的人声每镜随机，接口没有音色参数；reference 模式能挂参考音频（<Audio N>），
+# 实测（2026-12-03《兜兜大王》第3集 S02、第4集 S03）音色跟着参考走、两人同框也不串。
+# 代价：分镜图只是参考图（<Picture 1>），第一帧不保证锁死（第4集 S03 开头小兜兜跑到了中间）。
+# 所以按镜头选：有人说话、且这个角色有参考音的镜头用 reference，其余用首尾帧。
+VIDEO_MODES = ("auto", "keyframe", "reference")
+VOICE_REF_EXTS = (".mp3", ".wav", ".m4a")
+VOICE_REF_TOTAL = 12.0  # reference 模式参考音频合计上限（秒），最多 3 段
+REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
+
+
+def voice_ref_dirs(project_dir: pathlib.Path) -> list[pathlib.Path]:
+    """角色参考音所在目录，靠前的优先：系列剧用剧目录的 characters/voices/（全剧共用、换了马上生效），再是项目自己的。"""
+    dirs = []
+    try:
+        meta = json.loads((project_dir / "meta.json").read_text(encoding="utf-8"))
+        if meta.get("series"):
+            dirs.append(REPO_DIR / "output" / meta["series"] / "characters" / "voices")
+    except Exception:
+        pass
+    dirs.append(project_dir / "characters" / "voices")
+    return dirs
+
+
+def project_voice_refs(project_dir: pathlib.Path) -> dict:
+    """角色参考音 {角色ID: 文件路径}，文件名就是角色 ID（C01.mp3）。"""
+    refs = {}
+    for d in reversed(voice_ref_dirs(project_dir)):  # 后读的覆盖先读的：剧目录优先
+        if d.is_dir():
+            for f in d.iterdir():
+                if f.suffix.lower() in VOICE_REF_EXTS and re.fullmatch(r"[A-Z]\d{2,3}", f.stem):
+                    refs[f.stem] = f
+    return refs
+
+
+def scene_speakers(scene: dict) -> list:
+    """本镜开口说话的角色（含 OS、短促出声），按第一次出声的顺序。"""
+    out = []
+    for ln in _scene_lines(scene):
+        c = ln.get("character")
+        if c and c not in out:
+            out.append(c)
+    return out
+
+
+def resolve_video_mode(scene: dict, voice_refs: dict) -> tuple[str, list]:
+    """本镜实际用的视频模式和要挂参考音的角色。
+    scene["video_mode"]：auto（默认）/ keyframe / reference。auto = 有说话的角色带参考音就用 reference，否则首尾帧。"""
+    mode = scene.get("video_mode") or "auto"
+    speakers = [c for c in scene_speakers(scene) if c in voice_refs][:3]
+    if mode == "keyframe":
+        return "keyframe", []
+    if mode == "reference":
+        return "reference", speakers
+    return ("reference", speakers) if speakers else ("keyframe", [])
+
+
+def _voice_ref_data(paths: list, cache_dir: pathlib.Path) -> list:
+    """参考音频截到合计不超过 12 秒（每段平分），转成 data URI（Agnes 收 base64，不用放公网）。"""
+    import base64
+    cap = VOICE_REF_TOTAL / max(1, len(paths)) - 0.05
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    out = []
+    for p in paths:
+        p = pathlib.Path(p)
+        dst = cache_dir / f"{p.stem}_{int(p.stat().st_mtime)}_{cap:.1f}s.mp3"
+        if not dst.exists():
+            r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-t", f"{cap:.2f}", "-i", str(p),
+                                "-vn", "-ac", "1", "-ar", "44100", "-b:a", "96k", str(dst)],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if r.returncode or not dst.exists():
+                raise RuntimeError(f"参考音 {p.name} 转码失败：{r.stderr[-200:]}")
+        out.append("data:audio/mpeg;base64," + base64.b64encode(dst.read_bytes()).decode())
+    return out
+
+
+def _image_data_uri(path: str) -> str:
+    import base64
+    p = pathlib.Path(path)
+    mime = "image/png" if p.suffix.lower() == ".png" else "image/jpeg"
+    return f"data:{mime};base64," + base64.b64encode(p.read_bytes()).decode()
+
+
+def reference_prompt_prefix(names: list) -> str:
+    """reference 模式提示词开头：<Picture 1> 是第一帧，<Audio k> 是谁的嗓音。
+    只写「以 <Picture 1> 作为第一帧」时，第4集 S03 开头还是从别的姿势开始，所以把第 0 秒写死、再说一遍不要从别处开始。"""
+    s = ("<Picture 1> 就是这个视频的第一帧：第 0 秒的画面和 <Picture 1> 完全相同，人物的站位、姿势、朝向、表情，"
+         "构图、机位、景别、背景都一模一样，视频从这一帧开始往下动，不要从别的姿势、别的站位开始。")
+    if names:
+        s += "声音：" + "；".join(f"{n}说话的嗓音、音色、音高和腔调完全照 <Audio {k + 1}>" for k, n in enumerate(names))
+        s += "。参考音频只用来确定嗓音，不要把参考音频里的台词、音效和背景声放进视频。"
+    return s
+
+
+def video_request(project_dir: pathlib.Path, scene: dict, script: dict, style_info: dict,
+                  frame_info: dict, voice_refs: dict | None = None) -> tuple[dict, str]:
+    """组装一镜视频请求（批量与单镜接口共用）：返回 (generate_video_full 的参数, 日志说明)。"""
+    if voice_refs is None:
+        voice_refs = project_voice_refs(project_dir)
+    mode, speakers = resolve_video_mode(scene, voice_refs)
+    image = frame_info.get("url") or frame_info.get("path")
+    prompt = build_video_prompt(scene, style_info, script.get("characters"))
+    if mode == "keyframe":
+        return {"prompt": prompt, "first_frame": image}, "首尾帧"
+    names = {c["id"]: c.get("name", c["id"]) for c in script.get("characters", [])}
+    if not frame_info.get("url") and image:
+        image = _image_data_uri(image)
+    try:
+        meta = json.loads((project_dir / "meta.json").read_text(encoding="utf-8"))
+    except Exception:
+        meta = {}
+    kw = {"prompt": reference_prompt_prefix([names.get(c, c) for c in speakers]) + prompt,
+          "mode": "reference", "images": [image] if image else [],
+          "audios": _voice_ref_data([voice_refs[c] for c in speakers], project_dir / "videos" / ".voice_refs"),
+          "aspect_ratio": "16:9" if meta.get("aspect") == "landscape" else "9:16"}
+    label = "reference" + (f"，参考音：{'、'.join(names.get(c, c) for c in speakers)}" if speakers else "，没有参考音")
+    return kw, label
+
+
 def build_video_prompt(scene: dict, style_info: dict,
                        characters: list[dict] | None = None) -> str:
     """图生视频提示词（批量 generate_videos 与 server 单镜接口共用）。
@@ -1041,6 +1160,10 @@ def _generate_videos_workers(clients: list, script: dict, sb_manifest: dict,
     style_info = STYLE_PRESETS.get(style, STYLE_PRESETS["三渲二国风"])
     print(f"\n📹 步骤 4/5：图生视频（{len(script['scenes'])} 个镜头，{len(clients)} 个 API Key）...")
     cp.mark_running("videos")
+    project_dir = vid_dir.parent
+    voice_refs = project_voice_refs(project_dir)
+    if voice_refs:
+        print(f"  🎙 角色参考音：{'、'.join(sorted(voice_refs))}（有人说话的镜头默认用 reference 模式固定音色）")
 
     manifest = {}
     todo = collections.deque()
@@ -1078,15 +1201,14 @@ def _generate_videos_workers(clients: list, script: dict, sb_manifest: dict,
                     manifest[sid] = str(out_path)
                 continue
             frame_info = sb_manifest.get(sid, {})
-            image_input = frame_info.get("url") or frame_info.get("path")
-            print(f"  ▶ {sid} 开始（剩余 {len(todo)} 镜排队）")
             rl.wait()
             try:
+                req, label = video_request(project_dir, scene, script, style_info, frame_info, voice_refs)
+                print(f"  ▶ {sid} 开始（{label}；剩余 {len(todo)} 镜排队）")
                 client.generate_video_full(
-                    prompt=build_video_prompt(scene, style_info, script.get("characters")),
                     out_path=out_path,
-                    first_frame=image_input,
                     seconds=scene_seconds(scene, scene_duration),
+                    **req,
                 )
                 try:
                     fix_on_twos(out_path)

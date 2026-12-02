@@ -1469,6 +1469,7 @@ async function refreshProduction() {
             <button class="btn-secondary btn-small" onclick="editSceneBySid('${s.id}')">✏️</button>
             <button class="btn-danger btn-small" onclick="deleteSceneBySid('${s.id}')">🗑</button>
           </div>
+          <div class="scene-vmode" id="vmode-${s.id}" style="margin-top:6px;font-size:12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap"></div>
         </div>
         <div class="scene-video">
           <div class="no-video" id="vid-status-${s.id}">
@@ -1484,6 +1485,46 @@ async function refreshProduction() {
 
   // Check final
   checkFinal();
+  loadVideoModes();
+}
+
+// ---- 视频模式：首尾帧 / reference（挂角色参考音，音色固定）。每镜可选，默认「自动」 ----
+let videoModes = null, vmAudio = null;
+async function loadVideoModes() {
+  try { videoModes = await api(`/api/projects/${currentProject}/video-modes`); }
+  catch (e) { videoModes = null; return; }
+  Object.keys(videoModes.scenes).forEach(renderVideoMode);
+}
+function renderVideoMode(sid) {
+  const el = document.getElementById(`vmode-${sid}`); const v = videoModes && videoModes.scenes[sid];
+  if (!el || !v) return;
+  const label = { keyframe: '首尾帧', reference: 'reference' };
+  const opt = (val, txt) => `<option value="${val}" ${v.setting === val ? 'selected' : ''}>${txt}</option>`;
+  const voices = v.mode === 'reference'
+    ? (v.voices.length ? v.voices.map(cid => { const r = videoModes.voices[cid] || {};
+        return `<button class="btn-secondary btn-small" style="padding:2px 8px" title="试听这段参考音" onclick="playVoiceRef('${r.url}', this)">🎙 ${r.name || cid} ▶</button>`; }).join('')
+      : '<span style="color:var(--text-muted)">没有参考音，只挂分镜图</span>')
+    : '';
+  el.innerHTML = `<span style="color:var(--text-secondary)" title="首尾帧：严格从分镜图开始，声音每镜随机。reference：挂角色参考音固定音色，第一帧不保证和分镜图一样。自动：有说话的角色带参考音就用 reference">🎬 视频模式</span>
+    <select style="font-size:12px;padding:2px 4px" onchange="setVideoMode('${sid}', this.value)">
+      ${opt('auto', `自动（${label[v.mode]}）`)}${opt('keyframe', '首尾帧')}${opt('reference', 'reference')}
+    </select>${voices}`;
+}
+async function setVideoMode(sid, mode) {
+  try {
+    const r = await api(`/api/projects/${currentProject}/scenes/${sid}/video-mode`, { method: 'POST', body: { mode } });
+    videoModes.scenes[sid] = { setting: r.setting, mode: r.mode, voices: r.voices };
+    // 本地剧本也同步，否则之后用「✏️」保存整镜时会把设置覆盖掉
+    const sc = (script.scenes || []).find(s => s.id === sid);
+    if (sc) { if (mode === 'auto') delete sc.video_mode; else sc.video_mode = mode; }
+    renderVideoMode(sid);
+  } catch (e) { alert(e.message); }
+}
+function playVoiceRef(url, btn) {
+  if (vmAudio) { vmAudio.pause(); if (vmAudio._btn) vmAudio._btn.style.outline = ''; if (vmAudio._url === url) { vmAudio = null; return; } }
+  const a = new Audio(url); a._url = url; a._btn = btn; vmAudio = a; btn.style.outline = '2px solid var(--accent)';
+  a.onended = () => { btn.style.outline = ''; vmAudio = null; };
+  a.play().catch(e => alert('播放失败：' + e.message));
 }
 
 function checkVideo(sid) {
