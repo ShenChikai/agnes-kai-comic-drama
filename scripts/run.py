@@ -903,7 +903,10 @@ def build_video_prompt(scene: dict, style_info: dict,
         f"same hairstyle, outfit, and facial features,"
         f"{mood}氛围，{location}，"
         f"{sound_hint}"
-        f"{'professional quality' if v2 else 'cinematic animation，professional quality'}，{quality_tags}"
+        f"{'professional quality' if v2 else 'cinematic animation，professional quality'}，{quality_tags}，"
+        # 镜头中途才出现的东西（从桶里掏出的布丁）首帧里没有，视频模型会自己给包装印上字，
+        # 《兜兜大王》第3集布丁杯上印出了「兜兜大王」「小兜兜」；分镜提示词早就有这句，视频这里补上
+        f"画面中不要出现任何文字，包装和物品上也没有字"
     )
 
 
