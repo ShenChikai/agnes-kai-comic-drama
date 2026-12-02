@@ -291,6 +291,9 @@ class AgnesClient:
         size: str = "720P",                  # 2.5-flash 仅支持 720P；画幅跟随首帧图片（keyframe 模式不可设 aspect_ratio）
         seed: int | None = None,
         retry_window_s: int = VIDEO_SUBMIT_RETRY_WINDOW,
+        images: list[str] | None = None,     # reference 模式：参考图（提示词里叫 <Picture N>），Flash 最多 5 张
+        audios: list[str] | None = None,     # reference 模式：参考音频（<Audio N>），最多 3 段、合计 2–12s；URL 或 data URI 都行
+        aspect_ratio: str | None = None,     # reference 模式：16:9 / 9:16 等（keyframe 模式画幅跟首帧走，不能传）
     ) -> tuple[str, str]:
         """
         提交视频生成任务（Agnes Video 2.5 接口格式）。
@@ -298,6 +301,8 @@ class AgnesClient:
         ⚠️ 查询时请用 video_id，不要用 task_id！
         队列满(503)/限流(429)/5xx 时等待后自动重试；400 等参数错误直接抛出（带服务端原文）。
         """
+        if mode == "reference" and not (images or audios):
+            raise RuntimeError("reference 模式至少需要一张参考图或一段参考音频")
         for name, url in (("first_frame", first_frame), ("last_frame", last_frame)):
             if url and not url.startswith(("http://", "https://")):
                 raise RuntimeError(
@@ -318,6 +323,13 @@ class AgnesClient:
             body["first_frame"] = first_frame
         if last_frame:
             body["last_frame"] = last_frame
+        if mode == "reference":
+            if images:
+                body["images"] = images
+            if audios:
+                body["audios"] = audios
+            if aspect_ratio:
+                body["aspect_ratio"] = aspect_ratio
         if seed is not None:
             body["seed"] = seed
 
@@ -463,25 +475,35 @@ class AgnesClient:
         seconds: str | int = "5",
         size: str = "720P",
         seed: int | None = None,
+        mode: str = "keyframe",
+        images: list[str] | None = None,
+        audios: list[str] | None = None,
+        aspect_ratio: str | None = None,
     ) -> pathlib.Path:
         """
-        一站式：提交视频任务（keyframe 首帧图生视频）→ 轮询 → 下载。
-        返回本地视频路径。
+        一站式：提交视频任务 → 轮询 → 下载。返回本地视频路径。
+        mode="keyframe"：首帧（和可选尾帧）图生视频；mode="reference"：images 参考图 + audios 参考音频（固定音色）。
         """
         out_path = pathlib.Path(out_path)
-        print(f"📹 提交视频任务（{model}，{seconds}s，{size}）...")
+        print(f"📹 提交视频任务（{model}，{mode}，{seconds}s，{size}）...")
         print(f"  Prompt: {prompt[:80]}...")
         if first_frame:
             print(f"  首帧: {first_frame[:80]}...")
+        if mode == "reference":
+            print(f"  参考图 {len(images or [])} 张，参考音频 {len(audios or [])} 段")
 
         task_id, video_id = self.submit_video(
             prompt=prompt,
             model=model,
             first_frame=first_frame,
             last_frame=last_frame,
+            mode=mode,
             seconds=seconds,
             size=size,
             seed=seed,
+            images=images,
+            audios=audios,
+            aspect_ratio=aspect_ratio,
         )
         print(f"  task_id={task_id}, video_id={video_id}")
         print(f"⏳ 轮询视频结果（video_id={video_id}）...")

@@ -956,6 +956,8 @@ def convert(e: Episode) -> pathlib.Path:
         re_sb, re_vid = [], []
         for s in script["scenes"]:
             o = old_by.get(s["id"])
+            if o and o.get("video_mode"):  # 项目页手动选的视频模式（首尾帧 / reference）重新转换时保留
+                s["video_mode"] = o["video_mode"]
             chars_changed = any(old_chars.get(c, {}).get("visual") != next(
                 x["visual"] for x in script["characters"] if x["id"] == c) for c in s["characters"])
             if not o or o.get("keyframe") != s["keyframe"] or o.get("items") != s["items"] \
