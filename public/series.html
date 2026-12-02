@@ -127,6 +127,30 @@ textarea.huge { width: 100%; min-height: 62vh; font-family: var(--font-mono); fo
   </div>
 </div>
 <input type="file" id="ref-file" accept="image/png,image/jpeg,image/webp" style="display:none" onchange="uploadRef(this)">
+<input type="file" id="voice-file" accept="audio/*,.mp3,.wav,.m4a" style="display:none" onchange="uploadVoice(this)">
+<div class="modal-overlay" id="modal-clip">
+  <div class="modal wide">
+    <h2>✂️ 从镜头截取参考音 <span id="c-name" class="muted"></span></h2>
+    <p class="muted" style="margin-bottom:10px">挑一镜这个角色说得最好的，截 2–12 秒（只要他一个人的声音，别带别人的台词和大的音效）。边播边点「设为开始 / 设为结束」最省事。</p>
+    <div class="row" style="gap:8px;margin-bottom:8px">
+      第 <select id="c-ep" onchange="clipLoadShots()"></select> 集
+      <select id="c-sid" onchange="clipPickShot()"></select>
+      <span class="muted" id="c-lines" style="flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis"></span>
+    </div>
+    <video id="c-video" controls style="width:100%;max-height:360px;background:#000;border-radius:var(--radius-md)"></video>
+    <div class="row" style="gap:8px;margin-top:8px">
+      开始 <input id="c-start" type="number" step="0.1" min="0" style="width:80px">
+      <button class="btn-secondary" style="padding:3px 10px" onclick="$('c-start').value=$('c-video').currentTime.toFixed(1)">设为开始</button>
+      结束 <input id="c-end" type="number" step="0.1" min="0" style="width:80px">
+      <button class="btn-secondary" style="padding:3px 10px" onclick="$('c-end').value=$('c-video').currentTime.toFixed(1)">设为结束</button>
+      <span class="grow"></span>
+      <button class="btn-secondary" onclick="clipDo(false, this)">▶ 试听截出来的</button>
+      <button class="btn-primary" onclick="clipDo(true, this)">保存为参考音</button>
+    </div>
+    <div class="row" style="margin-top:10px"><span class="muted" id="c-msg"></span><span class="grow"></span>
+      <button class="btn-secondary" onclick="closeClip()">关闭</button></div>
+  </div>
+</div>
 
 <script>
 const Q = new URLSearchParams(location.search);
@@ -265,7 +289,17 @@ function renderTab() {
             <button class="btn-secondary" style="padding:3px 10px" onclick="pickRef('${x.id}')">换</button>
             <button class="btn-secondary" style="padding:3px 10px" onclick="deleteRef('${x.id}')">删</button>`
           : `<span class="muted">可以上传一张自己试好的正面图，出卡时以它为准</span><span class="grow"></span>
-            <button class="btn-secondary" style="padding:3px 10px" onclick="pickRef('${x.id}')">📎 参考图</button>`}</div>`}
+            <button class="btn-secondary" style="padding:3px 10px" onclick="pickRef('${x.id}')">📎 参考图</button>`}</div>
+        <div class="row ref-row">
+          ${x.voice_ref ? `<span>🎙 参考音 ${x.voice_ref.duration}s</span>
+            <button class="btn-secondary" style="padding:3px 10px" onclick="playVoice('${x.voice_ref.url}', this)">▶ 试听</button>
+            <span class="grow"></span>
+            <button class="btn-secondary" style="padding:3px 10px" onclick="openClip('${x.id}')">✂️ 从镜头截取</button>
+            <button class="btn-secondary" style="padding:3px 10px" onclick="pickVoice('${x.id}')">换</button>
+            <button class="btn-secondary" style="padding:3px 10px" onclick="deleteVoice('${x.id}')">删</button>`
+          : `<span class="muted" title="有参考音的角色，说话的镜头会用 reference 模式出视频，音色固定">🎙 没有参考音：出视频时声音每镜随机</span><span class="grow"></span>
+            <button class="btn-secondary" style="padding:3px 10px" onclick="openClip('${x.id}')">✂️ 从镜头截取</button>
+            <button class="btn-secondary" style="padding:3px 10px" onclick="pickVoice('${x.id}')">📎 上传</button>`}</div>`}
         <div class="desc" onclick="this.classList.toggle('open')">${esc(isItem ? x.form + (x.mark ? '；辨认标记：' + x.mark : '') : x.visual)}</div>
       </div>`;
     b.innerHTML = `<div class="row" style="margin-bottom:12px">
@@ -365,6 +399,78 @@ async function deleteRef(cid) {
   if (!confirm('删掉这张参考图？（会备份到 refs/_history/）已经出好的卡片不受影响。')) return;
   try { await api(`/api/series/${encodeURIComponent(SNAME)}/characters/${cid}/ref`, { method: 'DELETE' }); renderSeries(); }
   catch (e) { toast('❌ ' + e.message); }
+}
+
+// ===================== 角色参考音：说话的镜头用 reference 模式出视频，音色固定 =====================
+let VOICE_CID = null, VOICE_AUDIO = null;
+function playVoice(url, btn) {
+  if (VOICE_AUDIO) { VOICE_AUDIO.pause(); if (VOICE_AUDIO._btn) VOICE_AUDIO._btn.textContent = '▶ 试听'; if (VOICE_AUDIO._url === url) { VOICE_AUDIO = null; return; } }
+  const a = new Audio(url); a._url = url; a._btn = btn; VOICE_AUDIO = a;
+  if (btn) { btn.textContent = '⏹ 停'; a.onended = () => { btn.textContent = '▶ 试听'; VOICE_AUDIO = null; }; }
+  a.play().catch(e => toast('❌ 播放失败：' + e.message));
+}
+function pickVoice(cid) { VOICE_CID = cid; $('voice-file').value = ''; $('voice-file').click(); }
+function uploadVoice(inp) {
+  const f = inp.files[0]; if (!f || !VOICE_CID) return;
+  if (f.size > 20 * 1024 * 1024) { toast('❌ 文件太大（最多 20MB）'); return; }
+  const r = new FileReader();
+  r.onload = async () => {
+    try {
+      const j = await api(`/api/series/${encodeURIComponent(SNAME)}/characters/${VOICE_CID}/voice`, { method: 'PUT', body: { data: r.result } });
+      toast(`✅ 参考音已保存（${j.duration}s），说话的镜头出视频时会挂上它`, 3500); renderSeries();
+    } catch (e) { toast('❌ ' + e.message, 5000); }
+  };
+  r.readAsDataURL(f);
+}
+async function deleteVoice(cid) {
+  if (!confirm('删掉这段参考音？（会备份到 voices/_history/）删了以后这个角色说话的镜头改回首尾帧模式，声音每镜随机。')) return;
+  try { await api(`/api/series/${encodeURIComponent(SNAME)}/characters/${cid}/voice`, { method: 'DELETE' }); renderSeries(); }
+  catch (e) { toast('❌ ' + e.message); }
+}
+// 从已出的镜头里截一段当参考音
+let CLIP_SHOTS = [];
+function openClip(cid) {
+  VOICE_CID = cid;
+  const c = DATA.characters.find(x => x.id === cid);
+  $('c-name').textContent = c ? c.name : cid;
+  const eps = DATA.episodes.filter(e => e.project.exists && e.project.videos);
+  if (!eps.length) { toast('还没有出过视频的集'); return; }
+  $('c-ep').innerHTML = eps.map(e => `<option value="${e.ep}">${e.ep}</option>`).join('');
+  $('c-start').value = ''; $('c-end').value = ''; $('c-msg').textContent = '';
+  openModal('modal-clip'); clipLoadShots();
+}
+function closeClip() { $('c-video').pause(); if (VOICE_AUDIO) { VOICE_AUDIO.pause(); VOICE_AUDIO = null; } closeModal('modal-clip'); }
+async function clipLoadShots() {
+  try {
+    const j = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${$('c-ep').value}/shots`);
+    CLIP_SHOTS = j.shots || [];
+    // 这个角色说话的镜头排前面
+    const speaks = s => s.lines.some(l => l.character === VOICE_CID);
+    CLIP_SHOTS.sort((a, b) => speaks(b) - speaks(a));
+    $('c-sid').innerHTML = CLIP_SHOTS.map(s => `<option value="${s.sid}">${s.sid}${speaks(s) ? ' 🗣' : ''}</option>`).join('');
+    clipPickShot();
+  } catch (e) { toast('❌ ' + e.message); }
+}
+function clipPickShot() {
+  const s = CLIP_SHOTS.find(x => x.sid === $('c-sid').value); if (!s) return;
+  $('c-video').src = s.video_url;
+  const nm = id => (DATA.characters.find(c => c.id === id) || {}).name || id;
+  $('c-lines').textContent = s.lines.map(l => `${nm(l.character)}：${l.text}`).join('　');
+}
+async function clipDo(save, btn) {
+  const body = { ep: +$('c-ep').value, sid: $('c-sid').value, start: parseFloat($('c-start').value), end: parseFloat($('c-end').value), save };
+  if (isNaN(body.start) || isNaN(body.end)) { $('c-msg').textContent = '先填开始、结束秒数'; return; }
+  if (save) {
+    const c = DATA.characters.find(x => x.id === VOICE_CID);
+    if (c && c.voice_ref && !confirm(`替换 ${c.name} 现在的参考音？旧的会备份到 voices/_history/。`)) return;
+  }
+  btn.disabled = true;
+  try {
+    const j = await api(`/api/series/${encodeURIComponent(SNAME)}/characters/${VOICE_CID}/voice/clip`, { method: 'POST', body });
+    if (save) { toast(`✅ 已保存为参考音（${j.duration}s）`, 3000); closeClip(); renderSeries(); }
+    else { $('c-video').pause(); $('c-msg').textContent = `截出 ${j.duration}s`; playVoice(j.url + '&t=' + Date.now(), null); }
+  } catch (e) { $('c-msg').textContent = '❌ ' + e.message; }
+  finally { btn.disabled = false; }
 }
 
 // ===================== 批量分镜 / 批量视频 =====================
