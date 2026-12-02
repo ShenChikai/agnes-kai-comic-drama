@@ -666,10 +666,21 @@ def load_item_manifest(project_dir: pathlib.Path) -> dict:
     return {}
 
 
-def collect_storyboard_refs(scene: dict, char_manifest: dict, item_manifest: dict | None = None
-                            ) -> tuple[list[str], list[str], int, list[str]]:
-    """本镜分镜参考图（批量与单镜接口共用）：先放出场角色（优先三视图），再放本镜道具卡（scene["items"]），
-    合计不超过 MAX_STORYBOARD_REFS 张，角色优先。
+def load_scene_manifest(project_dir: pathlib.Path) -> dict:
+    """场景卡 manifest（项目 scenes/manifest.json，系列剧的固定场景由 scripts/series.py convert 复制进来）。"""
+    mp = project_dir / "scenes" / "manifest.json"
+    if mp.exists():
+        try:
+            return json.loads(mp.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
+
+
+def collect_storyboard_refs(scene: dict, char_manifest: dict, item_manifest: dict | None = None,
+                            scene_manifest: dict | None = None) -> tuple[list[str], list[str], int, list[str]]:
+    """本镜分镜参考图（批量与单镜接口共用）：先放出场角色（优先三视图），再放场景卡（scene["scene_ref"]），
+    最后放本镜道具卡（scene["items"]），合计不超过 MAX_STORYBOARD_REFS 张，角色优先。
 
     返回 (参考图, 缺参考图的角色 ID, 其中道具卡张数, 超出上限被丢掉的 ID)。缺角色参考图时调用方应让本镜失败；
     缺道具卡不算失败（道具形制和辨认标记已写进 keyframe 文字）。
@@ -683,6 +694,12 @@ def collect_storyboard_refs(scene: dict, char_manifest: dict, item_manifest: dic
             char_refs.append(img)
         else:
             dropped.append(cid)
+    # 场景卡：固定场景（家、店）的空镜设定图，让布局、陈设和灯每镜一样
+    sid = scene.get("scene_ref")
+    if sid and len(char_refs) < MAX_STORYBOARD_REFS:
+        imgs = [i for i in ((scene_manifest or {}).get(sid) or {}).get("images", []) if pathlib.Path(i).exists()]
+        if imgs:
+            char_refs.append(imgs[0])
     item_refs = []
     # ref_items：系列剧转换器算好的「要挂卡的道具」（去掉了角色定妆里自带的随身物）；旧剧本没有就用 items
     for iid in (scene["ref_items"] if "ref_items" in scene else scene.get("items")) or []:
@@ -718,6 +735,11 @@ def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool, n_ite
             "参考图只用来确定人物的长相、发型和服装，人物的姿势、朝向、景别、机位、构图和背景"
             "全部按文字描述来画，不要照搬参考图里的站姿、正面朝向和构图"
         )
+        if scene.get("scene_ref"):
+            consistency_hint += (
+                "；角色参考图后面那张是场景图，只用来确定这个场景的布局、陈设、灯和配色，"
+                "镜头机位、景别和人物按文字描述来画"
+            )
         if n_item_refs:
             consistency_hint += (
                 f"；最后 {n_item_refs} 张参考图是道具，只用来确定道具的形状、材质和辨认标记，"
@@ -867,7 +889,8 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
             continue
 
         # 收集该镜出场角色（优先三视图，其次全身立绘）和道具卡的参考图，用于锁定外观一致性
-        ref_images, missing, n_item_refs, dropped = collect_storyboard_refs(scene, char_manifest, item_manifest)
+        ref_images, missing, n_item_refs, dropped = collect_storyboard_refs(
+            scene, char_manifest, item_manifest, load_scene_manifest(sb_dir.parent))
         if dropped:
             print(f"  ⚠️ {sid} 参考图超过 {MAX_STORYBOARD_REFS} 张，没挂上：{dropped}")
 

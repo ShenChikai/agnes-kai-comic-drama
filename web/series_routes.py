@@ -211,6 +211,7 @@ def register(app, ctx: dict):
                           "ref": file_url(name, ref, d) if ref else None})
         items = [{"id": i["id"], "name": i["name"], "form": i["form"], "mark": i["mark"]}
                  for i in bible.items.values()]
+        scenes = [{"id": sid, "name": n, "form": bible.scenes[n], "mark": ""} for n, sid in bible.scene_ids.items()]
         eps = []
         for e in parse_synopsis(d):
             sp, xp = ep_paths(d, e["ep"])
@@ -218,7 +219,8 @@ def register(app, ctx: dict):
                         "idea": e["text"], "project": project_status(cfg, e["ep"])})
         return jsonify({"name": name, "check": rep, "params": cfg,
                         "characters": card_list(name, d, "characters", chars),
-                        "items": card_list(name, d, "items", items), "episodes": eps,
+                        "items": card_list(name, d, "items", items),
+                        "scenes": card_list(name, d, "scenes", scenes), "episodes": eps,
                         "files": {k: [p.name for p in kind_files(d, k)] for k in FILE_KINDS}})
 
     @app.route("/api/series/<name>/file/<kind>", methods=["GET"])
@@ -262,11 +264,11 @@ def register(app, ctx: dict):
         if not rep["ok"]:
             return jsonify({"error": "圣经体检没通过，先改圣经"}), 400
         body = request.get_json(force=True, silent=True) or {}
-        only = [x for x in (body.get("only") or []) if re.fullmatch(r"[CI]\d{2,3}", x)] or None
+        only = [x for x in (body.get("only") or []) if re.fullmatch(r"[CIL]\d{2,3}", x)] or None
         if body.get("redo") and only:
             ts = time.strftime("%Y%m%d_%H%M%S")
             for x in only:
-                sub = "characters" if x.startswith("C") else "items"
+                sub = {"C": "characters", "I": "items", "L": "scenes"}[x[0]]
                 for f in (d / sub).glob(f"{x}*.png"):
                     if re.fullmatch(rf"{x}(_\w+)?\.png", f.name):
                         old = d / f"{sub}_old" / ts
