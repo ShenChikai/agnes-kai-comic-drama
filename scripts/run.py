@@ -1244,15 +1244,16 @@ def edit_final(project_dir: pathlib.Path, script: dict, vid_manifest: dict,
             durations.append(dur)
 
         # xfade 链：[0][1]xfade=transition=fade:duration=T:offset=O[v01]; [v01][2]xfade=...
-        filter_parts = []
+        # 各段先统一尺寸和帧率（Agnes 视频尺寸跟首帧图走，一集里常有两三种）
+        filter_parts, vin = _uniform_video_inputs(video_files)
         offset = durations[0] - transition_duration
         for i in range(n - 1):
             if i == 0:
-                in_a = f"[{i}:v]"
-                in_b = f"[{i+1}:v]"
+                in_a = vin[i]
+                in_b = vin[i + 1]
             else:
                 in_a = f"[v{i-1}{i}]"
-                in_b = f"[{i+1}:v]"
+                in_b = vin[i + 1]
 
             out_label = f"[v{i}{i+1}]" if i < n - 2 else "[vout]"
 
@@ -1328,6 +1329,19 @@ def _get_video_size(path: pathlib.Path) -> tuple[int, int]:
         return int(w), int(h)
     except Exception:
         return 0, 0
+
+
+def _uniform_video_inputs(paths: list) -> tuple[list[str], list[str]]:
+    """xfade 要求各段尺寸、帧率、时间基完全一致，否则整条拼接直接失败。Agnes 视频的尺寸跟着首帧图走，
+    同一集里 1282×720 和 1260×720 混在一起（《兜兜大王》2026-12-03）。统一缩放裁切到第一段的尺寸（取偶数）、24 帧。
+    返回 (每段的预处理滤镜, 对应的输出标签)，标签代替 [i:v] 接进 xfade 链。"""
+    w, h = _get_video_size(paths[0])
+    if not w or not h:
+        return [], [f"[{i}:v]" for i in range(len(paths))]
+    W, H = w // 2 * 2, h // 2 * 2
+    parts = [f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
+             f"setsar=1,fps=24,format=yuv420p[u{i}]" for i in range(len(paths))]
+    return parts, [f"[u{i}]" for i in range(len(paths))]
 
 
 def get_video_duration(path: pathlib.Path) -> float:
@@ -2397,11 +2411,11 @@ def _xfade_concat(clip_paths: list, out_path: pathlib.Path, transition: float = 
         inputs += ["-i", str(cp_)]
 
     durations = [get_video_duration(p) for p in clip_paths]
-    filter_parts = []
+    filter_parts, vin = _uniform_video_inputs(clip_paths)  # 各段统一尺寸和帧率，否则 xfade 直接失败
     offset = durations[0] - transition
     for i in range(n - 1):
-        in_a = f"[{i}:v]" if i == 0 else f"[v{i-1}{i}]"
-        in_b = f"[{i+1}:v]"
+        in_a = vin[0] if i == 0 else f"[v{i-1}{i}]"
+        in_b = vin[i + 1]
         out_label = f"[v{i}{i+1}]" if i < n - 2 else "[vout]"
         filter_parts.append(
             f"{in_a}{in_b}xfade=transition=fade:duration={transition}:offset={offset}{out_label}")
