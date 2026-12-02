@@ -234,6 +234,7 @@ async function renderSeries() {
     </div><div id="tab-body"></div>`;
   $('app').innerHTML = h;
   renderTab();
+  if (TAB === 'eps') resumeBatch();
 }
 function setTab(k) { TAB = k; history.replaceState(null, '', link({ s: SNAME, tab: k })); renderSeries(); }
 function renderTab() {
@@ -288,9 +289,9 @@ function renderTab() {
     b.innerHTML = `<div class="row" style="margin-bottom:12px">
         <button class="btn-primary" onclick="openIdea()">+ 新短片</button>
         <span class="muted">一个点子一集，各集互相独立。点子存在「点子.md」，在「圣经体检」页的「💡 点子」里可以整体编辑。</span></div>
-      ${DATA.episodes.length ? `<div class="card"><table class="t"><tr><th>#</th><th>标题 / 点子</th><th>进度</th><th></th></tr>
+      ${DATA.episodes.length ? `${batchBar()}<div class="card"><table class="t"><tr><th>${chkAll()}</th><th>#</th><th>标题 / 点子</th><th>进度</th><th></th></tr>
         ${DATA.episodes.map(e => `<tr class="click" onclick="location.href='${link({ s: SNAME, ep: e.ep })}'">
-          <td>${e.ep}</td><td><b>${esc(e.title)}</b><div class="idea">${esc(e.idea)}</div></td><td><div class="chips">${st(e)}</div></td>
+          <td>${chk(e)}</td><td>${e.ep}</td><td><b>${esc(e.title)}</b><div class="idea">${esc(e.idea)}</div></td><td><div class="chips">${st(e)}</div></td>
           <td>${e.project.exists ? `<a href="/?project=${encodeURIComponent(e.project.id)}" onclick="event.stopPropagation()">打开项目 ↗</a>` : ''}</td></tr>`).join('')}
         </table></div>`
       : `<div class="empty"><div class="empty-icon">💡</div><p>还没有短片，点「+ 新短片」写下第一个点子</p></div>`}`;
@@ -305,9 +306,9 @@ function renderTab() {
         chips.push(`<span class="chip ${pj.videos === pj.scenes ? 'ok' : ''}">视频 ${pj.videos}/${pj.scenes}</span>`); }
       return chips.join('');
     };
-    b.innerHTML = `<div class="card"><table class="t"><tr><th>集</th><th>标题</th><th>进度</th><th></th></tr>
+    b.innerHTML = `${batchBar()}<div class="card"><table class="t"><tr><th>${chkAll()}</th><th>集</th><th>标题</th><th>进度</th><th></th></tr>
       ${DATA.episodes.map(e => `<tr class="click" onclick="location.href='${link({ s: SNAME, ep: e.ep })}'">
-        <td>第 ${e.ep} 集</td><td>${esc(e.title)}</td><td><div class="chips">${st(e)}</div></td>
+        <td>${chk(e)}</td><td>第 ${e.ep} 集</td><td>${esc(e.title)}</td><td><div class="chips">${st(e)}</div></td>
         <td>${e.project.exists ? `<a href="/?project=${encodeURIComponent(e.project.id)}" onclick="event.stopPropagation()">打开项目 ↗</a>` : ''}</td></tr>`).join('')}
       </table></div>`;
   }
@@ -364,6 +365,48 @@ async function deleteRef(cid) {
   if (!confirm('删掉这张参考图？（会备份到 refs/_history/）已经出好的卡片不受影响。')) return;
   try { await api(`/api/series/${encodeURIComponent(SNAME)}/characters/${cid}/ref`, { method: 'DELETE' }); renderSeries(); }
   catch (e) { toast('❌ ' + e.message); }
+}
+
+// ===================== 批量分镜 / 批量视频 =====================
+// 勾选的集逐集出分镜、视频（和项目页同一套逻辑，已有的跳过），流水线可以挂着一直跑
+function chk(e) {
+  return e.project.exists
+    ? `<input type="checkbox" class="bchk" value="${e.ep}" checked onclick="event.stopPropagation()">`
+    : `<input type="checkbox" disabled title="还没转换成项目" onclick="event.stopPropagation()">`;
+}
+function chkAll() {
+  return `<input type="checkbox" checked title="全选 / 全不选" onclick="event.stopPropagation(); document.querySelectorAll('.bchk').forEach(c => c.checked = this.checked)">`;
+}
+function batchBar() {
+  return `<div class="card" style="margin-bottom:12px"><div class="row">
+      <button class="btn-primary" onclick="startBatch('storyboard')">🖼️ 批量分镜</button>
+      <button class="btn-primary" onclick="startBatch('videos')">📹 批量视频</button>
+      <button class="btn-success" onclick="startBatch('both')">⚡ 分镜+视频一条龙</button>
+      <span class="muted">对勾选的集逐集生成，已经出好的跳过；出视频前分镜不齐的集会跳过。想整批重出，先到项目页「清空分镜帧 / 清空视频」。</span></div>
+    <div id="batch-log"></div></div>`;
+}
+async function startBatch(stage) {
+  const eps = [...document.querySelectorAll('.bchk:checked')].map(c => +c.value);
+  if (!eps.length) return toast('先勾选要跑的集');
+  const what = { storyboard: '分镜', videos: '视频', both: '分镜+视频' }[stage];
+  if (!confirm(`批量${what}：第 ${eps.join('、')} 集，逐集生成（已有的跳过）。
+期间可以关掉页面，回来再看进度。确定开始？`)) return;
+  try {
+    const r = await api(`/api/series/${encodeURIComponent(SNAME)}/batch`, { method: 'POST', body: { stage, episodes: eps } });
+    watchBatch(r.job_id);
+  } catch (e) { toast('❌ ' + e.message); }
+}
+function watchBatch(id) {
+  const box = $('batch-log'); if (!box) return;
+  pollJob(id, box, async () => { DATA = await api(`/api/series/${encodeURIComponent(SNAME)}`); renderTab(); });
+}
+// 回到页面时接上还在跑的批量任务
+async function resumeBatch() {
+  const js = (await api('/api/jobs').catch(() => ({ jobs: [] }))).jobs || [];
+  for (const j of js.filter(j => j.id.endsWith('_batch') && (j.status === 'running' || j.status === 'pending'))) {
+    const d = await api('/api/jobs/' + j.id).catch(() => null);
+    if (d && d.project_id === 'series:' + SNAME) return watchBatch(j.id);
+  }
 }
 
 async function pollJob(id, box, done) {

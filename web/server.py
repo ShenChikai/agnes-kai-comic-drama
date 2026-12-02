@@ -871,6 +871,58 @@ def api_update_meta(project_id: str):
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2))
     return jsonify({"ok": True})
 
+# ---------------- 批量生成的公用部分（项目页「生成分镜 / 生成视频」和系列页「批量」共用） ----------------
+
+def reset_step(p: pathlib.Path, step: str) -> None:
+    """清掉某一步（storyboard / videos）的进度记录，否则批量生成会以为已经做完而直接跳过。"""
+    cp = generator.Checkpoint(p)
+    for k in [k for k in cp.data if k == step or k.startswith(step + ".")]:
+        cp.data.pop(k, None)
+    cp.path.write_text(json.dumps(cp.data, ensure_ascii=False, indent=2))
+
+
+def project_busy(project_id: str, exclude: str | None = None) -> list[str]:
+    """这个项目上正在跑的任务（含系列批量任务当前处理到的项目）。"""
+    return [j["id"] for j in jobs.values()
+            if j["id"] != exclude and j.get("status") in ("pending", "running")
+            and (j.get("project_id") == project_id or j.get("current_project") == project_id)]
+
+
+def run_storyboard_all(project_id: str, p: pathlib.Path, script: dict, log) -> dict:
+    """在任务线程里生成项目的全部分镜帧（已有的跳过）。"""
+    lock = project_image_lock(project_id)
+    if lock.locked():
+        log(f"⏳ 本项目有其他生图任务在进行，排队等待...")
+    with lock:
+        log(f"🖼️ 开始生成分镜关键帧...")
+        client, rl = get_client_and_rl()
+        meta_path = p / "meta.json"
+        meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
+        style = meta.get("style", "三渲二国风")
+        return generator.generate_storyboard(
+            client, script, style, load_char_manifest(p),
+            p / "storyboard", generator.Checkpoint(p), rl,
+            aspect=project_aspect(meta),
+        )
+
+
+def run_videos_all(p: pathlib.Path, script: dict, job_id: str, log) -> dict:
+    """在任务线程里生成项目的全部视频（已有的跳过），多 Key 并发，工作线程日志记到 job_id 上。"""
+    log(f"📹 开始生成视频...")
+    _, rl = get_client_and_rl()
+    clients = get_video_clients()  # 主 Key + config.json 的 AGNES_API_KEYS_EXTRA，每个 Key 一个工作线程
+    log(f"🔑 使用 {len(clients)} 个 API Key")
+    meta_path = p / "meta.json"
+    meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
+    return generator.generate_videos(
+        clients, script, load_sb_manifest(p),
+        p / "videos", generator.Checkpoint(p), rl,
+        scene_duration=meta.get("scene_duration", 5),
+        style=meta.get("style", "三渲二国风"),
+        thread_init=bind_job_thread(job_id),
+    )
+
+
 @app.route("/api/projects/<project_id>/storyboard/generate-all", methods=["POST"])
 def api_generate_all_storyboard(project_id: str):
     """生成全部分镜帧"""
@@ -882,14 +934,7 @@ def api_generate_all_storyboard(project_id: str):
     if not script:
         return jsonify({"error": "脚本不存在"}), 404
 
-    # 重置 storyboard checkpoint
-    cp = generator.Checkpoint(p)
-    cp.data.pop("storyboard", None)
-    # 也重置各场景的 checkpoint
-    keys_to_remove = [k for k in cp.data if k.startswith("storyboard.")]
-    for k in keys_to_remove:
-        cp.data.pop(k, None)
-    cp.path.write_text(json.dumps(cp.data, ensure_ascii=False, indent=2))
+    reset_step(p, "storyboard")
 
     job_id = f"{project_id}_sb_all_{uuid.uuid4().hex[:6]}"
     jobs[job_id] = {
@@ -907,23 +952,7 @@ def api_generate_all_storyboard(project_id: str):
         def log(msg):
             print(msg, flush=True)  # 经 _JobStdout 带时间戳写入 jobs[job_id]["logs"]
         try:
-            lock = project_image_lock(project_id)
-            if lock.locked():
-                log(f"⏳ 本项目有其他生图任务在进行，排队等待...")
-            with lock:
-                log(f"🖼️ 开始生成分镜关键帧...")
-                client, rl = get_client_and_rl()
-                meta_path = p / "meta.json"
-                meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-                style = meta.get("style", "三渲二国风")
-                char_manifest = load_char_manifest(p)
-                sb_dir = p / "storyboard"
-
-                manifest = generator.generate_storyboard(
-                    client, script, style, char_manifest,
-                    sb_dir, generator.Checkpoint(p), rl,
-                    aspect=project_aspect(meta),
-                )
+            manifest = run_storyboard_all(project_id, p, script, log)
             jobs[job_id]["status"] = "done"
             jobs[job_id]["result"] = manifest
             log(f"✅ 分镜关键帧全部生成完成")
@@ -1035,13 +1064,7 @@ def api_generate_all_videos(project_id: str):
     if not script:
         return jsonify({"error": "脚本不存在"}), 404
 
-    # 重置 videos checkpoint
-    cp = generator.Checkpoint(p)
-    cp.data.pop("videos", None)
-    keys_to_remove = [k for k in cp.data if k.startswith("videos.")]
-    for k in keys_to_remove:
-        cp.data.pop(k, None)
-    cp.path.write_text(json.dumps(cp.data, ensure_ascii=False, indent=2))
+    reset_step(p, "videos")
 
     job_id = f"{project_id}_vid_all_{uuid.uuid4().hex[:6]}"
     jobs[job_id] = {
@@ -1059,24 +1082,7 @@ def api_generate_all_videos(project_id: str):
         def log(msg):
             print(msg, flush=True)  # 经 _JobStdout 带时间戳写入 jobs[job_id]["logs"]
         try:
-            log(f"📹 开始生成视频...")
-            _, rl = get_client_and_rl()
-            clients = get_video_clients()  # 主 Key + config.json 的 AGNES_API_KEYS_EXTRA，每个 Key 一个工作线程
-            log(f"🔑 使用 {len(clients)} 个 API Key")
-            meta_path = p / "meta.json"
-            meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-            scene_duration = meta.get("scene_duration", 5)
-            style = meta.get("style", "三渲二国风")
-            sb_manifest = load_sb_manifest(p)
-            vid_dir = p / "videos"
-
-            manifest = generator.generate_videos(
-                clients, script, sb_manifest,
-                vid_dir, generator.Checkpoint(p), rl,
-                scene_duration=scene_duration,
-                style=style,
-                thread_init=bind_job_thread(job_id),
-            )
+            manifest = run_videos_all(p, script, job_id, log)
             jobs[job_id]["status"] = "done"
             jobs[job_id]["result"] = manifest
             log(f"✅ 全部视频生成完成")
@@ -2407,7 +2413,11 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import series_routes  # noqa: E402
 
 series_routes.register(app, {"SKILL_DIR": SKILL_DIR, "PUBLIC_DIR": PUBLIC_DIR, "jobs": jobs,
-                             "start_job_thread": start_job_thread})
+                             "start_job_thread": start_job_thread,
+                             # 系列页「批量分镜 / 批量视频」：逐集调用和项目页同一套生成逻辑
+                             "validate_project": validate_project, "load_script": load_script,
+                             "reset_step": reset_step, "project_busy": project_busy,
+                             "run_storyboard_all": run_storyboard_all, "run_videos_all": run_videos_all})
 
 
 # ============================================================
