@@ -1161,6 +1161,10 @@ def api_generate_video_scene(project_id: str, sid: str):
                 first_frame=image_input,
                 seconds=generator.scene_seconds(scene, scene_duration),
             )
+            try:  # 一拍二（一顿一顿）的视频自动插帧补成流畅的 24 帧，原片留成 .raw.mp4
+                generator.fix_on_twos(old_vid)
+            except Exception as ex:
+                log(f"⚠️ 一拍二检测失败：{ex}")
 
             # 更新 checkpoint
             cp = generator.Checkpoint(p)

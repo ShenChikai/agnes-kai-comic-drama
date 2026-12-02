@@ -93,6 +93,10 @@ STYLE_PRESETS = {
         # 只写全剧通用的色调，场景专属的颜色写进镜头 visual
         "palette": "高饱和暖色调，奶油、蜜桃、焦糖、暖黄为主，干净明快，色块简洁",
         "quality": "masterpiece, best quality, 3D render, claymation style, plush felt texture, soft subsurface scattering, cute chibi proportions, clean composition, sharp focus, 8K",
+        # 视频不写 claymation / stop-motion：《兜兜大王》第 1 集 S02 被生成成定格动画的「一拍二」，相邻两帧几乎一样，
+        # 实际只有 12 帧/秒的动作，看着一顿一顿的（2026-12-02）。材质交给首帧，视频只要流畅的 3D CG 动画
+        # 只写正面描述：写进提示词的否定词模型照样会看到，「not stop-motion」反而会把定格动画提出来
+        "video_quality": "masterpiece, smooth fluid 3D CG animation like a modern animated feature film, continuous motion on every frame, natural motion blur, soft plush fur, simple cartoon mouth showing only a dark mouth interior and a small pink tongue, teeth hidden behind the lips",
         # negative 是以「avoid: …」拼进正文提示词的，写进去的词模型照样会看到：只留必要的。
         # 不写 panda eyes（角色是动物造型，可能反把熊猫特征引进来）、dark atmosphere / low saturation（夜景会被压成白天）、
         # horror / creepy（本来不会往那画，写了反而提了这个词）
@@ -767,6 +771,41 @@ def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool, n_ite
     return "，".join(parts) + f"{consistency_hint}，{quality_tags}{avoid_hint}"
 
 
+def detect_on_twos(path: pathlib.Path) -> bool:
+    """视频是不是定格动画式的「一拍二」：每个姿势停两帧，相邻帧差值一小一大交替（文件 24 帧，实际动作 12 帧）。"""
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(path), "-vf",
+                        "tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG",
+                        "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    v = [float(x) for x in re.findall(r"YAVG=([0-9.]+)", r.stderr)]
+    if len(v) < 24:
+        return False
+    even, odd = v[0::2], v[1::2]
+    e, o = sum(even) / len(even), sum(odd) / len(odd)
+    near_dup = sum(1 for x in v if x < 0.3)
+    return near_dup > len(v) * 0.3 and max(e, o) > 3 * max(0.01, min(e, o))
+
+
+def fix_on_twos(path: pathlib.Path) -> bool:
+    """检测到一拍二就隔一帧取一帧、再用运动补偿插回 24 帧，音轨不动；原片留成 <镜号>.raw.mp4。
+    《兜兜大王》3D 粘土画风的视频偶尔会被生成成定格动画的动法，看着一顿一顿的（2026-12-02）。"""
+    if not detect_on_twos(path):
+        return False
+    raw = path.with_name(path.stem + ".raw.mp4")
+    tmp = path.with_name(path.stem + ".interp.mp4")
+    r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(path), "-vf",
+                        r"select='not(mod(n\,2))',minterpolate=fps=24:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1",
+                        "-c:v", "libx264", "-crf", "18", "-preset", "medium", "-c:a", "copy", str(tmp)],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode or not tmp.exists():
+        tmp.unlink(missing_ok=True)
+        print(f"  ⚠️ {path.name} 是一拍二，插帧失败，保留原片：{r.stderr[-200:]}")
+        return False
+    path.replace(raw)
+    tmp.replace(path)
+    print(f"  🎞️ {path.name} 是一拍二（一顿一顿的），已插帧补成流畅的 24 帧，原片留在 {raw.name}")
+    return True
+
+
 def build_video_prompt(scene: dict, style_info: dict,
                        characters: list[dict] | None = None) -> str:
     """图生视频提示词（批量 generate_videos 与 server 单镜接口共用）。
@@ -775,7 +814,8 @@ def build_video_prompt(scene: dict, style_info: dict,
     防止视频中角色转身/大动作后服装发型漂移（视频模型只看首帧，看不到角色卡）。
     v2 剧本：motion（按秒节拍的实时动作）+ lines（os 画外内心独白 / dialogue 开口对白 / shout 喝声）。
     """
-    quality_tags = style_info.get("quality", "cinematic quality")
+    # 视频可以有自己的一套质量词：出图用的「claymation」会让视频学定格动画「一拍二」，每个姿势停两帧
+    quality_tags = style_info.get("video_quality") or style_info.get("quality", "cinematic quality")
     v2 = bool(scene.get("motion"))
     action = scene.get("motion") or scene.get("action", "")
     visual = scene.get('visual', '')
@@ -1029,6 +1069,10 @@ def _generate_videos_workers(clients: list, script: dict, sb_manifest: dict,
                     first_frame=image_input,
                     seconds=scene_seconds(scene, scene_duration),
                 )
+                try:
+                    fix_on_twos(out_path)
+                except Exception as ex:  # 插帧只是补救，出错不影响这一镜
+                    print(f"  ⚠️ {sid} 一拍二检测失败：{ex}")
                 with lock:
                     manifest[sid] = str(out_path)
                     cp.data[f"videos.{sid}"] = "done"
