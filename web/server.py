@@ -1329,14 +1329,56 @@ def api_delete_scene(project_id: str, sid: str):
     if not script:
         return jsonify({"error": "脚本不存在"}), 404
 
+    removed = [s for s in script.get("scenes", []) if s["id"] == sid]
     script["scenes"] = [s for s in script.get("scenes", []) if s["id"] != sid]
     save_script(p, script)
 
-    # 清理关联文件
-    (p / "storyboard" / f"{sid}.png").unlink(missing_ok=True)
-    (p / "videos" / f"{sid}.mp4").unlink(missing_ok=True)
+    # 不真删：镜头数据、分镜图、视频一起挪进 _deleted/<时间>_<镜号>/，点错了还能拿回来
+    dest = p / "_deleted" / f"{time.strftime('%Y%m%d_%H%M%S')}_{sid}"
+    dest.mkdir(parents=True, exist_ok=True)
+    if removed:
+        (dest / "scene.json").write_text(json.dumps(removed[0], ensure_ascii=False, indent=2), encoding="utf-8")
+    for f in (p / "storyboard" / f"{sid}.png", p / "videos" / f"{sid}.mp4"):
+        if f.exists():
+            shutil.move(str(f), str(dest / f.name))
 
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "backup": str(dest.relative_to(p)).replace("\\", "/")})
+
+
+# 一键清空：批量生成会跳过已经存在的分镜/视频，要整批重出就得先清空。
+# 不真删，挪进 <目录>_old/<时间>/，点错了还能拿回来。
+CLEAR_TARGETS = {
+    "storyboard": ("storyboard", ("*.png", "manifest.json")),
+    "videos": ("videos", ("*.mp4",)),
+}
+
+
+@app.route("/api/projects/<project_id>/<kind>/clear", methods=["POST"])
+def api_clear_outputs(project_id: str, kind: str):
+    """把项目的全部分镜帧（kind=storyboard）或全部视频（kind=videos）挪到 *_old/<时间>/，并重置对应进度。"""
+    if kind not in CLEAR_TARGETS:
+        return jsonify({"error": "只能清空 storyboard 或 videos"}), 400
+    p = validate_project(project_id)
+    if not p:
+        return jsonify({"error": "项目不存在"}), 404
+    if project_busy(project_id):  # 正在生成时挪走文件，视频会找不到首帧、新出的图也会被一起挪走
+        return jsonify({"error": "这个项目还有任务在跑，等它结束再清空"}), 409
+
+    sub, patterns = CLEAR_TARGETS[kind]
+    src = p / sub
+    files = sorted({f for pat in patterns for f in src.glob(pat) if f.is_file()}) if src.exists() else []
+    dest = None
+    if files:
+        dest = p / f"{sub}_old" / time.strftime("%Y%m%d_%H%M%S")
+        dest.mkdir(parents=True, exist_ok=True)
+        for f in files:
+            shutil.move(str(f), str(dest / f.name))
+
+    reset_step(p, kind)  # 不然「生成分镜 / 生成视频」会以为已经做完而直接跳过
+
+    moved = [f.name for f in files if f.name != "manifest.json"]
+    return jsonify({"ok": True, "moved": len(moved),
+                    "backup": str(dest.relative_to(p)).replace("\\", "/") if dest else None})
 
 
 # ============================================================
