@@ -144,6 +144,14 @@ def register(app, ctx: dict):
         resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         return resp
 
+    @app.route("/pipeline.html")
+    def pipeline_page():
+        """制作流程图（public/pipeline.html）：十站流水线，每站喂什么提示词、产出什么文件、过什么检查。"""
+        data = (PUBLIC_DIR / "pipeline.html").read_bytes()
+        resp = Response(data, mimetype="text/html; charset=utf-8")
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        return resp
+
     @app.route("/api/series-files/<name>/<path:fp>")
     def series_file(name, fp):
         d = series_dir(name)
