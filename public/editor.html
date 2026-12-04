@@ -101,6 +101,26 @@ header .spacer{flex:1}
 .track.a1 .track-head{background:rgba(240,158,92,.11);box-shadow:inset 3px 0 0 rgba(240,158,92,.5)}
 .track.a2 .track-head{background:rgba(46,204,143,.11);box-shadow:inset 3px 0 0 rgba(46,204,143,.5)}
 .track.a3 .track-head{background:rgba(169,155,255,.13);box-shadow:inset 3px 0 0 rgba(169,155,255,.55)}
+.track.nar .track-head{background:rgba(255,120,160,.11);box-shadow:inset 3px 0 0 rgba(255,120,160,.55)}
+.nar-body{position:relative}
+.nar-clip{position:absolute;top:3px;bottom:3px;border-radius:5px;overflow:hidden;cursor:grab;user-select:none;
+  background:rgba(255,120,160,.22);border:1px solid rgba(255,120,160,.55)}
+.nar-clip.sel{border-color:#fff;box-shadow:0 0 0 1px #fff}
+.nar-clip.disabled{opacity:.35}
+.nar-clip span{position:absolute;left:6px;right:4px;top:5px;font-size:9px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 2px #000}
+.nar-panel{display:none;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px 14px;flex-direction:column;gap:8px}
+.nar-panel.show{display:flex}
+.nar-panel textarea,.nar-panel input[type=text],.nar-panel input[type=number]{background:var(--surface-1);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text-primary);padding:6px 8px;font-size:12px}
+.nar-panel textarea{width:100%;resize:vertical;min-height:44px}
+.nar-row{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;font-size:11px;color:var(--text-secondary)}
+.nar-row label{display:flex;flex-direction:column;gap:3px}
+.sub-line{position:absolute;top:3px;bottom:3px;border-radius:5px;overflow:hidden;cursor:grab;user-select:none;
+  background:rgba(224,193,74,.20);border:1px solid rgba(224,193,74,.55)}
+.sub-line.sel{border-color:#fff;box-shadow:0 0 0 1px #fff}
+.sub-line.disabled{opacity:.35}
+.sub-line span{position:absolute;left:8px;right:8px;top:5px;font-size:9px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 2px #000}
+.sub-line i{position:absolute;top:0;bottom:0;width:6px;cursor:ew-resize;background:rgba(224,193,74,.7)}
+.sub-line i.l{left:0}.sub-line i.r{right:0}
 .track.sub .track-head{background:rgba(241,196,15,.09);box-shadow:inset 3px 0 0 rgba(241,196,15,.45)}
 .sub-clip{position:relative;flex-shrink:0;margin:0 1px;height:100%;border-radius:5px;overflow:hidden;cursor:pointer;
   background-image:repeating-linear-gradient(90deg,rgba(224,193,74,.07) 0 2px,transparent 2px 5px);
@@ -181,6 +201,11 @@ body.nav-collapsed .loading{left:66px}
 .pv-vwrap.portrait video{width:auto;height:320px;max-height:none}
 .pv-vwrap.portrait .pv-cap span{font-size:11px}
 .pv-cap{position:absolute;left:0;right:0;bottom:8px;z-index:2;display:flex;flex-direction:column;align-items:center;gap:3px;padding:0 10px;pointer-events:none}
+.pv-over{position:absolute;inset:0;z-index:2;pointer-events:none;overflow:hidden}
+.pv-intro{position:absolute;top:10%;display:flex;gap:.9em;color:#fff;font-family:KaiTi,STKaiti,serif;text-shadow:1px 1px 3px #000,0 0 2px #000;line-height:1.1;writing-mode:horizontal-tb}
+.pv-intro b,.pv-intro em{writing-mode:vertical-rl;text-orientation:upright;font-style:normal;font-weight:400;white-space:nowrap}
+.pv-intro em{padding-top:.4em}
+.pv-shotcap{position:absolute;left:0;right:0;top:72%;text-align:center;color:#fff;text-shadow:2px 2px 3px #000}
 .pv-cap span{background:rgba(0,0,0,.66);color:#fff;font-size:13px;line-height:1.45;padding:3px 10px;border-radius:var(--radius-sm);text-shadow:0 1px 2px #000;max-width:100%;text-align:center}
 
 /* ---- AI 剪辑助手浮窗 ---- */
@@ -285,6 +310,7 @@ body.nav-collapsed .loading{left:66px}
   <div id="preview" class="preview">
     <div class="pv-vwrap">
       <video id="pvVideo" class="pv-video" controls preload="metadata"></video>
+      <div class="pv-over" id="pvOver"></div>
       <div class="pv-cap" id="pvCap"></div>
     </div>
     <div class="pv-right">
@@ -293,6 +319,42 @@ body.nav-collapsed .loading{left:66px}
         <button class="btn-ghost btn-small" id="pvPlay" onclick="playPreview()">▶ 预览整片</button>
         <button class="btn-ghost btn-small" onclick="stopPreview(true)">⏹ 停止</button>
         <span class="pv-time">已播 <b id="pvTime">0.0</b>s / 共 <b id="pvTotal">0.0</b>s</span>
+      </div>
+      <!-- 旁白面板：点旁白轨的片段或「设置」时显示 -->
+      <div id="narPanel" class="nar-panel">
+        <div class="nar-row"><b id="narTitle">🗣 旁白</b><span class="grow" style="flex:1"></span><button class="btn-ghost btn-small" onclick="closeNarPanel()">关闭</button></div>
+        <div id="narLine">
+          <textarea id="narText" maxlength="200" onchange="narSetItem('text',this.value)"></textarea>
+          <div class="nar-row">
+            <label>从本镜第几秒开始（空=自动）<input type="number" id="narOffset" step="0.1" min="0" style="width:110px" onchange="narSetItem('offset',this.value)"></label>
+            <label style="flex-direction:row;align-items:center"><input type="checkbox" id="narEn" onchange="narSetItem('enabled',this.checked)"> 启用这句</label>
+            <button class="btn-ghost btn-small" onclick="narPlayLine()">▶ 试听</button>
+            <button class="btn-ghost btn-small" onclick="narRestore()">恢复剧本原样</button>
+          </div>
+        </div>
+        <div class="nar-row">
+          <label>voice（全片）<input type="text" id="narVoice" list="narVoices" style="width:190px" onchange="narSetSetting('voice',this.value)"></label>
+          <label>rate<input type="text" id="narRate" style="width:70px" onchange="narSetSetting('rate',this.value)"></label>
+          <label>pitch<input type="text" id="narPitch" style="width:70px" onchange="narSetSetting('pitch',this.value)"></label>
+        </div>
+        <datalist id="narVoices">
+          <option value="zh-CN-YunjianNeural">男 · 浑厚</option><option value="zh-CN-YunyangNeural">男 · 播音</option>
+          <option value="zh-CN-YunxiNeural">男 · 青年</option><option value="zh-CN-YunxiaNeural">男 · 少年</option>
+          <option value="zh-CN-XiaoxiaoNeural">女 · 知性</option><option value="zh-CN-XiaoyiNeural">女 · 活泼</option>
+        </datalist>
+        <div class="hint" id="narStatus">时间线上左右拖动片段可改开始时间，拖到别的镜头上就挂到那一镜。改动自动保存，「拼接成片」也用同一份。</div>
+      </div>
+      <!-- 字幕时间面板：点字幕轨上的一条时显示 -->
+      <div id="subPanel" class="nar-panel">
+        <div class="nar-row"><b id="subTitle">🗨 字幕</b><span style="flex:1"></span><button class="btn-ghost btn-small" onclick="closeSubPanel()">关闭</button></div>
+        <div id="subText" style="font-size:13px"></div>
+        <div class="nar-row">
+          <label>开始（本镜第几秒）<input type="number" id="subStart" step="0.1" style="width:110px" onchange="subSetTime('start',this.value)"></label>
+          <label>结束（本镜第几秒）<input type="number" id="subEnd" step="0.1" style="width:110px" onchange="subSetTime('end',this.value)"></label>
+          <button class="btn-ghost btn-small" onclick="subRestore()">恢复自动对时</button>
+          <button class="btn-ghost btn-small" onclick="openSubEditor(subCur().origin)">改文字 / 整镜开关</button>
+        </div>
+        <div class="hint" id="subStatus">时间线上拖中间整条移动，拖两端改开始/结束时间。改动自动保存。</div>
       </div>
       <!-- 片段检查面板：合并进预览区（2026-12-01），选中片段时显示，监视器同时跳到该片段 -->
       <div id="inspector" class="inspector">
@@ -416,6 +478,8 @@ let selectedTrack=null; // 轨道头部选中的轨道 key：video / tts / ambie
 let pv={playing:false,segs:[],subSegs:[],idx:0,curT:0,raf:0,total:0};
 let pvAudioPool={}; // 预览音频池：key 为 `${track}-${sid}`（音乐为 'music'），值为 Audio 对象
 let subAll=true, subOff=new Set();
+let narr={settings:null,items:[],defaults:null}, narSel=null, narAudio={};
+let subs=[], subSel=null;
 
 function qs(n){return new URLSearchParams(location.search).get(n);}
 async function api(path,opts={}){
@@ -465,10 +529,14 @@ async function selectProject(id){
     document.getElementById('preview').classList.add('show');
     pv.segs=[];pv.idx=0;pv.curT=0;
     subAll=true;subOff=new Set();
+    closeNarPanel();narr={settings:null,items:[],defaults:null};
     renderTimeline();
     bindPreviewVideo();
     primePreview();
     loadTransition();
+    closeSubPanel();subs=[];
+    loadNarration();
+    loadSubtitles();
   }catch(e){alert('加载场景失败：'+e.message);}
   finally{hideLoading();}
 }
@@ -622,29 +690,9 @@ function renderTimeline(){
   }
   html+=`</div></div>`;
 
-  // 字幕轨（与视频轨逐镜对齐：遍历全部镜头，无对白处留占位）
-  const hasSub=order.some(sid=>((origScenes.find(x=>x.sid===sid)||{}).dialogue||[]).length);
-  html+=`<div class="track sub"><div class="track-head ${selectedTrack==='sub'?'sel':''}" onclick="selectTrack('sub')"><div class="nm">🗨 字幕</div><div class="ctl" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()"><button class="${subAll?'on':''}" title="全部字幕显隐" onclick="toggleSubAll()">CC</button></div></div><div class="track-body">`;
-  if(hasSub){
-    order.forEach(sid=>{
-      const s=origScenes.find(x=>x.sid===sid)||{};
-      const e=sState[sid];
-      const w=Math.max(4,(e.out-e.in)/spd(sid)*pps);
-      const dlg=(s.dialogue||[]);
-      const txt=dlg.map(d=>(d.text||'')).filter(Boolean).join(' · ');
-      if(!dlg.length){
-        html+=`<div class="sub-clip spacer" style="width:${w}px"></div>`;
-      }else{
-        const off=!subAll||subOff.has(sid);
-        html+=`<div class="sub-clip ${off?'disabled':''}" style="width:${w}px" title="${txt.replace(/"/g,'')}" onclick="openSubEditor('${sid}')">
-          <span class="sub-txt">${txt}</span>
-        </div>`;
-      }
-    });
-  }else{
-    html+=`<span class="hint">本片无对白字幕</span>`;
-  }
-  html+=`</div></div>`;
+  html+=narTrackHtml();
+
+  html+=subTrackHtml();
 
   inner.innerHTML=html;
   drawWaveforms();
@@ -683,7 +731,7 @@ function startTrim(e,track,sid,edge){
   document.addEventListener('mousemove',mv);document.addEventListener('mouseup',up);
 }
 
-function selClip(track,sid){sel={track,sid};renderTimeline();renderInspector();if(sid&&!pv.playing)seekToSid(sid);}
+function selClip(track,sid){closeNarPanel();closeSubPanel();sel={track,sid};renderTimeline();renderInspector();if(sid&&!pv.playing)seekToSid(sid);}
 // 监视器定位到某个镜头的开头（检查面板合进预览区后，用大监视器代替面板里的小视频框）
 function seekToSid(sid){
   let segs=pv.segs;if(!segs.length)segs=buildPreviewSegs();
@@ -804,6 +852,7 @@ function selectTrack(key){
 }
 function setVol(key,v){
   if(!tracksCfg[key])return;tracksCfg[key].volume=parseFloat(v);
+  if(key==='narration'&&narr.settings){narr.settings.volume=parseFloat(v);narSaveSoon();}
   const el=document.getElementById('vol_'+key);if(el)el.textContent=Math.round(v*100);
   // 正在播的声音立即跟着变（HTML Audio 的 volume 上限是 1，拉条到 1.5 时预览封顶为 1，导出仍按设定值放大）
   for(const k in pvAudioPool){
@@ -867,6 +916,7 @@ async function saveSubEditor(){
     if(s)s.dialogue=dialogue;
     if(visible)subOff.delete(seSid);else subOff.add(seSid);
     closeSubEditor();
+    await subSave();
     renderTimeline();
     updateCaption(pvGlobalT());
   }catch(e){alert('保存失败：'+e.message);}
@@ -877,24 +927,31 @@ function pvGlobalT(){
   if(!seg)return null;
   return segGT(seg,pv.curT);
 }
-// 按全局时间查字幕轨（字幕独立，溢出也照常覆盖）
+// 当前时刻该显示的字幕（和导出用的是同一份逐条时间）
+// 人物出场竖排字幕和镜头字幕：成片里由拼片画上去，这里按同样的位置和时段模拟（样子近似，不逐像素一致）
+function updateOverlay(gt){
+  const el=document.getElementById('pvOver');if(!el)return;
+  let html='';
+  const seg=gt==null?null:narSegs().find(s=>gt>=s.start&&gt<s.start+s.dur);
+  if(seg){
+    const s=origScenes.find(x=>x.sid===seg.sid)||{},t=gt-seg.start,h=el.clientHeight||190;
+    const hold=Math.min(Math.max(seg.dur,2.5)-0.6,3.8);
+    if(t>=0.3&&t<hold+0.5)(s.intros||[]).forEach(it=>{
+      const cols=(it.cols||[]).flatMap(c=>c.replace(/[「」『』“”]/g,'').split(/[，,、]/)).filter(x=>x.trim());
+      const parts=[`<b style="font-size:${h/11}px">${escHtml(it.name)}</b>`].concat(cols.map(c=>`<em style="font-size:${h/22}px">${escHtml(c)}</em>`));
+      const left=it.side==='left';
+      if(!left)parts.reverse();  // 名字总在最靠画面边缘的一列
+      html+=`<div class="pv-intro" style="${left?'left':'right'}:6%">${parts.join('')}</div>`;
+    });
+    if(s.caption&&t>=0.4&&t<Math.max(seg.dur,2)-0.2)html+=`<div class="pv-shotcap" style="font-size:${h/16}px">${escHtml(s.caption)}</div>`;
+  }
+  if(el.innerHTML!==html)el.innerHTML=html;
+}
 function updateCaption(gt){
+  updateOverlay(gt);
   const el=document.getElementById('pvCap');if(!el)return;
-  if(gt==null){el.innerHTML='';return;}
-  const sub=pv.subSegs.find(s=>gt>=s.startX/pps && gt<(s.startX/pps+s.dur))
-          || pv.subSegs.find(s=>gt>=s.startX/pps);
-  if(!sub){el.innerHTML='';return;}
-  const on=subAll&&!subOff.has(sub.sid)&&sub.enabled&&sub.dlg.length;
-  if(!on){el.innerHTML='';return;}
-  // 一次只显示当前这一句：按字数把本镜时长按比例分给各句（台词按固定语速铺满整镜，字数占比≈说话时间占比）。
-  // 以前是整镜所有台词用「/」拼成一条一直挂着。导出成片的 SRT 本来就是逐句、按人声检测对时（run._generate_srt_for_timeline）。
-  const texts=sub.dlg.map(d=>(d.text||'')).filter(Boolean);
-  const w=texts.map(t=>Math.max(1,t.replace(/[，。！？、…—「」：；,.!?\s]/g,'').length));
-  const total=w.reduce((a,b)=>a+b,0);
-  const frac=Math.min(0.999,Math.max(0,(gt-sub.startX/pps)/(sub.dur||1)));
-  let acc=0,i=0;
-  for(;i<w.length;i++){acc+=w[i]/total;if(frac<acc)break;}
-  el.innerHTML=`<span>${texts[Math.min(i,texts.length-1)]}</span>`;
+  if(gt==null||!subAll){el.innerHTML='';return;}
+  el.innerHTML=subLayout().filter(x=>!x.off&&gt>=x.t0&&gt<x.t1).map(x=>`<span>${escHtml(x.it.text)}</span>`).join('');
 }
 
 // ---- 项目选择 ----
@@ -1031,6 +1088,7 @@ function buildAudioTracks(){
   return {
     tts:{enabled:en('tts'),volume:tracksCfg.tts?tracksCfg.tts.volume:1.0},
     ambient:{enabled:en('ambient'),volume:tracksCfg.ambient?tracksCfg.ambient.volume:0.32},
+    narration:{enabled:tracksCfg.narration?en('narration'):true,volume:narr.settings?narr.settings.volume:1},
     music:{enabled:en('music')&&!!m.filename,volume:m.volume!=null?m.volume:0.5,path:m.filename?('music/'+m.filename):null},
   };
 }
@@ -1045,6 +1103,7 @@ async function exportEdit(){
   const btn=document.getElementById('exportBtn');btn.disabled=true;
   const edits=order.map(sid=>({sid,in:r2(vState[sid].in),out:r2(vState[sid].out),enabled:vState[sid].enabled,speed:spd(sid)}));
   const subDis=order.filter(sid=>{const s=origScenes.find(x=>x.sid===sid)||{};return (s.dialogue||[]).length>0&&(!subAll||subOff.has(sid));});
+  try{await narSaveNow();await _subSaving;}catch(e){btn.disabled=false;alert('旁白或字幕没保存上，先别导出：'+e.message);return;}
   const body={edits,audio_tracks:buildAudioTracks(),audio_clips:buildAudioClips(),subtitle_disabled:subDis,transition:transitionSec};
   try{
     const data=await api(`/api/projects/${pid}/edit/render`,{method:'POST',body});
@@ -1158,6 +1217,7 @@ function stopSegAudios(){
   }
 }
 function stopAllPvAudio(){
+  narStopAll();
   for(const k in pvAudioPool){try{pvAudioPool[k].pause();}catch(e){}delete pvAudioPool[k];}
 }
 // 音乐整轨播放：跟随全局预览时间，从 mState.in 开始，到 mState.out（>0 时）结束
@@ -1206,6 +1266,7 @@ function playPreview(){
 }
 function loadSeg(i,fromT){
   const seg=pv.segs[i];if(!seg)return;
+  if(fromT!=null&&fromT!==seg.in)narStopAll();  // 拖动定位后旁白从新位置重新对齐
   pv.idx=i;pv.curT=fromT!=null?fromT:seg.in;
   // 高亮当前播放的片段
   document.querySelectorAll('.clip.playing,.audio-clip.playing').forEach(el=>el.classList.remove('playing'));
@@ -1276,6 +1337,7 @@ function pvTick(){
   pv.curT=t;
   const gt=segGT(seg,t);
   updateCaption(gt);
+  narSync(gt);
   if(t>=seg.out-0.04){
     if(pv.idx+1<pv.segs.length){loadSeg(pv.idx+1,pv.segs[pv.idx+1].in);}
     else{stopPreview(true);return;}
@@ -1344,6 +1406,270 @@ function scrub(e){
     const v=document.getElementById('pvVideo');
     if(target.hasVideo){v.src=API+(origScenes.find(x=>x.sid===target.sid)||{}).video_url;v.onloadedmetadata=()=>{try{v.currentTime=local;}catch(e){}};}
   }
+}
+
+// ---- 字幕轨（逐条时间） ----
+async function loadSubtitles(){
+  const forPid=pid;
+  try{
+    const d=await api(`/api/projects/${pid}/edit/subtitles`);
+    if(pid!==forPid)return;
+    subs=d.items;renderTimeline();renderSubPanel();
+  }catch(e){console.warn('字幕载入失败',e);}
+}
+let _subSaving=Promise.resolve();
+function subSave(){
+  _subSaving=_subSaving.catch(()=>{}).then(async()=>{
+    const status=document.getElementById('subStatus');
+    try{
+      const d=await api(`/api/projects/${pid}/edit/subtitles`,{method:'PUT',body:{items:subs}});
+      subs=d.items;renderTimeline();renderSubPanel();status.textContent='✅ 已保存';
+    }catch(e){status.textContent='❌ 没保存上：'+e.message;throw e;}
+  });
+  return _subSaving;
+}
+// 每条字幕在时间轴上的起止秒
+function subLayout(){
+  const segs=narSegs(),by={};segs.forEach(s=>by[s.sid]=s);
+  const total=segs.reduce((a,s)=>a+s.dur,0);
+  return subs.filter(it=>by[it.sid]).map(it=>{
+    const s=by[it.sid];
+    const t0=Math.max(0,s.start+(it.start-s.in)/s.speed),t1=Math.min(total,s.start+(it.end-s.in)/s.speed);
+    return {it,t0,t1,off:it.hidden||!subAll||subOff.has(it.origin)||!s.enabled};
+  }).filter(x=>x.t1>x.t0);
+}
+// 时间轴上的起止秒 → 挂到开始时刻所在的镜头
+function subPlace(it,t0,t1){
+  const segs=narSegs();
+  const s=segs.find(x=>t0>=x.start&&t0<x.start+x.dur)||segs[segs.length-1];
+  it.sid=s.sid;it.auto=false;
+  it.start=Math.round((s.in+(t0-s.start)*s.speed)*100)/100;
+  it.end=Math.round((s.in+(t1-s.start)*s.speed)*100)/100;
+}
+function subTrackHtml(){
+  let h=`<div class="track sub"><div class="track-head ${selectedTrack==='sub'?'sel':''}" onclick="selectTrack('sub')"><div class="nm">🗨 字幕</div><div class="ctl" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()"><button class="${subAll?'on':''}" title="全部字幕显隐" onclick="toggleSubAll()">CC</button></div></div><div class="track-body nar-body">`;
+  if(!subs.length)h+=`<span class="hint">本片无对白字幕</span>`;
+  subLayout().forEach(x=>{
+    h+=`<div class="sub-line ${x.off?'disabled':''} ${subSel===x.it.key?'sel':''}" style="left:${x.t0*pps}px;width:${Math.max(14,(x.t1-x.t0)*pps)}px" title="${escHtml(x.it.text)}" onmousedown="subDrag(event,'${x.it.key}','move')">
+      <span>${escHtml(x.it.text)}</span><i class="l" onmousedown="subDrag(event,'${x.it.key}','l')"></i><i class="r" onmousedown="subDrag(event,'${x.it.key}','r')"></i></div>`;
+  });
+  return h+`</div></div>`;
+}
+function subDrag(e,key,mode){
+  e.preventDefault();e.stopPropagation();
+  const x0=e.clientX,from=subLayout().find(x=>x.it.key===key);if(!from)return;
+  let moved=false;
+  function mv(ev){
+    const dx=ev.clientX-x0;if(!moved&&Math.abs(dx)<3)return;moved=true;
+    const it=subs.find(i=>i.key===key);if(!it)return;
+    const total=narSegs().reduce((a,s)=>a+s.dur,0),d=dx/pps,len=from.t1-from.t0;
+    let t0=from.t0,t1=from.t1;
+    if(mode==='l')t0=Math.min(t1-0.2,Math.max(0,t0+d));
+    else if(mode==='r')t1=Math.max(t0+0.2,Math.min(total,t1+d));
+    else{t0=Math.min(Math.max(0,total-len),Math.max(0,t0+d));t1=t0+len;}
+    subPlace(it,t0,t1);renderTimeline();renderSubPanel();updateCaption(pvGlobalT());
+  }
+  function up(){
+    document.removeEventListener('mousemove',mv);document.removeEventListener('mouseup',up);
+    openSubPanel(key);
+    if(moved)subSave().catch(()=>{});
+    else if(!pv.playing)seekToSid(from.it.sid);
+  }
+  document.addEventListener('mousemove',mv);document.addEventListener('mouseup',up);
+}
+function subCur(){return subs.find(i=>i.key===subSel);}
+function openSubPanel(key){
+  closeNarPanel();subSel=key;sel=null;
+  document.getElementById('inspector').classList.remove('show');
+  document.getElementById('subPanel').classList.add('show');
+  renderSubPanel();renderTimeline();
+}
+function closeSubPanel(){subSel=null;const p=document.getElementById('subPanel');if(p)p.classList.remove('show');}
+function renderSubPanel(){
+  const p=document.getElementById('subPanel'),it=subCur();
+  if(!p||!p.classList.contains('show'))return;
+  if(!it){closeSubPanel();return;}
+  document.getElementById('subTitle').textContent=`🗨 字幕 · ${it.sid}${it.narration?'（旁白）':''}${it.auto?' · 自动对时':' · 手动'}`;
+  document.getElementById('subText').textContent=it.text;
+  const set=(id,v)=>{const el=document.getElementById(id);if(document.activeElement!==el)el.value=v;};
+  set('subStart',it.start);set('subEnd',it.end);
+}
+function subSetTime(field,v){
+  const it=subCur(),n=parseFloat(v);if(!it||isNaN(n))return;
+  if(field==='start'){it.start=n;if(it.end<n+0.2)it.end=Math.round((n+0.2)*100)/100;}
+  else it.end=Math.max(n,it.start+0.2);
+  it.auto=false;renderTimeline();renderSubPanel();subSave().catch(()=>{});
+}
+function subRestore(){
+  const it=subCur();if(!it)return;
+  it.auto=true;subSave().catch(()=>{});
+}
+
+// ---- 旁白轨 ----
+async function loadNarration(){
+  const forPid=pid;
+  try{
+    const d=await api(`/api/projects/${pid}/edit/narration`);
+    if(pid!==forPid)return;
+    narApply(d);
+  }catch(e){console.warn('旁白载入失败',e);}  // 服务端没重启时接口还不存在
+}
+function narApply(d){
+  narr={settings:d.settings,items:d.items,defaults:d.defaults};
+  const prev=tracksCfg.narration;
+  tracksCfg.narration={label:'🗣 旁白',available:d.items.length>0,enabled:prev?prev.enabled:true,volume:d.settings.volume};
+  renderTimeline();renderNarPanel();
+}
+// 每个保留镜头在时间轴上的开始秒（与视频轨同一套算法）
+function narSegs(){
+  let acc=0;const out=[];
+  order.forEach(sid=>{
+    const e=vState[sid],od=(origScenes.find(x=>x.sid===sid)||{}).duration||5;
+    const o=e.out>0?e.out:od,speed=spd(sid),dur=Math.max(0,o-e.in)/speed;
+    out.push({sid,start:acc,dur,in:e.in,speed,enabled:e.enabled});acc+=dur;
+  });
+  return out;
+}
+// 每句在时间轴上的位置；自动模式的算法和导出一致（镜头开头 0.3 秒，同镜多句依次接上）
+function narLayout(){
+  const out=[];
+  narSegs().forEach((seg,i)=>{
+    let auto=i?0.3:0.15;
+    narr.items.forEach(it=>{
+      if(it.sid!==seg.sid)return;
+      const dur=it.duration||Math.max(1,it.text.length/3.5);
+      const at=(it.offset==null)?auto:Math.max(0,it.offset-seg.in)/seg.speed;
+      if(it.enabled)auto=Math.max(auto,at+dur+0.2);
+      out.push({it,seg,at,start:seg.start+at,dur});
+    });
+  });
+  return out;
+}
+function narTrackHtml(){
+  const cfg=tracksCfg&&tracksCfg.narration;if(!cfg)return '';
+  const en=effEnabled('narration');
+  let h=`<div class="track nar"><div class="track-head ${selectedTrack==='narration'?'sel':''}" onclick="selectTrack('narration')"><div class="nm"><span>${cfg.label}</span>`;
+  if(cfg.available)h+=`<span class="volrow" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()"><input type="range" min="0" max="2" step="0.05" value="${cfg.volume}" oninput="setVol('narration',this.value)" title="旁白音量"><span class="vol" id="vol_narration">${Math.round(cfg.volume*100)}</span></span>`;
+  h+=`</div><div class="ctl" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()">`;
+  if(cfg.available){
+    h+=`<button class="${en?'on':''}" title="静音（只影响本次导出）" onclick="toggleMute('narration')">M</button>`;
+    h+=`<button class="solo ${solo.has('narration')?'on':''}" title="独奏" onclick="toggleSolo('narration')">S</button>`;
+    h+=`<button class="swap" title="声音、语速、音调" onclick="openNarPanel(null)">设</button>`;
+  }else h+=`<span class="hint">本集剧本没有旁白</span>`;
+  h+=`</div></div><div class="track-body nar-body">`;
+  narLayout().forEach(x=>{
+    const off=!en||!x.it.enabled||!x.seg.enabled;
+    h+=`<div class="nar-clip ${off?'disabled':''} ${narSel===x.it.key?'sel':''}" style="left:${x.start*pps}px;width:${Math.max(12,x.dur*pps)}px" title="${escHtml(x.it.sid+' · '+x.it.text)}" onmousedown="narDrag(event,'${x.it.key}')"><span>${escHtml(x.it.text)}</span></div>`;
+  });
+  return h+`</div></div>`;
+}
+// 拖动改开始时间；松手没挪过就当点击
+function narDrag(e,key){
+  e.preventDefault();e.stopPropagation();
+  const x0=e.clientX,item=narr.items.find(i=>i.key===key);
+  const from=narLayout().find(x=>x.it.key===key);if(!item||!from)return;
+  let moved=false;
+  function mv(ev){
+    const dx=ev.clientX-x0;if(!moved&&Math.abs(dx)<3)return;moved=true;
+    const segs=narSegs(),total=segs.reduce((a,s)=>a+s.dur,0);
+    const gt=Math.min(Math.max(0,total-0.1),Math.max(0,from.start+dx/pps));
+    const seg=segs.find(s=>gt>=s.start&&gt<s.start+s.dur)||segs[segs.length-1];
+    item.sid=seg.sid;item.offset=Math.round((seg.in+(gt-seg.start)*seg.speed)*100)/100;
+    renderTimeline();renderNarPanel();
+  }
+  function up(){
+    document.removeEventListener('mousemove',mv);document.removeEventListener('mouseup',up);
+    if(moved){narStopAll();narSaveSoon();}
+    openNarPanel(key);
+    if(!moved&&!pv.playing)seekToSid(item.sid);
+  }
+  document.addEventListener('mousemove',mv);document.addEventListener('mouseup',up);
+}
+function openNarPanel(key){
+  closeSubPanel();narSel=key;sel=null;
+  document.getElementById('inspector').classList.remove('show');
+  document.getElementById('narPanel').classList.add('show');
+  renderNarPanel();renderTimeline();
+}
+function closeNarPanel(){narSel=null;const p=document.getElementById('narPanel');if(p)p.classList.remove('show');}
+function renderNarPanel(){
+  const p=document.getElementById('narPanel');
+  if(!p||!p.classList.contains('show')||!narr.settings)return;
+  const it=narr.items.find(i=>i.key===narSel);
+  document.getElementById('narLine').style.display=it?'':'none';
+  document.getElementById('narTitle').textContent=it?`🗣 旁白 · ${it.sid}`:'🗣 旁白设置';
+  const set=(id,v)=>{const el=document.getElementById(id);if(document.activeElement!==el)el.value=v;};
+  if(it){
+    set('narText',it.text);set('narOffset',it.offset==null?'':it.offset);
+    document.getElementById('narEn').checked=it.enabled;
+  }
+  set('narVoice',narr.settings.voice);set('narRate',narr.settings.rate);set('narPitch',narr.settings.pitch);
+}
+function narSetItem(field,v){
+  const it=narr.items.find(i=>i.key===narSel);if(!it)return;
+  if(field==='text'){it.text=v.trim()||it.script_text;it.duration=null;it.url=null;}
+  else if(field==='offset'){const n=parseFloat(v);it.offset=isNaN(n)?null:Math.max(0,n);}
+  else it.enabled=!!v;
+  narStopAll();renderTimeline();renderNarPanel();narSaveSoon();
+}
+function narRestore(){
+  const it=narr.items.find(i=>i.key===narSel);if(!it)return;
+  it.text=it.script_text;it.sid=it.key.split('#')[0];it.offset=null;it.enabled=true;it.url=null;it.duration=null;
+  narStopAll();renderTimeline();renderNarPanel();narSaveSoon();
+}
+function narSetSetting(field,v){
+  v=v.trim();
+  const ok={voice:/^[a-z]{2,3}-[A-Z]{2}(-[A-Za-z]+)*-[A-Za-z]+Neural$/,rate:/^[+-]\d{1,3}%$/,pitch:/^[+-]\d{1,3}Hz$/}[field];
+  if(!ok.test(v)){
+    alert({voice:'voice 要写完整名字，如 zh-CN-YunjianNeural',rate:'rate 要带正负号和 %，如 -18%',pitch:'pitch 要带正负号和 Hz，如 -10Hz'}[field]);
+    document.getElementById({voice:'narVoice',rate:'narRate',pitch:'narPitch'}[field]).value=narr.settings[field];return;
+  }
+  narr.settings[field]=v;narStopAll();narSaveSoon();
+}
+let _narTimer=null,_narDirty=false;
+function narSaveSoon(){_narDirty=true;clearTimeout(_narTimer);_narTimer=setTimeout(()=>narSaveNow().catch(e=>{document.getElementById('narStatus').textContent='❌ 没保存上：'+e.message;}),600);}
+async function narSaveNow(){
+  if(!_narDirty||!narr.settings)return;
+  clearTimeout(_narTimer);_narDirty=false;
+  const status=document.getElementById('narStatus');status.textContent='⏳ 保存并配音中…';
+  try{
+    const d=await api(`/api/projects/${pid}/edit/narration`,{method:'PUT',body:{settings:narr.settings,items:narr.items}});
+    if(!_narDirty){narApply(d);loadSubtitles();}  // 保存期间又改过就别用旧结果盖掉
+    status.textContent='✅ 已保存';
+  }catch(e){_narDirty=true;throw e;}
+}
+async function narPlayLine(){
+  const it=narr.items.find(i=>i.key===narSel);if(!it)return;
+  const status=document.getElementById('narStatus');status.textContent='⏳ 配音中…';
+  try{
+    const d=await api(`/api/projects/${pid}/edit/narration/tts`,{method:'POST',body:{text:document.getElementById('narText').value.trim()||it.text,settings:narr.settings}});
+    narStopAll();
+    const a=new Audio(API+d.url);a.volume=Math.min(1,narr.settings.volume);narAudio.audition=a;a.play();
+    status.textContent=`时长 ${d.duration.toFixed(1)} 秒`;
+  }catch(e){status.textContent='❌ '+e.message;}
+}
+function narStopAll(){
+  Object.values(narAudio).forEach(a=>{try{a.pause();}catch(e){}});narAudio={};
+  const v=document.getElementById('pvVideo');if(v)v.volume=1;
+}
+// 预览时按全片时间放旁白，说话时压低视频原声（近似导出效果）
+function narSync(gt){
+  const cfg=tracksCfg&&tracksCfg.narration;
+  if(!cfg||!cfg.available||!pvTrackOn('narration')){narStopAll();return;}
+  let speaking=false;
+  narLayout().forEach(x=>{
+    const k=x.it.key,on=x.it.enabled&&x.seg.enabled&&x.it.url&&gt>=x.start&&gt<x.start+x.dur;
+    if(on){
+      speaking=true;
+      if(!narAudio[k]){
+        const a=new Audio(API+x.it.url);a.volume=Math.min(1,cfg.volume);
+        const startAt=gt-x.start;
+        a.addEventListener('loadedmetadata',()=>{try{if(startAt>0.15)a.currentTime=startAt;}catch(e){}});
+        a.play().catch(()=>{});narAudio[k]=a;
+      }
+    }else if(narAudio[k]){try{narAudio[k].pause();}catch(e){}delete narAudio[k];}
+  });
+  const v=document.getElementById('pvVideo');if(v)v.volume=speaking?0.35:1;
 }
 
 /* 左侧菜单栏导航由共享组件 /sidebar.js 提供 */

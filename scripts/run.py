@@ -28,6 +28,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import requests
 
@@ -1333,11 +1334,17 @@ def edit_final(project_dir: pathlib.Path, script: dict, vid_manifest: dict,
 
     # 收集按顺序排列的视频文件
     video_files = []
+    captions = []  # 镜头字幕（剧本 caption 字段，规则 20h）
+    intros = []    # 人物出场竖排字幕（剧本 intro 字段 → 圣经 4.4，用户 2026-12-05）
+    used_scenes = []
     for scene in script["scenes"]:
         sid = scene["id"]
         vid_path = vid_dir / f"{sid}.mp4"
         if vid_path.exists():
             video_files.append(vid_path)
+            captions.append(scene.get("caption") or None)
+            intros.append(scene.get("intros") or [])
+            used_scenes.append(scene)
         else:
             print(f"  ⚠️ {sid}.mp4 不存在，跳过")
 
@@ -1369,7 +1376,11 @@ def edit_final(project_dir: pathlib.Path, script: dict, vid_manifest: dict,
 
         # xfade 链：[0][1]xfade=transition=fade:duration=T:offset=O[v01]; [v01][2]xfade=...
         # 各段先统一尺寸和帧率（Agnes 视频尺寸跟首帧图走，一集里常有两三种）
-        filter_parts, vin = _uniform_video_inputs(video_files)
+        filter_parts, vin = _uniform_video_inputs(video_files, captions, intros)
+        if any(captions):
+            print(f"  镜头字幕：" + "；".join(c for c in captions if c))
+        if any(intros):
+            print(f"  人物出场字幕：" + "；".join(f"{sc['id']} {it['name']}" for sc, its in zip(used_scenes, intros) for it in its))
         offset = durations[0] - transition_duration
         for i in range(n - 1):
             if i == 0:
@@ -1394,7 +1405,15 @@ def edit_final(project_dir: pathlib.Path, script: dict, vid_manifest: dict,
             if all(_has_audio(vf) for vf in video_files):
                 gains = _loudness_gains(video_files)
                 print(f"  逐镜响度预均衡（dB）：" + " ".join(f"{g:+.1f}" for g in gains))
-                vfilter += ";" + _audio_xfade_filter(durations, transition_duration, gains)
+                af = _audio_xfade_filter(durations, transition_duration, gains)
+                narr = _narration_clips(project_dir, used_scenes, durations, transition_duration)
+                if narr:
+                    nset = load_narration(project_dir, used_scenes)[0]
+                    af = af[:-len("[aout]")] + "[amain]" + ";" + _narration_mix_filter(narr, len(video_files), nset["volume"])
+                    for clip, _ in narr:
+                        inputs += ["-i", str(clip)]
+                    print(f"  旁白 {len(narr)} 句（{nset['voice']} {nset['rate']} {nset['pitch']}，叠在原声上，旁白说话时原声压低）")
+                vfilter += ";" + af
                 audio_args = ["-map", "[aout]", "-c:a", "aac", "-b:a", "256k"]
                 print(f"  保留视频原声（交叉淡化 + 响度标准化）")
             else:
@@ -1417,10 +1436,15 @@ def edit_final(project_dir: pathlib.Path, script: dict, vid_manifest: dict,
 
     # 生成 SRT（字幕烧录统一在 main 末尾对所有最终成片执行，避免重复烧录）
     srt_path = project_dir / "subtitle.srt"
-    generate_srt(script, srt_path, scene_duration=scene_duration, vid_manifest=vid_manifest,
-                 transition=transition,
-                 speech_clips=({s["id"]: str(vid_dir / f"{s['id']}.mp4") for s in script["scenes"]}
-                               if keep_audio else None))
+    if keep_audio:
+        segments, at = [], 0.0
+        for sc, vf in zip(used_scenes, video_files):
+            segments.append((sc["id"], at, 0.0, 1.0))
+            at += get_video_duration(vf) - transition
+        write_srt_from_items(load_subtitles(project_dir, script), segments, at + transition, srt_path)
+    else:
+        generate_srt(script, srt_path, scene_duration=scene_duration, vid_manifest=vid_manifest,
+                     transition=transition)
 
     if not final.exists():
         return None
@@ -1455,16 +1479,237 @@ def _get_video_size(path: pathlib.Path) -> tuple[int, int]:
         return 0, 0
 
 
-def _uniform_video_inputs(paths: list) -> tuple[list[str], list[str]]:
+# ---------- 人物出场竖排字幕（楷体）与旁白（用户 2026-12-05） ----------
+SERIES_NARRATOR_VOICE = "zh-CN-YunjianNeural"   # 用户选的（2026-12-05）：edge-playback --voice zh-CN-YunjianNeural --rate=-18% --pitch=-10Hz
+SERIES_NARRATOR_RATE, SERIES_NARRATOR_PITCH = "-18%", "-10Hz"
+
+
+def _kaiti_font() -> str | None:
+    windir = os.environ.get("WINDIR", "C:/Windows")
+    for f in ("simkai.ttf", "STKAITI.TTF"):
+        fp = os.path.join(windir, "Fonts", f)
+        if os.path.exists(fp):
+            return fp
+    return _detect_cjk_font()
+
+
+def _intro_filter(intros: list, duration: float, idx: int) -> str:
+    """人物第一次出场：在他身旁竖排几列楷体字，第一列大字是名字，后面小字是年龄、身份、擅长（圣经 4.4）。
+    竖排从右往左读：名字在最右，信息列依次往左。side=right 叠在画面右侧，left 叠在左侧。
+    返回以逗号开头的 drawtext 片段；没有字体或没有 intro 时返回空串。"""
+    font = _kaiti_font()
+    if not intros or not font:
+        return ""
+    ff = lambda p: str(p).replace("\\", "/").replace(":", "\\:")  # noqa: E731
+    d = max(duration, 2.5)
+    hold = min(d - 0.6, 3.8)
+    alpha = f"if(lt(t,0.3),0,if(lt(t,0.8),(t-0.3)/0.5,if(lt(t,{hold:.2f}),1,max(0,({hold + 0.5:.2f}-t)/0.5))))"
+    out = []
+    for j, it in enumerate(intros):
+        cols = []
+        for c in it.get("cols", []):  # 一格里有逗号的拆成几列；直角引号竖排不好看，去掉
+            cols += [x for x in re.split(r"[，,、]", re.sub(r"[「」『』“”]", "", c)) if x.strip()]
+        name_fs, info_fs = "h/11", "h/26"
+        col_w = "(h/26*2.1)"  # 列和列之间要比字和字之间宽得多，不然会被横着读
+        # 名字列总在最靠画面边缘的位置，信息列往画面里排：右侧从右往左，左侧从左往右（不压到人物）
+        left = it.get("side") == "left"
+        name_x = "(w*0.06)" if left else "(w*0.94-h/11)"
+        texts = [(it["name"], name_fs, name_x, "h*0.10")]
+        for k, c in enumerate(cols):
+            x = (f"(w*0.06+h/11+h/40+{k}*{col_w})" if left
+                 else f"({name_x}-h/40-{k + 1}*{col_w})")
+            texts.append((c, info_fs, x, "h*0.13"))
+        for k, (txt, fs, x, y) in enumerate(texts):
+            tf = pathlib.Path(tempfile.gettempdir()) / f"agnes_intro_{os.getpid()}_{idx}_{j}_{k}.txt"
+            tf.write_text("\n".join(ch for ch in txt.strip() if not ch.isspace()), encoding="utf-8")
+            out.append(f",drawtext=fontfile='{ff(font)}':textfile='{ff(tf)}':fontcolor=white:fontsize={fs}:"
+                       f"line_spacing={-10 if k == 0 else -6}:x={x}:y={y}:borderw=2:bordercolor=black@0.55:"
+                       f"shadowcolor=black@0.6:shadowx=2:shadowy=2:alpha='{alpha}'")
+    return "".join(out)
+
+
+# 旁白设置和逐句覆盖存在项目的 narration.json（剪辑器「旁白」轨写入，「拼接成片」和剪辑器导出共用）：
+# {"settings": {voice, rate, pitch, volume}, "items": {"S02#0": {sid, offset, text, script_text, enabled}}}
+NARRATION_FILE = "narration.json"
+_NARRATION_PATTERNS = {"voice": r"[a-z]{2,3}-[A-Z]{2}(-[A-Za-z]+)*-[A-Za-z]+Neural",
+                       "rate": r"[+-]\d{1,3}%", "pitch": r"[+-]\d{1,3}Hz"}
+
+
+def _read_narration_file(project_dir: pathlib.Path) -> dict:
+    try:
+        d = json.loads((project_dir / NARRATION_FILE).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def narration_settings(raw: dict | None = None) -> dict:
+    """默认值叠上用户改过的值；格式不对的值丢掉用默认。volume 是倍数，1 = 默认响度。"""
+    out = {"voice": SERIES_NARRATOR_VOICE, "rate": SERIES_NARRATOR_RATE,
+           "pitch": SERIES_NARRATOR_PITCH, "volume": 1.0}
+    raw = raw or {}
+    for k, pat in _NARRATION_PATTERNS.items():
+        if isinstance(raw.get(k), str) and re.fullmatch(pat, raw[k]):
+            out[k] = raw[k]
+    try:
+        out["volume"] = min(2.0, max(0.0, float(raw.get("volume", 1.0))))
+    except (TypeError, ValueError):
+        pass
+    return out
+
+
+def load_narration(project_dir: pathlib.Path, scenes: list) -> tuple[dict, list]:
+    """(设置, 旁白句列表)。句子以剧本里 type=narration 的台词为准；narration.json 只覆盖
+    挂在哪一镜、第几秒开始、启停，以及改过的文字。剧本那句后来改了，改过的文字作废、用剧本新文字。
+    offset=None 表示自动：镜头开头 0.3 秒处（全片第一镜 0.15），同一镜多句依次接上。"""
+    data = _read_narration_file(project_dir)
+    overrides = data.get("items") or {}
+    sids = {sc["id"] for sc in scenes}
+    items = []
+    for sc in scenes:
+        n = 0
+        for ln in sc.get("lines") or []:
+            text = (ln.get("text") or "").strip()
+            if ln.get("type") != "narration" or not text:
+                continue
+            key = f"{sc['id']}#{n}"
+            n += 1
+            o = overrides.get(key) or {}
+            edited = (o.get("text") or "").strip() if o.get("script_text") == text else ""
+            items.append({"key": key, "sid": o.get("sid") if o.get("sid") in sids else sc["id"],
+                          "text": edited or text, "script_text": text,
+                          "offset": o.get("offset"), "enabled": o.get("enabled", True) is not False})
+    return narration_settings(data.get("settings")), items
+
+
+def save_narration(project_dir: pathlib.Path, scenes: list, settings: dict, items: list) -> None:
+    """只存和默认不同的部分。"""
+    script = {i["key"]: i for i in load_narration(project_dir, scenes)[1]}
+    sids = {sc["id"] for sc in scenes}
+    overrides = {}
+    for it in items or []:
+        base = script.get(it.get("key"))
+        if not base:
+            continue
+        o = {}
+        if it.get("sid") in sids and it["sid"] != base["key"].split("#")[0]:
+            o["sid"] = it["sid"]
+        if it.get("offset") is not None:
+            o["offset"] = round(max(0.0, float(it["offset"])), 2)
+        text = (it.get("text") or "").strip()
+        if text and text != base["script_text"]:
+            o["text"], o["script_text"] = text, base["script_text"]
+        if it.get("enabled") is False:
+            o["enabled"] = False
+        if o:
+            overrides[base["key"]] = o
+    (project_dir / NARRATION_FILE).write_text(
+        json.dumps({"settings": narration_settings(settings), "items": overrides}, ensure_ascii=False, indent=2),
+        encoding="utf-8")
+
+
+def narration_audio(project_dir: pathlib.Path, text: str, settings: dict) -> pathlib.Path | None:
+    """按文字和声音设置配一句旁白（edge-tts），同样的内容直接用缓存。失败返回 None。"""
+    import hashlib
+    voice, rate, pitch = settings["voice"], settings["rate"], settings["pitch"]
+    h = hashlib.md5(f"{voice}{rate}{pitch}{text}".encode("utf-8")).hexdigest()[:10]
+    nd = project_dir / "narration"
+    nd.mkdir(exist_ok=True)
+    mp3 = nd / f"nar_{h}.mp3"
+    if mp3.exists() and mp3.stat().st_size > 0:
+        return mp3
+    try:
+        import asyncio
+        import edge_tts
+        tmp = nd / f"nar_{h}.part"
+
+        async def _go():
+            await edge_tts.Communicate(text, voice, rate=rate, pitch=pitch).save(str(tmp))
+        asyncio.run(_go())
+        if tmp.stat().st_size > 0:
+            tmp.replace(mp3)
+            return mp3
+    except Exception as e:
+        print(f"  ⚠️ 旁白配音失败：{e}")
+    return None
+
+
+def _place_narration(project_dir: pathlib.Path, segments: list, settings: dict, items: list) -> list:
+    """segments: [(sid, 在成片里的开始秒, 入点秒, 倍速)] → [(mp3 路径, 开始毫秒)]。
+    offset 记的是原镜头里的第几秒，裁剪、变速、调换顺序后旁白跟着镜头走；镜头被删掉，它的旁白也不出现。"""
+    out = []
+    for i, (sid, start, cut_in, speed) in enumerate(segments):
+        auto = 0.3 if i else 0.15
+        for it in items:
+            if it["sid"] != sid or not it["enabled"]:
+                continue
+            mp3 = narration_audio(project_dir, it["text"], settings)
+            if not mp3:
+                continue
+            at = auto if it["offset"] is None else max(0.0, float(it["offset"]) - cut_in) / speed
+            out.append((mp3, int((start + at) * 1000)))
+            auto = max(auto, at + get_audio_duration(mp3) + 0.2)
+    return out
+
+
+def _narration_clips(project_dir: pathlib.Path, scenes: list, durations: list, transition: float) -> list:
+    """「拼接成片」用的旁白时间表。"""
+    settings, items = load_narration(project_dir, scenes)
+    segments, start = [], 0.0
+    for sc, dur in zip(scenes, durations):
+        segments.append((sc["id"], start, 0.0, 1.0))
+        start += dur - transition
+    return _place_narration(project_dir, segments, settings, items)
+
+
+def _narration_mix_filter(narr: list, first_input: int, volume: float = 1.0) -> str:
+    """把旁白叠到主音轨 [amain] 上：旁白说话时用 sidechaincompress 把原声压低，输出 [aout]。"""
+    parts = ["[amain]aformat=sample_fmts=fltp:channel_layouts=stereo[am]"]
+    for k, (_, ms) in enumerate(narr):
+        parts.append(f"[{first_input + k}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                     f"volume={1.3 * volume:.3f},adelay={ms}|{ms}[n{k}]")
+    labels = "".join(f"[n{k}]" for k in range(len(narr)))
+    parts.append(f"{labels}amix=inputs={len(narr)}:normalize=0:duration=longest[nar]" if len(narr) > 1
+                 else "[n0]anull[nar]")
+    # apad：sidechaincompress 在任一输入结束时就收尾，旁白说完整条原声会被截掉（第2集成片 12 秒后没声，2026-12-05）
+    parts.append("[nar]apad,asplit=2[nk][nm]")
+    parts.append("[am][nk]sidechaincompress=threshold=0.02:ratio=8:attack=10:release=350[duck]")
+    parts.append("[duck][nm]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.95[aout]")
+    return ";".join(parts)
+
+
+def _caption_filter(text: str, duration: float, idx: int) -> str:
+    """镜头字幕（剧本 caption 字段，规则 20h）：画面中下方一行白字带阴影，淡入淡出。
+    返回以逗号开头的 drawtext 滤镜片段，接在该段预处理滤镜后面；没有字体时返回空串（不叠字）。"""
+    font = _detect_cjk_font()
+    if not text or not font:
+        return ""
+    tf = pathlib.Path(tempfile.gettempdir()) / f"agnes_caption_{os.getpid()}_{idx}.txt"
+    tf.write_text(text, encoding="utf-8")
+    ff = lambda p: str(p).replace("\\", "/").replace(":", "\\:")  # noqa: E731  ffmpeg 滤镜参数里的路径转义
+    d = max(duration, 2.0)
+    alpha = f"if(lt(t,0.4),0,if(lt(t,1.0),(t-0.4)/0.6,if(lt(t,{d - 0.9:.2f}),1,max(0,({d - 0.2:.2f}-t)/0.7))))"
+    return (f",drawtext=fontfile='{ff(font)}':textfile='{ff(tf)}':fontcolor=white:fontsize=h/16:"
+            f"x=(w-text_w)/2:y=h*0.72:shadowcolor=black@0.7:shadowx=3:shadowy=3:alpha='{alpha}'")
+
+
+def _uniform_video_inputs(paths: list, captions: list | None = None,
+                          intros: list | None = None) -> tuple[list[str], list[str]]:
     """xfade 要求各段尺寸、帧率、时间基完全一致，否则整条拼接直接失败。Agnes 视频的尺寸跟着首帧图走，
     同一集里 1282×720 和 1260×720 混在一起（《兜兜大王》2026-12-03）。统一缩放裁切到第一段的尺寸（取偶数）、24 帧。
+    captions：与 paths 等长，有字的段叠一行镜头字幕（规则 20h，如「同一时刻 · 另一方天地」）。
     返回 (每段的预处理滤镜, 对应的输出标签)，标签代替 [i:v] 接进 xfade 链。"""
+    caps = [(_caption_filter(c, get_video_duration(p), i) if c else "")
+            for i, (p, c) in enumerate(zip(paths, captions or [None] * len(paths)))]
+    caps = [c + (_intro_filter(it, get_video_duration(p), i) if it else "")
+            for i, (p, c, it) in enumerate(zip(paths, caps, intros or [[]] * len(paths)))]
     w, h = _get_video_size(paths[0])
     if not w or not h:
-        return [], [f"[{i}:v]" for i in range(len(paths))]
+        parts = [f"[{i}:v]null{caps[i]}[u{i}]" for i in range(len(paths))]
+        return parts, [f"[u{i}]" for i in range(len(paths))]
     W, H = w // 2 * 2, h // 2 * 2
     parts = [f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
-             f"setsar=1,fps=24,format=yuv420p[u{i}]" for i in range(len(paths))]
+             f"setsar=1,fps=24,format=yuv420p{caps[i]}[u{i}]" for i in range(len(paths))]
     return parts, [f"[u{i}]" for i in range(len(paths))]
 
 
@@ -2520,9 +2765,9 @@ def mix_audio(project_dir: pathlib.Path, script: dict,
 # ===================== 编辑器：剪辑输出 =====================
 
 def _xfade_concat(clip_paths: list, out_path: pathlib.Path, transition: float = DEFAULT_TRANSITION,
-                  keep_audio: bool = False):
+                  keep_audio: bool = False, captions: list | None = None, intros: list | None = None):
     """把多个视频片段用 xfade 转场拼接成一个文件（与 edit_final 同逻辑）。
-    keep_audio=True 时保留片段原声（交叉淡化 + 响度标准化）。"""
+    keep_audio=True 时保留片段原声（交叉淡化 + 响度标准化）。captions 与 clip_paths 等长（规则 20h）。"""
     out_path = pathlib.Path(out_path)
     if len(clip_paths) == 1:
         import shutil
@@ -2535,7 +2780,7 @@ def _xfade_concat(clip_paths: list, out_path: pathlib.Path, transition: float = 
         inputs += ["-i", str(cp_)]
 
     durations = [get_video_duration(p) for p in clip_paths]
-    filter_parts, vin = _uniform_video_inputs(clip_paths)  # 各段统一尺寸和帧率，否则 xfade 直接失败
+    filter_parts, vin = _uniform_video_inputs(clip_paths, captions, intros)  # 各段统一尺寸和帧率，否则 xfade 直接失败
     offset = durations[0] - transition
     for i in range(n - 1):
         in_a = vin[0] if i == 0 else f"[v{i-1}{i}]"
@@ -2559,6 +2804,135 @@ def _xfade_concat(clip_paths: list, out_path: pathlib.Path, transition: float = 
         print(f"  ⚠️ 剪辑拼接失败：{r.stderr[-200:]}")
         return None
     return out_path
+
+
+# ---------- 逐条字幕时间（剪辑器可拖动调整） ----------
+# 时间都记成「挂在哪一镜、原片第几秒到第几秒」，裁剪、变速、调换顺序后字幕跟着镜头走；结束时间可以越过本镜。
+# 手动改过的存在项目的 subtitles.json：{"items": {"S04#0": {sid, start, end, script_text}}}
+SUBTITLE_FILE = "subtitles.json"
+
+
+def load_subtitles(project_dir: pathlib.Path, script: dict) -> list:
+    """每句字幕一项：{key, origin, sid, text, start, end, auto, narration}。
+    自动时间：对白按原片人声检测（检测不到按字数分）；旁白跟着旁白轨走（挂哪一镜、几秒开始、念多久）。"""
+    scenes = script.get("scenes", [])
+    try:
+        overrides = json.loads((project_dir / SUBTITLE_FILE).read_text(encoding="utf-8")).get("items") or {}
+    except (OSError, ValueError, AttributeError):
+        overrides = {}
+    nset, nitems = load_narration(project_dir, scenes)
+    nar_at, auto_next = {}, {}
+    order = {sc["id"]: i for i, sc in enumerate(scenes)}
+    for it in nitems:  # 和 _place_narration 同一套自动排位
+        auto = auto_next.get(it["sid"], 0.3 if order[it["sid"]] else 0.15)
+        mp3 = narration_audio(project_dir, it["text"], nset)
+        dur = get_audio_duration(mp3) if mp3 else max(1.0, len(it["text"]) / 3.5)
+        at = auto if it["offset"] is None else float(it["offset"])
+        if it["enabled"]:
+            auto_next[it["sid"]] = max(auto, at + dur + 0.2)
+        nar_at[(it["key"].split("#")[0], it["script_text"])] = (it, at, dur)
+
+    out, sids = [], set(order)
+    for sc in scenes:
+        sid = sc["id"]
+        rows = [(i, (d.get("text") or "").strip()) for i, d in enumerate(sc.get("dialogue") or [])]
+        rows = [(i, t) for i, t in rows if t]
+        if not rows:
+            continue
+        spoken = [(i, t) for i, t in rows if (sid, t) not in nar_at]
+        wins = {}
+        if spoken:
+            clip = project_dir / "videos" / f"{sid}.mp4"
+            length = get_video_duration(clip) if clip.exists() else float(sc.get("seconds") or 5)
+            det = _speech_subtitle_windows(clip, [{"text": t} for _, t in spoken]) if clip.exists() else None
+            if not det:
+                per = length / len(spoken)
+                det = [(k * per, (k + 1) * per) for k in range(len(spoken))]
+            prev = 0.0
+            for (i, t), (st, en) in zip(spoken, det):
+                # 人声检测偶尔把后一句挤到片尾只剩零长度：保底按字数给时间，往前挪
+                need = max(0.8, len(t) * 0.18)
+                st = max(prev, min(st, length - need))
+                en = min(length, max(en, st + need))
+                wins[i] = (round(max(0.0, st), 2), round(en, 2))
+                prev = en
+        for i, text in rows:
+            key = f"{sid}#{i}"
+            item = {"key": key, "origin": sid, "sid": sid, "text": text, "auto": True, "narration": False, "hidden": False}
+            if i in wins:
+                item["start"], item["end"] = wins[i]
+            else:
+                it, at, dur = nar_at[(sid, text)]
+                item.update(sid=it["sid"], text=it["text"], start=round(at, 2), end=round(at + dur, 2),
+                            narration=True, hidden=not it["enabled"])
+            o = overrides.get(key)
+            if o and o.get("script_text") == text and o.get("sid") in sids:
+                item.update(sid=o["sid"], start=float(o["start"]), end=float(o["end"]), auto=False)
+            out.append(item)
+    return out
+
+
+def save_subtitles(project_dir: pathlib.Path, script: dict, items: list) -> None:
+    """只存手动调过时间的（auto=False）。"""
+    scenes = {s["id"]: s for s in script.get("scenes", [])}
+    out = {}
+    for it in items or []:
+        if it.get("auto", True):
+            continue
+        origin, _, idx = str(it.get("key") or "").partition("#")
+        dlg = (scenes.get(origin) or {}).get("dialogue") or []
+        if not idx.isdigit() or int(idx) >= len(dlg) or it.get("sid") not in scenes:
+            continue
+        start = float(it["start"])
+        out[it["key"]] = {"sid": it["sid"], "start": round(start, 2), "end": round(max(start + 0.2, float(it["end"])), 2),
+                          "script_text": (dlg[int(idx)].get("text") or "").strip()}
+    (project_dir / SUBTITLE_FILE).write_text(json.dumps({"items": out}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def write_srt_from_items(items: list, segments: list, total: float, out_path: pathlib.Path, disabled=None) -> None:
+    """segments: [(sid, 在成片里的开始秒, 入点秒, 倍速)]。disabled 是整镜关掉字幕的镜号。"""
+    where = {sid: (start, cut_in, speed) for sid, start, cut_in, speed in segments}
+    disabled = set(disabled or [])
+    cues = []
+    for it in items:
+        if it["hidden"] or it["origin"] in disabled or it["sid"] not in where:
+            continue
+        start, cut_in, speed = where[it["sid"]]
+        a = max(0.0, start + (it["start"] - cut_in) / speed)
+        b = min(total, start + (it["end"] - cut_in) / speed)
+        if b - a >= 0.1:
+            cues.append((a, b, it["text"]))
+    lines = []
+    for n, (a, b, text) in enumerate(sorted(cues), 1):
+        lines += [str(n), f"{format_srt_time(a)} --> {format_srt_time(b)}", text, ""]
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def _edit_segments(project_dir: pathlib.Path, edits: list, transition: float) -> list:
+    """按剪辑器的裁剪/变速/启停，算出每个保留镜头 (sid, 成片开始秒, 入点, 倍速)，规则同 _edit_render_tracks。"""
+    kept = []
+    for e in edits:
+        src = project_dir / "videos" / f"{e['sid']}.mp4"
+        if not e.get("enabled", True) or not src.exists():
+            continue
+        d = get_video_duration(src)
+        in_s = max(0.0, float(e.get("in", 0.0) or 0.0))
+        out_s = min(d, float(e.get("out", d) or d))
+        if out_s - in_s < 0.2:
+            continue
+        try:
+            speed = min(4.0, max(0.5, float(e.get("speed", 1.0) or 1.0)))
+        except (TypeError, ValueError):
+            speed = 1.0
+        kept.append((e["sid"], in_s, speed, (out_s - in_s) / speed))
+    if not kept:
+        return []
+    transition = max(0.1, min(float(transition), min(k[3] for k in kept) / 2))
+    segments, start = [], 0.0
+    for sid, in_s, speed, dur in kept:
+        segments.append((sid, start, in_s, speed))
+        start += dur - transition
+    return segments
 
 
 def _generate_srt_for_timeline(script: dict, tl: list, out_path: pathlib.Path, disabled=None,
@@ -2657,7 +3031,49 @@ def _music_fade_filter(total: float, fade: float = 2.0) -> str:
     return f",afade=t=in:st=0:d={fade},afade=t=out:st={total - fade:.3f}:d={fade}"
 
 
-def edit_render(project_dir: pathlib.Path, script: dict, edits: list,
+def _overlay_narration(project_dir: pathlib.Path, script: dict, video: pathlib.Path, edits: list,
+                       transition: float, volume: float | None) -> pathlib.Path:
+    """把旁白叠到剪辑好的成片上（画面直接拷贝）。成片没有声音时垫一条静音轨。返回最终文件路径。"""
+    scenes = script.get("scenes", [])
+    settings, items = load_narration(project_dir, scenes)
+    if volume is not None:
+        settings["volume"] = min(2.0, max(0.0, float(volume)))
+    segments = _edit_segments(project_dir, edits, transition)
+    if not segments:
+        return video
+    narr = _place_narration(project_dir, segments, settings, items)
+    if not narr:
+        return video
+    total = get_video_duration(video)
+    inputs = ["-i", str(video)]
+    for mp3, _ in narr:
+        inputs += ["-i", str(mp3)]
+    base = ("[0:a]anull[amain]" if _has_audio(video)
+            else f"anullsrc=r=48000:cl=stereo,atrim=0:{total:.3f}[amain]")
+    filt = base + ";" + _narration_mix_filter(narr, 1, settings["volume"])
+    out = project_dir / "edited_final_with_audio.mp4"
+    tmp = project_dir / "edited_narration_tmp.mp4"
+    r = subprocess.run(["ffmpeg", "-y"] + inputs + ["-filter_complex", filt, "-map", "0:v", "-map", "[aout]",
+                        "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-t", f"{total:.3f}", str(tmp)],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+    if r.returncode or not tmp.exists():
+        raise RuntimeError(f"旁白混音失败：{r.stderr[-300:]}")
+    tmp.replace(out)
+    print(f"  旁白 {len(narr)} 句（{settings['voice']} {settings['rate']} {settings['pitch']}）")
+    return out
+
+
+def edit_render(project_dir: pathlib.Path, script: dict, edits: list, cp: Checkpoint, **kwargs):
+    """编辑器导出：先做剪辑和分轨混音，再叠旁白（audio_tracks.narration 控制启停和音量）。参数同 _edit_render_tracks。"""
+    out = _edit_render_tracks(project_dir, script, edits, cp, **kwargs)
+    cfg = (kwargs.get("audio_tracks") or {}).get("narration") or {}
+    if out and kwargs.get("with_audio", True) and cfg.get("enabled", True):
+        out = _overlay_narration(project_dir, script, pathlib.Path(out), edits,
+                                 kwargs.get("transition", DEFAULT_TRANSITION), cfg.get("volume"))
+    return out
+
+
+def _edit_render_tracks(project_dir: pathlib.Path, script: dict, edits: list,
                 cp: Checkpoint, scene_duration: int = 5,
                 with_audio: bool = True,
                 audio_tracks: dict | None = None,
@@ -2727,7 +3143,11 @@ def edit_render(project_dir: pathlib.Path, script: dict, edits: list,
     # 转场不得超过最短片段的一半（裁剪/提速后片段可能很短）
     transition = max(0.1, min(float(transition), min(c[2] for c in clips) / 2))
     edited = project_dir / "edited_final.mp4"
-    res = _xfade_concat([c[0] for c in clips], edited, transition=transition, keep_audio=native_audio)
+    cap_of = {s["id"]: s.get("caption") for s in script.get("scenes", [])}
+    intro_of = {s["id"]: s.get("intros") for s in script.get("scenes", [])}
+    res = _xfade_concat([c[0] for c in clips], edited, transition=transition, keep_audio=native_audio,
+                        captions=[cap_of.get(c[1]) for c in clips],
+                        intros=[intro_of.get(c[1]) or [] for c in clips])
     if not res or not edited.exists():
         return None
     has_orig = native_audio and _has_audio(edited)
@@ -2746,8 +3166,11 @@ def edit_render(project_dir: pathlib.Path, script: dict, edits: list,
 
     # 字幕（基于剪辑后时间轴）
     srt = project_dir / "edited_subtitle.srt"
-    _generate_srt_for_timeline(script, tl, srt, disabled=subtitle_disabled, transition=transition,
-                               speech_clips=({sid: str(c) for c, sid, _ in clips} if native_audio else None))
+    if native_audio:
+        write_srt_from_items(load_subtitles(project_dir, script), _edit_segments(project_dir, edits, transition),
+                             get_video_duration(edited), srt, disabled=subtitle_disabled)
+    else:
+        _generate_srt_for_timeline(script, tl, srt, disabled=subtitle_disabled, transition=transition)
     burned = burn_subtitles(project_dir, srt, edited)
     edited = burned if (burned and burned.exists()) else edited
 
