@@ -30,11 +30,14 @@ WORKSPACE_OUTPUT = pathlib.Path.home() / ".qclaw" / "workspace" / "output"
 REPO = pathlib.Path(__file__).resolve().parent.parent
 MOTION_TAIL = "real-time speed, quick decisive movements, no slow motion"
 
-BANNED_MOTION = ["缓缓", "顺滑", "慢镜", "愣住", "一动不动", "屏息", "胡乱", "乱晃", "狂乱"]
+BANNED_MOTION = ["缓缓", "顺滑", "慢镜", "愣住", "一动不动", "屏息", "胡乱", "乱晃", "狂乱",
+                 "缓慢", "定格", "慢动作余波"]  # 后三个：法术特效模板里的常见词（规则 20d）
 CAMERA_MOVES = re.compile(r"推|拉|摇|移|跟|升|降|环绕|转为特写|特写转")
+BANNED_CAMERA_WORDS = ["TimeRamp", "Time Ramp", "变速", "升格", "3A", "动作游戏"]  # 规则 20f
 ONOMATOPOEIA = ["咔嚓", "咔嗒", "咔", "砰", "轰隆", "哗啦", "嗖", "叮当", "咚", "啪", "嘎吱", "吱呀", "噗", "嘭", "哐",
                 "呼呼", "沙沙", "滴答"]
-LINE_TYPES = ("os", "dialogue", "shout")
+LINE_TYPES = ("os", "dialogue", "shout", "narration")  # narration：第三人称旁白（用户 2026-12-05），剪辑时 TTS 叠在原声上
+NARRATOR = {"id": "N", "name": "旁白"}  # run.py 约定：说话人 N 不进视频提示词、不驱动口型
 # 单元剧各集互相独立：台词和画面里出现跨集指代就提醒
 CROSS_EPISODE = re.compile(r"上一集|上集|前情|下一集|下集预告")
 
@@ -119,6 +122,13 @@ class Bible:
                        if r["场景"].strip() and r["样子"].strip()}
         # 场景卡 ID 按表格顺序 L01、L02……，所以固定场景表和道具表一样只能往后追加
         self.scene_ids = {n: f"L{i + 1:02d}" for i, n in enumerate(self.scenes)}
+        # 4.4 人物出场字幕：剪辑时在人物身旁叠竖排楷体（名字一列大字，年龄、身份、擅长小字）
+        self.intros: dict[str, dict] = {}
+        for r in _md_table(text, ["角色", "字幕名字"]):
+            c = self.char(r["角色"])
+            key = c["id"] if c else r["角色"].strip()
+            self.intros[key] = {"name": r["字幕名字"].strip() or r["角色"].strip(),
+                                "cols": [x.strip() for x in (r.get("年龄", ""), r.get("身份", ""), r.get("擅长", "")) if x.strip()]}
         # 7.1b 道具出图补充：有的话代替 7.1 的「形制」（出卡和写 keyframe 都用）
         for r in _md_table(text, ["道具", "出图补充"]):
             it = self.item(r["道具"])
@@ -171,9 +181,9 @@ class Bible:
 # 圣经「制作参数」表：中文参数名 → 配置键
 PARAM_KEYS = {"剧名": "title", "项目前缀": "project_prefix", "画风": "style", "题材": "genre", "画幅": "aspect",
               "OS角色": "os_only", "粗口词": "profanity", "每卷粗口上限": "profanity_per_volume",
-              "每卷集数": "episodes_per_volume", "类型": "kind"}
+              "每卷集数": "episodes_per_volume", "类型": "kind", "禁用词": "banned_words"}
 REQUIRED_PARAMS = ["剧名", "项目前缀", "画风", "OS角色"]
-CFG_DEFAULTS = {"genre": "仙侠", "aspect": "portrait", "os_only": [], "profanity": [],
+CFG_DEFAULTS = {"genre": "仙侠", "aspect": "portrait", "os_only": [], "profanity": [], "banned_words": [],
                 "profanity_per_volume": 3, "episodes_per_volume": 15, "kind": "serial"}
 KINDS = {"连续剧": "serial", "单元剧": "anthology"}
 
@@ -202,7 +212,7 @@ def parse_params(text: str) -> dict:
             continue
         if key == "os_only":
             cfg[key] = [n for n in split_names(val) if n != "无"]  # 单元剧可以写「无」：全部用对白
-        elif key == "profanity":
+        elif key in ("profanity", "banned_words"):
             cfg[key] = split_names(val)
         elif key == "kind":
             cfg[key] = KINDS.get(val, "serial")
@@ -375,7 +385,9 @@ def print_check(rep: dict) -> None:
 
 HEADER_KEYS = {"episode", "title", "extras", "states"}
 SHOT_KEYS = {"seconds", "camera", "location", "time", "characters", "faces", "items", "mood", "silence",
-             "keyframe", "motion", "visual", "lines"}
+             "keyframe", "motion", "visual", "lines", "caption",  # caption：剪辑时叠的镜头字幕（规则 20h），可选
+             "link",  # link：这一镜靠什么接上一镜（规则 28），「类型 | 说明」
+             "intro"}  # intro：人物出场竖排字幕，「周易@右；钱五@左」，内容取圣经 4.4（用户 2026-12-05）
 LIST_KEYS = {"extras", "states", "lines"}
 KEY_RE = re.compile(r"^([a-z_]+)\s*[:：]\s*(.*)$")
 
@@ -577,9 +589,12 @@ class Episode:
                 continue
             typ, who, emo, text = f[0], f[1], f[2], " | ".join(f[3:])
             if typ not in LINE_TYPES:
-                self.err(w, f"第{n}行台词类型「{typ}」不对，只能是 os / dialogue / shout")
+                self.err(w, f"第{n}行台词类型「{typ}」不对，只能是 os / dialogue / shout / narration")
                 continue
-            sp = self.speaker(who)
+            if typ == "narration" and who.strip() != "旁白":
+                self.err(w, f"第{n}行 narration 的角色要写「旁白」")
+                continue
+            sp = NARRATOR if typ == "narration" else self.speaker(who)
             if not sp:
                 self.err(w, f"第{n}行台词的角色「{who}」不在圣经里，也不在集头 extras 里")
                 continue
@@ -591,15 +606,53 @@ class Episode:
                 continue
             lines.append({"type": typ, "character": sp["id"], "name": sp["name"], "emotion": "" if emo == "-" else emo,
                           "text": text, "_line": n})
+        intros = []
+        for part in re.split(r"[；;]", sh.get("intro", "")):
+            part = part.strip()
+            if not part:
+                continue
+            nm, _, side = part.partition("@")
+            c = self.speaker(nm.strip())
+            key = c["id"] if c else nm.strip()
+            it = self.bible.intros.get(key) or self.bible.intros.get(nm.strip())  # 临时人物（如阿坤）按名字存
+            if not it:
+                self.err(w, f"intro 里的「{nm.strip()}」在圣经 4.4「人物出场字幕」表里没有，先补一行")
+                continue
+            side = {"左": "left", "右": "right", "": "right"}.get(side.strip())
+            if not side:
+                self.err(w, f"intro「{part}」的位置只能写 @左 或 @右")
+                continue
+            intros.append({**it, "side": side})
         return {"id": w, "seconds": sec, "camera": sh.get("camera", ""), "location": sh.get("location", ""),
                 "time": sh.get("time", ""), "characters": chars, "extras": extras, "faces": faces, "items": items,
                 "mood": sh.get("mood", ""), "silence": silence, "keyframe": sh.get("keyframe", ""),
-                "motion": sh.get("motion", ""), "visual": sh.get("visual", ""), "lines": lines}
+                "motion": sh.get("motion", ""), "visual": sh.get("visual", ""), "lines": lines,
+                "caption": sh.get("caption", "").strip(), "link": sh.get("link", "").strip(), "intros": intros}
 
 
 # ============================================================
 # lint
 # ============================================================
+
+# 规则 6e：问句没写问号，模型念成陈述句（《破禁修仙》第1集 S18「我不是挨了一枪……」）
+_Q_PARTICLE = re.compile(r"吗$")  # 「呢」常是肯定语气（「在这呢」），不算
+_Q_WORD = re.compile(r"谁|什么|啥|哪|怎么|怎的|咋|为什么|为啥|几时|多少")
+_Q_RHETORIC = re.compile(r"^(难道|莫非)|不是[^，,]{0,6}[了过]")
+
+
+def question_without_mark(text: str) -> list[str]:
+    """台词里像问句却没用「？」结尾的句子（按 。！…— 和行尾切句；逗号不切，问句中间的逗号不算）。"""
+    out = []
+    for m in re.finditer(r"([^。！？!?…—]+)([。！？!?…—]+|$)", text):
+        body, end = m.group(1).strip("，, "), m.group(2)
+        if not body or "？" in end or "?" in end:
+            continue
+        last = re.split(r"[，,]", body)[-1]  # 疑问词只看最后一个分句（「我知道他在哪儿，走」不算）
+        last = re.sub(r"(谁|什么|啥|哪儿|哪里|哪|怎么)(都|也)", "", last)  # 泛指（「谁都别想」「什么也没有」）不是问句
+        if _Q_PARTICLE.search(body) or _Q_RHETORIC.search(body) or _Q_WORD.search(last):
+            out.append(body)
+    return out
+
 
 def carried_in(bible: "Bible", it: dict, ep: int, visuals: str) -> bool:
     """道具是否已经写在出场角色的定妆描述里（如周拾的锤子、布袋）：这种道具在角色三视图里已经画了，
@@ -620,23 +673,104 @@ def is_cold_open(s: dict) -> bool:
     return re.sub(r"^\s*[竖横]构图[。，,.\s]*", "", s["keyframe"]).startswith("冷开场")
 
 
+# 规则 28–32：镜头衔接（用户 2026-12-04：上下镜不连贯，观众一脸懵）
+LINK_TYPES = ("开场", "视线", "动作", "反应", "物件", "声音", "建立", "转场")
+_MEMORY_RE = re.compile(r"记忆|回忆|回想|梦境|梦里|梦中")
+
+
+def place_of(s: dict) -> str:
+    """地点的主体：去掉括号注释，取第一个逗号前（「黑松岭活墓，墓门内侧」→「黑松岭活墓」）。"""
+    loc = re.sub(r"[（(][^）)]*[）)]", "", s["location"])
+    return re.split(r"[，,、]", loc)[0].strip()
+
+
+def is_memory(s: dict) -> bool:
+    return bool(_MEMORY_RE.search(s["location"]))
+
+
+def lint_links(e: Episode) -> None:
+    shots = e.shots
+    if not shots:
+        return
+    if not any(s["link"] for s in shots):
+        e.warn("全集", "没写 link（每镜靠什么接上一镜，规则 28）；2026-12-04 起新写的集每镜都要写")
+    else:
+        for i, s in enumerate(shots):
+            w = s["id"]
+            if not s["link"]:
+                e.err(w, "缺 link：写这一镜靠什么接上一镜，「类型 | 接的是什么」（规则 28）")
+                continue
+            typ, _, note = (x.strip() for x in s["link"].partition("|"))
+            if typ not in LINK_TYPES:
+                e.err(w, f"link 类型「{typ}」不对，只能是 {' / '.join(LINK_TYPES)}")
+                continue
+            if not note:
+                e.warn(w, "link 没写接的是什么（如「上一镜周拾扭头看右边的石门，这一镜给石门」）")
+            if i == 0:
+                continue
+            p = shots[i - 1]
+            if is_memory(p) != is_memory(s):
+                if typ not in ("转场", "物件", "声音"):
+                    e.err(w, f"这里{'进' if is_memory(s) else '出'}回忆，link 是「{typ}」：进出回忆要用转场、物件或声音接，"
+                             "只靠字幕和色调不算衔接（规则 29）")
+            elif place_of(p) != place_of(s) and typ in ("视线", "动作", "反应"):
+                e.warn(w, f"地点从「{place_of(p)}」换到「{place_of(s)}」，link 却是「{typ}」：换地点要用建立、物件或声音（规则 28）")
+    # 回忆段数、时空切换次数、只待一镜的时空（冷开场和转场镜不算）
+    runs, n_mem = [], sum(1 for i, s in enumerate(shots) if is_memory(s) and (i == 0 or not is_memory(shots[i - 1])))
+    if n_mem > 2:
+        e.warn("全集", f"回忆分成了 {n_mem} 段，一集最多两段，每段连续讲完、不和现在时穿插（规则 29）")
+    key = lambda s: (place_of(s), s["time"].split("，")[0].strip(), is_memory(s))
+    for s in shots:
+        if is_cold_open(s) or s["link"].startswith("转场"):
+            continue
+        if runs and runs[-1][0] == key(s):
+            runs[-1][1].append(s["id"])
+        else:
+            runs.append((key(s), [s["id"]]))
+    if len(runs) - 1 > 6:
+        e.warn("全集", f"时空切换 {len(runs) - 1} 次（地点或时间变了就算），不超过 6 次；观众每次都要重新认一遍（规则 32）")
+    lonely = [r[1][0] for r in runs if len(r[1]) == 1]
+    if not e.anthology and len(runs) > 1 and lonely:
+        e.warn("全集", f"这些镜头的时空只待了一镜就走：{'、'.join(lonely)}；尽量连续 2–3 镜讲完再换（规则 32）")
+
+
 def lint(e: Episode) -> None:
     """规则来源：docs/漫剧剧本规则.md 与提示词谱；结果写进 e.errors / e.warnings。"""
     os_only = {c["id"] for c in (e.bible.char(n) for n in e.cfg.get("os_only", [])) if c}
     ids = [s["id"] for s in e.shots]
     if ids != [f"S{i:02d}" for i in range(1, len(ids) + 1)]:
         e.err("镜号", f"要从 S01 起连续编号，现在是 {', '.join(ids)}")
+    for bad in e.cfg.get("banned_words", []):
+        if bad in str(e.header.get("title", "")):
+            e.err("标题", f"标题里有禁用词「{bad}」（圣经制作参数）")
     shouts = {}
     for s in e.shots:
         w = s["id"]
         on_screen = s["characters"] + s["extras"]
         hidden = [c for c in on_screen if c not in s["faces"]]
-        if hidden and CAMERA_MOVES.search(s["camera"]):
+        chase = "追尾" in s["camera"]
+        if chase:  # 规则 20f：追尾机位是 7d 的例外，只给没有台词的纯动作短镜
+            if any(l["character"] in on_screen for l in s["lines"]):
+                e.err(w, "追尾机位只用在画面里没人开口、也没有画面人物 OS 的纯动作镜（规则 20f）")
+            if "看不到他的脸" not in s["motion"] and "看不到她的脸" not in s["motion"]:
+                e.warn(w, "追尾机位：motion 末尾要写「他始终背对镜头，整个镜头里看不到他的脸」（规则 20f）")
+            e.warn(w, "追尾机位还没验证过（规则 20f），出完把结果补进验证记录表")
+        elif hidden and CAMERA_MOVES.search(s["camera"]):
             names = "、".join(e.speaker_name(c) for c in hidden)
             e.err(w, f"{names} 第一帧看不清脸，camera 只能写固定机位或主观视角（现在：{s['camera']}）")
+        for bad in BANNED_CAMERA_WORDS:
+            for field in ("camera", "keyframe", "motion"):
+                if bad.lower() in s[field].lower():
+                    e.err(w, f"{field} 里有「{bad}」（规则 20f：变速会真的放慢，「3A/游戏」会带偏画风、画出界面）")
         for bad in BANNED_MOTION:
             if bad in s["motion"]:
                 e.err(w, f"motion 里有「{bad}」")
+        # 圣经「禁用词」（如广电整治的题材词：穿越、重生、逆袭……）：台词、画面、动作里一律不许出现
+        for bad in e.cfg.get("banned_words", []):
+            for field, text in [("台词", " ".join(l["text"] for l in s["lines"])), ("keyframe", s["keyframe"]),
+                                ("motion", s["motion"]), ("visual", s["visual"])]:
+                if bad in text:
+                    e.err(w, f"{field} 里有禁用词「{bad}」（圣经制作参数），换成笼统的说法")
         motion_body = s["motion"].replace(MOTION_TAIL, "")
         if s["seconds"] and clean_len(motion_body) / s["seconds"] < 25:
             e.warn(w, f"motion 每秒 {clean_len(motion_body) / s['seconds']:.0f} 字，少于 25")
@@ -646,8 +780,12 @@ def lint(e: Episode) -> None:
             e.warn(w, "有 silence 窗口，但 motion 里没写「没有任何人声和内心独白，只有音效」")
         # 台词
         talk_sec = s["seconds"] - s["silence"]
-        total = sum(clean_len(l["text"]) for l in s["lines"])
-        if s["lines"] and talk_sec > 0:
+        spoken = [l for l in s["lines"] if l["type"] != "narration"]  # 旁白剪辑时叠在原声上，不占画面里的说话时间
+        total = sum(clean_len(l["text"]) for l in spoken)
+        narr = sum(clean_len(l["text"]) for l in s["lines"] if l["type"] == "narration")
+        if narr and narr / 4.0 > s["seconds"] * 1.5:
+            e.warn(w, f"旁白 {narr} 字，约 {narr / 4.0:.0f} 秒，超过这一镜的一镜半（规则 1：一句旁白不超过一镜半）")
+        if spoken and talk_sec > 0:
             rate = total / talk_sec
             if rate > 5.5:
                 e.err(w, f"台词 {total} 字 / {talk_sec:g} 秒 = 每秒 {rate:.1f} 字，超过 5.5")
@@ -671,6 +809,8 @@ def lint(e: Episode) -> None:
             for o in ONOMATOPOEIA:
                 if o in l["text"]:
                     e.warn(where, f"台词里有象声词「{o}」，声音写进 motion")
+            for q in question_without_mark(l["text"]):
+                e.warn(where, f"「{q}」像问句，但没用问号：视频会念成陈述句，写成「……吗？」（规则 6e）")
             if l["type"] == "shout":
                 k = re.sub(r"[\W_]", "", l["text"])
                 if k in shouts:
@@ -720,12 +860,34 @@ def lint(e: Episode) -> None:
             e.warn(w, f"参考图会有 {n_char + len(scene_card) + len(ref_items)} 张，超过 4 张，挂不上：{names}。"
                       "不重要的道具从 items 去掉（文字里照样写），或者拆镜、让人在画外（规则 9a）")
     # 全集
-    all_lines = [l for s in e.shots for l in s["lines"]]
+    all_lines = [l for s in e.shots for l in s["lines"] if l["type"] != "narration"]
+    n_narr = sum(1 for s in e.shots for l in s["lines"] if l["type"] == "narration")
+    if n_narr > 3:
+        e.warn("全集", f"旁白 {n_narr} 句，一集两三句（规则 1）")
     n_shout = sum(1 for l in all_lines if l["type"] == "shout")
     if all_lines and n_shout / len(all_lines) > 0.05:
         e.warn("全集", f"shout {n_shout}/{len(all_lines)} 条，超过 5%")
     total_sec = sum(s["seconds"] for s in e.shots)
     total_chars = sum(clean_len(l["text"]) for l in all_lines)
+    # 规则 1c：内心戏 = OS + 画面里只有一个人时的自言自语；用户嫌多了像听书（2026-12-04）
+    # 画面里只有一个人、但台词带「你」或喊了别人的名字，是对着画外的人说话（对手戏），不算
+    # 别名也算（「拾儿」「易哥」是在喊人）；再加几个不属于任何角色的当面称呼
+    names = {c["name"]: [c["name"], *c["aliases"]] for c in e.bible.chars.values()}
+    names.update({x["name"]: [x["name"]] for x in e.extras.values()})
+    ADDRESS = ("你", "您", "嫂子", "大哥", "兄弟", "婶子")
+
+    def _addressed(l):
+        me = e.speaker_name(l["character"])
+        return any(a in l["text"] for a in ADDRESS) or any(
+            n != me and len(a) > 1 and a in l["text"] for n, al in names.items() for a in al)
+    inner = [f"{s['id']}{'(OS)' if l['type'] == 'os' else ''}" for s in e.shots for l in s["lines"]
+             if l["type"] == "os" or (len(s["characters"] + s["extras"]) <= 1
+                                      and l["character"] in s["characters"] + s["extras"]  # 画外有人喊他，是对手戏
+                                      and not _addressed(l))]
+    if len(inner) > 3:
+        e.warn("全集", f"内心戏 {len(inner)} 句（OS 加单人自言自语：{'、'.join(inner)}），一集最多两三句，"
+                       "改成对手戏或删掉（规则 1c）")
+    lint_links(e)
     if e.anthology:
         # 单元剧：15–60 秒的短片；台词量由每镜每秒字数管，不设全集总字数
         if not 15 <= total_sec <= 60:
@@ -736,10 +898,10 @@ def lint(e: Episode) -> None:
     if not 100 <= total_sec <= 140:
         e.warn("全集", f"总时长 {total_sec} 秒，目标约 120")
     n_main = sum(1 for s in e.shots if not is_cold_open(s))  # 冷开场不算
-    if not 14 <= n_main <= 18:
-        e.warn("全集", f"{n_main} 个镜头（不算冷开场），目标 14–18")
-    if not 450 <= total_chars <= 620:
-        e.warn("全集", f"台词共 {total_chars} 字，目标约 500–560")
+    if not 14 <= n_main <= 20:
+        e.warn("全集", f"{n_main} 个镜头（不算冷开场），目标 14–20")
+    if not 300 <= total_chars <= 620:  # 2026-12-04 起动作镜可以没有台词（规则 1c），下限从 450 降到 300
+        e.warn("全集", f"台词共 {total_chars} 字，目标约 300–560")
 
 
 def profanity_count(e: Episode) -> int:
@@ -808,7 +970,7 @@ def build_script(e: Episode) -> dict:
     used = []
     for s in e.shots:
         for cid in s["characters"] + s["extras"] + [l["character"] for l in s["lines"]]:
-            if cid not in used:
+            if cid not in used and cid != NARRATOR["id"]:  # 旁白不是角色，不进角色表
                 used.append(cid)
     chars = []
     for cid in used:
@@ -892,6 +1054,8 @@ def build_script(e: Episode) -> dict:
             "keyframe": kf, "motion": motion,
             "action": motion,  # 兼容旧字段（剪辑器/旧代码读 action）
             "visual": visual, "blocking": "", "camera": s["camera"], "mood": s["mood"], "lines": lines,
+            "caption": s["caption"],  # 剪辑时叠的镜头字幕（规则 20h），不进生成提示词
+            "intros": s["intros"],  # 人物出场竖排字幕（圣经 4.4），剪辑时叠，不进生成提示词
             # 兼容旧字段：字幕 / TTS / 剪辑器读 dialogue；OS 也进字幕
             "dialogue": [{"character": l["character"], "text": l["text"], "type": l["type"], "intent": l["emotion"]}
                          for l in lines],
@@ -963,7 +1127,9 @@ def convert(e: Episode) -> pathlib.Path:
             if not o or o.get("keyframe") != s["keyframe"] or o.get("items") != s["items"] \
                     or o.get("characters") != s["characters"] or chars_changed:
                 re_sb.append(s["id"])
-            elif any(o.get(k) != s[k] for k in ("motion", "lines", "camera", "seconds", "visual")):
+            elif any(o.get(k) != s[k] for k in ("motion", "camera", "seconds", "visual")) or \
+                    [l for l in o.get("lines", []) if l.get("type") != "narration"] != \
+                    [l for l in s["lines"] if l.get("type") != "narration"]:  # 旁白剪辑时叠，不进视频，改了不用重出
                 re_vid.append(s["id"])
         print(f"  旧 script.json 已备份为 {bak.name}")
         print(f"  分镜要重出（视频也要重出）：{', '.join(re_sb) or '无'}")
