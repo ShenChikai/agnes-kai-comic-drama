@@ -287,6 +287,14 @@ def get_video_clients() -> list:
     return clients[1:] + clients[:1]  # 主 Key 挪到最后
 
 
+def get_video_clients_if_configured() -> None:
+    """先把各个 Key 的客户端建好，续跑时才能按任务号找回提交它的 Key。没配 Key 就算了。"""
+    try:
+        get_video_clients()
+    except Exception as e:
+        print(f"⚠️ 还没有可用的 API Key：{e}")
+
+
 def bind_job_thread(job_id: str):
     """返回给工作线程用的初始化函数：把线程日志绑定到任务上，多个线程时加「[Key#n] 」前缀。"""
     def init(idx: int, total: int):
@@ -906,6 +914,9 @@ def run_storyboard_all(project_id: str, p: pathlib.Path, script: dict, log) -> d
         )
 
 
+VIDEO_BATCH_MARKER = ".video_batch"
+
+
 def run_videos_all(p: pathlib.Path, script: dict, job_id: str, log) -> dict:
     """在任务线程里生成项目的全部视频（已有的跳过），多 Key 并发，工作线程日志记到 job_id 上。"""
     log(f"📹 开始生成视频...")
@@ -914,13 +925,21 @@ def run_videos_all(p: pathlib.Path, script: dict, job_id: str, log) -> dict:
     log(f"🔑 使用 {len(clients)} 个 API Key")
     meta_path = p / "meta.json"
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-    return generator.generate_videos(
-        clients, script, load_sb_manifest(p),
-        p / "videos", generator.Checkpoint(p), rl,
-        scene_duration=meta.get("scene_duration", 5),
-        style=meta.get("style", "三渲二国风"),
-        thread_init=bind_job_thread(job_id),
-    )
+    marker = p / VIDEO_BATCH_MARKER  # 批量进行中的标记：进程被停掉时留在盘上，下次启动据此接着做
+    marker.write_text(str(time.time()), encoding="utf-8")
+    try:
+        manifest = generator.generate_videos(
+            clients, script, load_sb_manifest(p),
+            p / "videos", generator.Checkpoint(p), rl,
+            scene_duration=meta.get("scene_duration", 5),
+            style=meta.get("style", "三渲二国风"),
+            thread_init=bind_job_thread(job_id),
+        )
+    except Exception:
+        marker.unlink(missing_ok=True)  # 任务自己报错结束的不自动重来
+        raise
+    marker.unlink(missing_ok=True)
+    return manifest
 
 
 @app.route("/api/projects/<project_id>/storyboard/generate-all", methods=["POST"])
@@ -1064,6 +1083,10 @@ def api_generate_all_videos(project_id: str):
     if not script:
         return jsonify({"error": "脚本不存在"}), 404
 
+    return jsonify({"job_id": start_videos_all_job(project_id, p, script), "status": "pending"})
+
+
+def start_videos_all_job(project_id: str, p: pathlib.Path, script: dict) -> str:
     reset_step(p, "videos")
 
     job_id = f"{project_id}_vid_all_{uuid.uuid4().hex[:6]}"
@@ -1121,6 +1144,11 @@ def api_generate_video_scene(project_id: str, sid: str):
     if not frame_url and not (frame_path and pathlib.Path(frame_path).exists()):
         return jsonify({"error": "该场景尚无分镜帧，请先生成分镜帧"}), 400
 
+    return jsonify({"job_id": start_video_scene_job(project_id, p, script, scene, frame_info), "status": "pending"})
+
+
+def start_video_scene_job(project_id: str, p: pathlib.Path, script: dict, scene: dict, frame_info: dict) -> str:
+    sid = scene["id"]
     # 不提前删除旧视频：新视频下载校验成功后才原子替换，重做失败时旧视频保留
     vid_dir = p / "videos"
     old_vid = vid_dir / f"{sid}.mp4"
@@ -1177,7 +1205,36 @@ def api_generate_video_scene(project_id: str, sid: str):
             log(f"❌ 视频生成失败：{e}")
 
     start_job_thread(job_id, _run)
-    return jsonify({"job_id": job_id, "status": "pending"})
+    return job_id
+
+
+def resume_interrupted_videos() -> None:
+    """启动时接着做上次被打断的出片：批量任务按标记整批续上，单镜任务按 videos/.pending 里的任务号续上。"""
+    if not OUTPUT_BASE.is_dir():
+        return
+    for p in sorted(OUTPUT_BASE.iterdir()):
+        if not p.is_dir() or p.name.startswith("_"):
+            continue
+        batch = (p / VIDEO_BATCH_MARKER).exists()
+        pending = sorted((p / "videos" / ".pending").glob("*.json"))
+        if not batch and not pending:
+            continue
+        script = load_script(p)
+        if not script:
+            continue
+        try:
+            if batch:
+                job = start_videos_all_job(p.name, p, script)
+                print(f"♻️ 续跑批量出片：{p.name}（{len(pending)} 镜已提交过）→ {job}")
+                continue
+            sb = load_sb_manifest(p)
+            for f in pending:
+                scene = next((s for s in script.get("scenes", []) if s["id"] == f.stem), None)
+                if scene:
+                    job = start_video_scene_job(p.name, p, script, scene, sb.get(f.stem, {}))
+                    print(f"♻️ 续跑单镜：{p.name} {f.stem} → {job}")
+        except Exception as e:
+            print(f"⚠️ {p.name} 续跑失败：{e}")
 
 
 # ============================================================
@@ -2527,9 +2584,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Agnes 漫剧生成器 Web 服务")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=7788)
+    parser.add_argument("--no-resume", action="store_true", help="启动时不续跑上次被打断的出片")
     args = parser.parse_args()
 
     print(f"🎭 Agnes 漫剧生成器 Web UI（三步工作流版）")
     print(f"   访问地址：http://{args.host}:{args.port}")
     print(f"   输出目录：{OUTPUT_BASE}")
+    if not args.no_resume:
+        get_video_clients_if_configured()
+        resume_interrupted_videos()
     app.run(host=args.host, port=args.port, debug=False)

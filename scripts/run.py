@@ -1180,6 +1180,8 @@ def _generate_videos_workers(clients: list, script: dict, sb_manifest: dict,
             print(f"  ⚠️ {sid} 关键帧不存在，跳过视频生成")
             continue
         todo.append((scene, 0))  # (镜头, 已失败次数)
+    # 上次中断时已经提交过的镜头排到最前面，先把它们接回来
+    todo = collections.deque(sorted(todo, key=lambda x: not (vid_dir / ".pending" / f"{x[0]['id']}.json").exists()))
 
     lock = threading.Lock()  # 保护 todo / manifest / checkpoint 文件
 
