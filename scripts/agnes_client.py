@@ -14,6 +14,7 @@ Agnes AI API 客户端
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import pathlib
@@ -79,7 +80,48 @@ def download_image(url: str, out_path: str | pathlib.Path, retries: int = 3) -> 
     raise RuntimeError(f"图片下载 {retries} 次均失败：{last_err}")
 
 
+# ---------- 断点续跑：视频任务号落盘 ----------
+# 提交成功后把 video_id 写到 <成片目录>/.pending/<镜号>.json，下载成功才删。server 重启、断电、崩溃后
+# 再出同一镜时接着轮询原任务，不重新排队。
+PENDING_MAX_AGE = 12 * 3600  # 超过这个时间的任务号不再认
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def pending_path(out_path: str | pathlib.Path) -> pathlib.Path:
+    out = pathlib.Path(out_path)
+    return out.parent / ".pending" / f"{out.stem}.json"
+
+
+def save_pending(out_path, video_id: str, task_id: str, key: str, request: str | None) -> None:
+    """key 是提交用的 Key 的摘要（不是 Key 本身）：查任务要用同一个 Key。
+    request 是请求内容摘要，剧本、分镜、参考音改过就不认旧任务；None 表示不校验。"""
+    f = pending_path(out_path)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"video_id": video_id, "task_id": task_id, "key": key,
+                               "request": request, "submitted_at": time.time()}), encoding="utf-8")
+    os.replace(tmp, f)
+
+
+def load_pending(out_path, request: str) -> dict | None:
+    f = pending_path(out_path)
+    try:
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        fresh = time.time() - float(rec["submitted_at"]) < PENDING_MAX_AGE
+        if rec["video_id"] and fresh and rec.get("request") in (None, request):
+            return rec
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    f.unlink(missing_ok=True)  # 过期，或请求内容变了
+    return None
+
+
 class AgnesClient:
+    _by_key: dict = {}  # Key 摘要 → 客户端，续跑时找回提交任务用的那个 Key
+
     def __init__(self, api_key: str | None = None):
         self.api_key = api_key or os.environ.get("AGNES_API_KEY", "")
         if not self.api_key:
@@ -93,6 +135,8 @@ class AgnesClient:
             "Content-Type": "application/json",
         }
         self.base_url = BASE_URL
+        self.key_digest = _digest(self.api_key)
+        AgnesClient._by_key[self.key_digest] = self
 
     # ===================== Chat =====================
 
@@ -371,14 +415,17 @@ class AgnesClient:
         model: str = DEFAULT_VIDEO_MODEL,
         timeout_s: int = POLL_TIMEOUT,
         interval_s: int = POLL_INTERVAL,
+        max_rejects: int | None = None,
     ) -> dict:
         """
         用 video_id 轮询视频任务状态。
+        max_rejects：连续这么多次查询被拒（4xx，429 除外）就放弃，续跑时认不出旧任务号不用干等到超时。
         ⚠️ 必须用 video_id，不要用 task_id！
         ⚠️ 2.5 版除 text 模式外必须带 model_name，否则查不到。
         返回完整响应 dict（视频地址在 url 字段）。
         """
         deadline = time.time() + timeout_s
+        rejects = 0
         while time.time() < deadline:
             time.sleep(interval_s)
             try:
@@ -390,7 +437,13 @@ class AgnesClient:
                 )
                 resp.raise_for_status()
                 data = resp.json()
+                rejects = 0
             except Exception as e:
+                code = getattr(getattr(e, "response", None), "status_code", None)
+                if max_rejects and code and 400 <= code < 500 and code != 429:
+                    rejects += 1
+                    if rejects >= max_rejects:
+                        raise RuntimeError(f"视频任务查不到（连续 {rejects} 次 HTTP {code}），video_id={video_id}")
                 print(f"  轮询请求失败：{e}，重试中...")
                 continue
 
@@ -485,30 +538,34 @@ class AgnesClient:
         mode="keyframe"：首帧（和可选尾帧）图生视频；mode="reference"：images 参考图 + audios 参考音频（固定音色）。
         """
         out_path = pathlib.Path(out_path)
-        print(f"📹 提交视频任务（{model}，{mode}，{seconds}s，{size}）...")
-        print(f"  Prompt: {prompt[:80]}...")
-        if first_frame:
-            print(f"  首帧: {first_frame[:80]}...")
-        if mode == "reference":
-            print(f"  参考图 {len(images or [])} 张，参考音频 {len(audios or [])} 段")
-
-        task_id, video_id = self.submit_video(
-            prompt=prompt,
-            model=model,
-            first_frame=first_frame,
-            last_frame=last_frame,
-            mode=mode,
-            seconds=seconds,
-            size=size,
-            seed=seed,
-            images=images,
-            audios=audios,
-            aspect_ratio=aspect_ratio,
-        )
-        print(f"  task_id={task_id}, video_id={video_id}")
+        params = dict(prompt=prompt, model=model, first_frame=first_frame, last_frame=last_frame, mode=mode,
+                      seconds=str(seconds), size=size, seed=seed, images=images, audios=audios,
+                      aspect_ratio=aspect_ratio)
+        request = _digest(json.dumps(params, ensure_ascii=False, sort_keys=True))
+        rec = load_pending(out_path, request)
+        if rec:
+            poller = AgnesClient._by_key.get(rec.get("key"), self)
+            video_id = rec["video_id"]
+            print(f"♻️ 接着等上次提交的视频任务（{out_path.stem}，{(time.time() - rec['submitted_at']) / 60:.0f} 分钟前提交，"
+                  f"video_id={video_id}）")
+        else:
+            poller = self
+            print(f"📹 提交视频任务（{model}，{mode}，{seconds}s，{size}）...")
+            print(f"  Prompt: {prompt[:80]}...")
+            if first_frame:
+                print(f"  首帧: {first_frame[:80]}...")
+            if mode == "reference":
+                print(f"  参考图 {len(images or [])} 张，参考音频 {len(audios or [])} 段")
+            task_id, video_id = self.submit_video(**params)
+            save_pending(out_path, video_id, task_id, self.key_digest, request)
+            print(f"  task_id={task_id}, video_id={video_id}")
         print(f"⏳ 轮询视频结果（video_id={video_id}）...")
 
-        result = self.poll_video(video_id, model=model)
+        try:
+            result = poller.poll_video(video_id, model=model, max_rejects=12 if rec else None)
+        except (RuntimeError, TimeoutError):
+            pending_path(out_path).unlink(missing_ok=True)  # 任务失败/超时/查不到：下次重新提交
+            raise
         # Agnes 返回的精确时间戳（秒）：created_at 提交 → started_at 开始生成 → completed_at 完成
         try:
             c, s, e = (int(result.get(k) or 0) for k in ("created_at", "started_at", "completed_at"))
@@ -523,10 +580,13 @@ class AgnesClient:
             or ""
         )
         if not video_url:
+            pending_path(out_path).unlink(missing_ok=True)
             raise RuntimeError(f"视频完成但未返回 URL：{result}")
 
         print(f"✅ 视频生成完成：{video_url[:80]}...")
-        return self.download_video(video_url, out_path)
+        saved = self.download_video(video_url, out_path)  # 下载失败时任务号留着，下次只需重新下载
+        pending_path(out_path).unlink(missing_ok=True)
+        return saved
 
     # ===================== 工具 =====================
 
