@@ -1114,7 +1114,7 @@ def start_videos_all_job(project_id: str, p: pathlib.Path, script: dict) -> str:
             log(f"❌ 视频生成失败：{e}")
 
     start_job_thread(job_id, _run)
-    return jsonify({"job_id": job_id, "status": "pending"})
+    return job_id
 
 
 @app.route("/api/projects/<project_id>/videos/<sid>/generate", methods=["POST"])
@@ -1659,6 +1659,8 @@ def api_edit_scenes(project_id: str):
             "visual": s.get("visual", ""),
             "blocking": s.get("blocking", ""),
             "dialogue": s.get("dialogue", []),
+            "caption": s.get("caption") or "",
+            "intros": s.get("intros") or [],  # 人物出场竖排字幕，拼片时画上去，剪辑器预览照着叠
             "duration": round(dur, 3) if dur else None,
             "video_url": (
                 f"/api/project-files/{project_id}/videos/{sid}.mp4"
@@ -1717,6 +1719,70 @@ def api_edit_scenes(project_id: str):
         ],
         "total_duration": round(sum((s.get("duration") or 0) for s in scenes), 2),
     })
+
+
+@app.route("/api/projects/<project_id>/edit/narration", methods=["GET", "PUT"])
+def api_edit_narration(project_id: str):
+    """剪辑器旁白轨：读 / 存声音设置和逐句覆盖（项目的 narration.json）。GET 顺带配好每句音频，返回时长。"""
+    p = validate_project(project_id)
+    if not p:
+        return jsonify({"error": "项目不存在"}), 404
+    script = load_script(p)
+    if not script:
+        return jsonify({"error": "脚本不存在"}), 404
+    scenes = script.get("scenes", [])
+    if request.method == "PUT":
+        body = request.get_json(force=True, silent=True) or {}
+        try:
+            generator.save_narration(p, scenes, body.get("settings") or {}, body.get("items") or [])
+        except (TypeError, ValueError):
+            return jsonify({"error": "旁白数据格式不对"}), 400
+    settings, items = generator.load_narration(p, scenes)
+    for it in items:
+        it.update(_narration_audio_info(project_id, p, it["text"], settings))
+    return jsonify({"settings": settings, "items": items, "defaults": generator.narration_settings()})
+
+
+def _narration_audio_info(project_id: str, p: pathlib.Path, text: str, settings: dict) -> dict:
+    mp3 = generator.narration_audio(p, text, settings)
+    if not mp3:
+        return {"url": None, "duration": None}
+    return {"url": f"/api/project-files/{project_id}/narration/{mp3.name}",
+            "duration": round(generator.get_audio_duration(mp3), 2)}
+
+
+@app.route("/api/projects/<project_id>/edit/narration/tts", methods=["POST"])
+def api_edit_narration_tts(project_id: str):
+    """试听：按给定文字和声音设置配一句（不改 narration.json）。"""
+    p = validate_project(project_id)
+    if not p:
+        return jsonify({"error": "项目不存在"}), 404
+    body = request.get_json(force=True, silent=True) or {}
+    text = str(body.get("text") or "").strip()
+    if not text or len(text) > 200:
+        return jsonify({"error": "旁白文字要 1–200 字"}), 400
+    info = _narration_audio_info(project_id, p, text, generator.narration_settings(body.get("settings")))
+    if not info["url"]:
+        return jsonify({"error": "配音失败（检查网络，或声音名写错了）"}), 502
+    return jsonify(info)
+
+
+@app.route("/api/projects/<project_id>/edit/subtitles", methods=["GET", "PUT"])
+def api_edit_subtitles(project_id: str):
+    """剪辑器字幕轨：每条字幕挂在哪一镜、几秒到几秒。PUT 只存手动调过的。"""
+    p = validate_project(project_id)
+    if not p:
+        return jsonify({"error": "项目不存在"}), 404
+    script = load_script(p)
+    if not script:
+        return jsonify({"error": "脚本不存在"}), 404
+    if request.method == "PUT":
+        body = request.get_json(force=True, silent=True) or {}
+        try:
+            generator.save_subtitles(p, script, body.get("items") or [])
+        except (TypeError, ValueError, KeyError):
+            return jsonify({"error": "字幕数据格式不对"}), 400
+    return jsonify({"items": generator.load_subtitles(p, script)})
 
 
 @app.route("/api/projects/<project_id>/edit/render", methods=["POST"])
