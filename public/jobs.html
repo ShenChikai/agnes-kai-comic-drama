@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>📊 任务看板 · AgnesKai 漫剧</title>
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/sidebar.css">
+<style>
+:root{--ink:var(--text-primary);--mute:var(--text-secondary);--card:var(--surface-2);--edge:var(--border)}
+.jb *{box-sizing:border-box;min-width:0}
+.band{padding:clamp(20px,3vw,36px) 28px}
+.jb{color:var(--ink)}
+.wrap{max-width:1180px;margin:0 auto}
+h1{font:800 clamp(26px,3.6vw,38px)/1.1 var(--font-sans);letter-spacing:-.02em;margin:0 0 6px}
+.lede{color:var(--mute);margin:0 0 18px}
+.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:16px}
+.toolbar button,.toolbar select{font:600 13px var(--font-sans);border:1px solid var(--edge);background:var(--card);color:var(--ink);border-radius:8px;padding:7px 12px;cursor:pointer}
+.toolbar button:hover{border-color:var(--ink)}
+.toolbar .live{display:flex;align-items:center;gap:6px;color:var(--mute);font-size:13px;margin-left:auto}
+.dotpulse{width:8px;height:8px;border-radius:50%;background:#2ecc8f;animation:pulse 1.4s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+.proj{margin-bottom:22px}
+.proj h2{font:800 17px var(--font-sans);margin:0 0 8px;display:flex;align-items:center;gap:8px}
+.proj h2 .cnt{font:600 12px var(--font-sans);color:var(--mute)}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--edge);border-radius:10px;padding:12px 14px;cursor:pointer;transition:border-color .15s}
+.card:hover{border-color:var(--ink)}
+.card .top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
+.card .ttype{font:700 14px var(--font-sans)}
+.badge{font:700 11px var(--font-sans);padding:2px 8px;border-radius:999px;white-space:nowrap}
+.badge.pending{background:#f0b42933;color:#c9950a}
+.badge.running{background:#4d8dff33;color:#4d8dff}
+.badge.done{background:#2ecc8f33;color:#2ecc8f}
+.badge.failed{background:#ff5a4f33;color:#ff5a4f}
+.card .tail{font-size:12px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .meta{font-size:11px;color:var(--mute);margin-top:6px}
+.empty{color:var(--mute);padding:40px 0;text-align:center}
+/* 详情弹层 */
+.ov{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;align-items:center;justify-content:center;z-index:50}
+.ov.show{display:flex}
+.panel{background:var(--bg);border:1px solid var(--edge);border-radius:12px;width:min(760px,92vw);max-height:84vh;display:flex;flex-direction:column}
+.panel .ph{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--edge)}
+.panel .ph b{font-size:16px}
+.panel .ph button{margin-left:auto;background:none;border:none;color:var(--mute);font-size:20px;cursor:pointer}
+.panel .pb{padding:14px 18px;overflow:auto;flex:1}
+.loglines{font:12px/1.6 Consolas,"SFMono-Regular",monospace;background:var(--surface-3);border-radius:8px;padding:10px 12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.resultbox{margin-top:10px;font-size:13px;color:var(--mute);word-break:break-all}
+</style>
+</head>
+<body>
+<div class="jb">
+<section class="band">
+ <div class="wrap">
+  <h1>📊 任务看板</h1>
+  <p class="lede">按项目分组查看所有生成请求（脚本、角色卡、分镜、视频、渲染、剪辑）的实时进度。</p>
+  <div class="toolbar">
+   <select id="f-status">
+    <option value="">全部状态</option>
+    <option value="running">进行中</option>
+    <option value="pending">等待中</option>
+    <option value="done">已完成</option>
+    <option value="failed">失败</option>
+   </select>
+   <button id="btn-refresh">刷新</button>
+   <span class="live"><span class="dotpulse"></span>每 3 秒自动刷新</span>
+  </div>
+  <div id="list"></div>
+ </div>
+</section>
+</div>
+
+<div class="ov" id="ov">
+ <div class="panel">
+  <div class="ph"><b id="ov-title">任务详情</b><button id="ov-close">✕</button></div>
+  <div class="pb">
+   <div class="loglines" id="ov-logs"></div>
+   <div class="resultbox" id="ov-result"></div>
+  </div>
+ </div>
+</div>
+
+<script>
+(function(){
+"use strict";
+var TASK_LABEL = {
+  script:"脚本创作", char:"角色卡", sb_all:"分镜(全部)", sb:"分镜",
+  vid_all:"视频(全部)", vid:"视频", render:"渲染合成", edit:"剪辑导出", auto:"自动模式"
+};
+function taskLabel(job){
+  var tt = job.task_type || "";
+  // task_type 形如 sb_S05 / vid_S07 / vid_all 等，按前缀归类
+  for(var k in TASK_LABEL){ if(tt===k || tt.indexOf(k+"_")===0 || tt.indexOf(k)===0) return TASK_LABEL[k]; }
+  return tt || (job.theme ? "一键生成" : "任务");
+}
+function statusLabel(s){
+  return {pending:"等待中",running:"进行中",done:"已完成",failed:"失败"}[s] || s;
+}
+function fmtTime(ts){
+  if(!ts) return "";
+  var d = new Date(ts*1000);
+  return d.toLocaleString("zh-CN",{hour12:false});
+}
+var curJobId = null;
+function render(jobs){
+  var statusFilter = document.getElementById("f-status").value;
+  var groups = {};
+  jobs.forEach(function(j){
+    if(statusFilter && j.status !== statusFilter) return;
+    var pid = j.project_id || "(未分类 / 旧版一键生成)";
+    (groups[pid] = groups[pid] || []).push(j);
+  });
+  var pids = Object.keys(groups);
+  var list = document.getElementById("list");
+  if(pids.length===0){ list.innerHTML = '<div class="empty">没有符合条件的任务</div>'; return; }
+  var html = "";
+  pids.forEach(function(pid){
+    var items = groups[pid];
+    html += '<div class="proj"><h2>📁 '+esc(pid)+' <span class="cnt">'+items.length+' 个任务</span></h2><div class="cards">';
+    items.forEach(function(j){
+      html += '<div class="card" data-id="'+esc(j.id)+'">'+
+        '<div class="top"><span class="ttype">'+esc(taskLabel(j))+'</span>'+
+        '<span class="badge '+esc(j.status)+'">'+esc(statusLabel(j.status))+'</span></div>'+
+        '<div class="tail">'+esc(j.log_tail || (j.status==="pending" ? "排队中…" : ""))+'</div>'+
+        '<div class="meta">'+fmtTime(j.created_at)+'</div>'+
+        '</div>';
+    });
+    html += '</div></div>';
+  });
+  list.innerHTML = html;
+  Array.prototype.forEach.call(list.querySelectorAll(".card"), function(el){
+    el.addEventListener("click", function(){ openDetail(el.dataset.id); });
+  });
+}
+function esc(s){ return String(s==null?"":s).replace(/[&<>"]/g, function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];}); }
+function refresh(){
+  fetch("/api/jobs").then(function(r){return r.json();}).then(function(d){
+    render(d.jobs || []);
+    if(curJobId) refreshDetail(curJobId);
+  }).catch(function(){});
+}
+function openDetail(id){
+  curJobId = id;
+  document.getElementById("ov").classList.add("show");
+  refreshDetail(id);
+}
+function refreshDetail(id){
+  fetch("/api/jobs/"+encodeURIComponent(id)).then(function(r){return r.json();}).then(function(j){
+    if(j.error) return;
+    document.getElementById("ov-title").textContent = taskLabel(j) + "  ·  " + statusLabel(j.status);
+    document.getElementById("ov-logs").textContent = (j.logs||[]).join("\n") || "（暂无日志）";
+    document.getElementById("ov-result").textContent = j.result ? ("结果：" + j.result) : "";
+  }).catch(function(){});
+}
+document.getElementById("ov-close").addEventListener("click", function(){
+  document.getElementById("ov").classList.remove("show"); curJobId = null;
+});
+document.getElementById("ov").addEventListener("click", function(e){
+  if(e.target.id==="ov"){ e.currentTarget.classList.remove("show"); curJobId = null; }
+});
+document.getElementById("btn-refresh").addEventListener("click", refresh);
+document.getElementById("f-status").addEventListener("change", refresh);
+refresh();
+setInterval(refresh, 3000);
+})();
+</script>
+<script src="/sidebar.js"></script>
+</body>
+</html>

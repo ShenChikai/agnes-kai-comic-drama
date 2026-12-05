@@ -202,7 +202,8 @@ body.nav-collapsed .loading{left:66px}
 .pv-vwrap.portrait .pv-cap span{font-size:11px}
 .pv-cap{position:absolute;left:0;right:0;bottom:8px;z-index:2;display:flex;flex-direction:column;align-items:center;gap:3px;padding:0 10px;pointer-events:none}
 .pv-over{position:absolute;inset:0;z-index:2;pointer-events:none;overflow:hidden}
-.pv-intro{position:absolute;top:10%;display:flex;gap:.9em;color:#fff;font-family:KaiTi,STKaiti,serif;text-shadow:1px 1px 3px #000,0 0 2px #000;line-height:1.1;writing-mode:horizontal-tb}
+.pv-intro{position:absolute;top:10%;display:flex;pointer-events:auto;cursor:move;user-select:none;padding:0 2px;border:1px dashed transparent;color:#fff;font-family:KaiTi,STKaiti,serif;text-shadow:1px 1px 3px #000,0 0 2px #000;line-height:1.1;writing-mode:horizontal-tb}
+.pv-intro:hover,.pv-intro.dragging{border-color:rgba(255,255,255,.8);background:rgba(0,0,0,.25)}
 .pv-intro b,.pv-intro em{writing-mode:vertical-rl;text-orientation:upright;font-style:normal;font-weight:400;white-space:nowrap}
 .pv-intro em{padding-top:.4em}
 .pv-shotcap{position:absolute;left:0;right:0;top:72%;text-align:center;color:#fff;text-shadow:2px 2px 3px #000}
@@ -297,7 +298,7 @@ body.nav-collapsed .loading{left:66px}
       <span id="zoomVal">26</span> px/s
     </div>
     <div class="tb-group" title="镜头间交叉淡化时长（导出与「拼接成片」共用项目设置）">
-      转场 <input type="number" id="transIn" min="0.1" max="2" step="0.1" value="0.3" style="width:64px" onchange="setTransition(this.value)"> 秒
+      转场 <input type="number" id="transIn" min="0.1" max="2" step="0.1" value="0.1" style="width:64px" onchange="setTransition(this.value)"> 秒
     </div>
     <div class="grow"></div>
     <div class="tb-group">
@@ -492,7 +493,7 @@ const r2=v=>Math.max(0,+v.toFixed(3));
 const spd=sid=>{const e=vState[sid];return (e&&e.speed)||1;};
 // 片段内源时间 t → 全片时间轴时间（考虑变速）
 const segGT=(seg,t)=>seg.startX/pps+(t-seg.in)/(seg.speed||1);
-let transitionSec=0.3;
+let transitionSec=0.1;
 const defaultClip=()=>({in:0,out:5,enabled:true});
 
 function hideLoading(){const el=document.getElementById('loading');if(el){el.classList.add('hide');setTimeout(()=>{el.style.display='none';},400);}}
@@ -815,11 +816,11 @@ function applySpeedLive(){
   updatePlayhead();updatePvTime();
 }
 async function loadTransition(){
-  try{const d=await api('/api/projects/'+pid);const t=parseFloat((d.meta||{}).transition);transitionSec=isNaN(t)?0.3:t;}catch(e){transitionSec=0.3;}
+  try{const d=await api('/api/projects/'+pid);const t=parseFloat((d.meta||{}).transition);transitionSec=isNaN(t)?0.1:t;}catch(e){transitionSec=0.1;}
   const el=document.getElementById('transIn');if(el)el.value=transitionSec;
 }
 async function setTransition(v){
-  let n=parseFloat(v);if(isNaN(n))n=0.3;n=Math.min(2,Math.max(0.1,Math.round(n*10)/10));transitionSec=n;
+  let n=parseFloat(v);if(isNaN(n))n=0.1;n=Math.min(2,Math.max(0.1,Math.round(n*10)/10));transitionSec=n;
   document.getElementById('transIn').value=n;
   try{await api('/api/projects/'+pid+'/meta',{method:'PUT',body:{transition:n}});}catch(e){}
 }
@@ -932,20 +933,55 @@ function pvGlobalT(){
 function updateOverlay(gt){
   const el=document.getElementById('pvOver');if(!el)return;
   let html='';
-  const seg=gt==null?null:narSegs().find(s=>gt>=s.start&&gt<s.start+s.dur);
+  const cur=pv.segs[pv.idx];  // 暂停时按当前镜头取：镜头开头的时间点会因浮点误差落到上一镜
+  const seg=gt==null?null:narSegs().find(s=>(!pv.playing&&cur)?s.sid===cur.sid:(gt>=s.start&&gt<s.start+s.dur));
   if(seg){
     const s=origScenes.find(x=>x.sid===seg.sid)||{},t=gt-seg.start,h=el.clientHeight||190;
     const hold=Math.min(Math.max(seg.dur,2.5)-0.6,3.8);
-    if(t>=0.3&&t<hold+0.5)(s.intros||[]).forEach(it=>{
+    if(!pv.playing||(t>=0.3&&t<hold+0.5))(s.intros||[]).forEach((it,k)=>{
       const cols=(it.cols||[]).flatMap(c=>c.replace(/[「」『』“”]/g,'').split(/[，,、]/)).filter(x=>x.trim());
-      const parts=[`<b style="font-size:${h/11}px">${escHtml(it.name)}</b>`].concat(cols.map(c=>`<em style="font-size:${h/22}px">${escHtml(c)}</em>`));
+      const parts=[`<b style="font-size:${h/11}px">${escHtml(it.name)}</b>`].concat(cols.map(c=>`<em style="font-size:${h/26}px;margin:0 ${h/26*0.22}px">${escHtml(c)}</em>`));
       const left=it.side==='left';
       if(!left)parts.reverse();  // 名字总在最靠画面边缘的一列
-      html+=`<div class="pv-intro" style="${left?'left':'right'}:6%">${parts.join('')}</div>`;
+      const at=(it.x!=null&&it.y!=null)?`left:${it.x*100}%;top:${it.y*100}%`:`${left?'left':'right'}:3.5%`;
+      html+=`<div class="pv-intro" style="${at}" title="拖动调整位置，双击恢复默认" onmousedown="introDrag(event,'${seg.sid}',${k})" ondblclick="introReset('${seg.sid}',${k})">${parts.join('')}</div>`;
     });
     if(s.caption&&t>=0.4&&t<Math.max(seg.dur,2)-0.2)html+=`<div class="pv-shotcap" style="font-size:${h/16}px">${escHtml(s.caption)}</div>`;
   }
-  if(el.innerHTML!==html)el.innerHTML=html;
+  if(!_introDragging&&el._html!==html){el._html=html;el.innerHTML=html;}
+}
+let _introDragging=false;
+// 在监视器上拖人物字幕；位置按画面比例存，导出和「拼接成片」用同一份
+function introDrag(e,sid,k){
+  e.preventDefault();e.stopPropagation();
+  if(pv.playing)pausePreview();
+  const box=e.currentTarget,wrap=document.getElementById('pvOver');
+  const it=((origScenes.find(x=>x.sid===sid)||{}).intros||[])[k];if(!it)return;
+  const W=wrap.clientWidth,H=wrap.clientHeight,x0=box.offsetLeft,y0=box.offsetTop,mx=e.clientX,my=e.clientY;
+  let moved=false;_introDragging=true;box.classList.add('dragging');
+  function mv(ev){
+    const dx=ev.clientX-mx,dy=ev.clientY-my;if(!moved&&Math.abs(dx)+Math.abs(dy)<3)return;moved=true;
+    box.style.right='auto';
+    box.style.left=Math.min(W-box.offsetWidth,Math.max(0,x0+dx))+'px';
+    box.style.top=Math.min(H-box.offsetHeight,Math.max(0,y0+dy))+'px';
+  }
+  async function up(){
+    document.removeEventListener('mousemove',mv);document.removeEventListener('mouseup',up);
+    _introDragging=false;box.classList.remove('dragging');
+    if(!moved)return;
+    it.x=Math.round(box.offsetLeft/W*10000)/10000;it.y=Math.round(box.offsetTop/H*10000)/10000;
+    await introSave(sid,it.name,it.x,it.y);
+  }
+  document.addEventListener('mousemove',mv);document.addEventListener('mouseup',up);
+}
+async function introReset(sid,k){
+  const it=((origScenes.find(x=>x.sid===sid)||{}).intros||[])[k];if(!it)return;
+  delete it.x;delete it.y;updateOverlay(pvGlobalT());
+  await introSave(sid,it.name,null,null);
+}
+async function introSave(sid,name,x,y){
+  try{await api(`/api/projects/${pid}/edit/intro-position`,{method:'PUT',body:{sid,name,x,y}});}
+  catch(e){alert('字幕位置没保存上：'+e.message);}
 }
 function updateCaption(gt){
   updateOverlay(gt);

@@ -41,12 +41,16 @@ from agnes_client import AgnesClient, download_image
 # ===================== 配置 =====================
 
 STYLE_PRESETS = {
+    # 《破禁修仙》换画风重做时改的（用户 2026-12-06 第二次调整）：中文描述性提示词在这个后端上很容易被模型
+    # 自己的默认画法盖过（漂到写实照片或扁平插画），改用英文 CG 技术术语当主锚点——这类词是模型训练语料里
+    # 很具体的技术标签（Unreal Engine 5、PBR、subsurface scattering、strand-based hair），比松散的中文描述句管用。
+    # 四组参考词分别覆盖角色/场景/动作/写实四个方向，合并进 prefix/quality/lighting，不再单独分字段。
     "三渲二国风": {
-        "prefix": "三渲二国风动画风格，工笔线条，中国传统审美，精致角色设计",
-        "lighting": "电影级光影，柔和自然光配合体积光，水墨晕染质感",
-        "palette": "青绿山水色调，朱砂点缀，金色装饰细节",
-        "quality": "masterpiece, best quality, ultra detailed, professional animation, 8K render, sharp focus",
-        "negative": "low quality, blurry, deformed, ugly, bad anatomy, watermark, text",
+        "prefix": "Chinese style 3D character render, Unreal Engine 5 quality, next-gen 3D game CG rendering, 中国风仙侠人物设计",
+        "lighting": "studio lighting with soft shadows, volumetric lighting, god rays through mist, dramatic rim lighting, high contrast shadows, depth of field, cinematic composition, 电影级打光",
+        "palette": "冷暖色调对比，青绿山水色调，朱砂点缀，金色装饰细节",
+        "quality": "masterpiece, best quality, detailed skin texture, subsurface scattering, realistic fabric wrinkles, flowing silk material, strand-based hair rendering, dynamic hair strands, physically based rendering (PBR), realistic material, hyper-detailed texture, high-fidelity character showcase, ultra detailed, 8K",
+        "negative": "low quality, blurry, deformed, ugly, bad anatomy, watermark, text, flat amateur snapshot photo, dull flat lighting, painterly brush strokes, impasto, flat 2D illustration, mobile gacha game cute moe style, exaggerated caricature expression, sneaky smirking face, oily greasy expression, chibi proportions, overly rosy cheeks",
     },
     "水墨": {
         "prefix": "中国水墨画风格，留白意境，泼墨技法，传统国画美学",
@@ -120,7 +124,7 @@ IMAGE_SIZES = {
 }
 
 
-DEFAULT_TRANSITION = 0.3  # 镜头间交叉淡化默认时长（秒）；项目 meta.transition 可覆盖。
+DEFAULT_TRANSITION = 0.1  # 镜头间交叉淡化默认时长（秒）；项目 meta.transition 可覆盖。
 # 原为 0.8：台词按固定语速铺满整镜，交叠 0.8s 会吃掉前一镜最后、后一镜最前的字；用户试看后认为 0.5 也偏长，定 0.3（2026-11-30）
 
 
@@ -537,7 +541,12 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
         # 每种图一张——全身 / 半身特写 / 三视图（/ 表情）
         # 关键：先生成 full 立绘（文生图），再以 full 为参考图生图生成其余几张，
         # 保证同一角色的各张图外观严格一致（发型/服饰/五官锁定），提升跨片段一致性。
-        pers = (char.get("personality") or "").strip()
+        # 性格整句（含口头禅、方言、能力这些非外观信息）直接塞进出图提示词会画歪：
+        # 钱五「笑里藏刀，口头禅「账要留尾」」整句喂进去，模型按字面画出一脸讨好的猥琐侧脸偷笑；
+        # 苏蘅「爱笑，难过时反而不哭，低头干活。懂草药……」整句喂进去，把人画成了手游萌系甜妹（用户 2026-12-06 反馈）。
+        # 只取第一个逗号/分号/句号前的短语当「气质」，别把整段性格、台词、技能都塞进画面提示词
+        pers_raw = (char.get("personality") or "").strip()
+        pers = re.split(r"[，,；;。]", pers_raw)[0].strip() if pers_raw else ""
         # 用户自己提供的参考图（系列剧「角色与道具」页上传，比如在网页 AI 上反复试出来的正面图）：
         # full 以它为参考图生成，其余几张同时参考 full 和它
         user_ref = char.get("ref_image")
@@ -718,6 +727,31 @@ def collect_storyboard_refs(scene: dict, char_manifest: dict, item_manifest: dic
     return char_refs + item_refs, missing, len(item_refs), dropped
 
 
+# 定妆文字里描述神态的小句：每一镜都追加会把本镜要的表情冲掉（周易定妆里的「目光沉静锐利」让中枪镜头一脸平静，2026-12-05）
+_LOOK_EXPRESSION = re.compile(r"目光|眼神|神情|神色|表情|总挂着笑|不怒自威|不苟言笑")
+# 本镜里道具被打坏时，定妆文字里那件完好的道具要拿掉，否则两句打架
+_BROKEN_ITEMS = (("玉佩", re.compile(r"弹坑|打坏|玉佩[^。]{0,60}(裂|碎)|(裂|碎)[^。]{0,20}玉佩")),)
+
+
+def look_for_shot(desc: str, shot_text: str) -> str:
+    """定妆文字 → 本镜可用的外观描述：去掉神态小句，去掉本镜里已经打坏的道具。"""
+    # 道具收起来或拿到手上时，定妆里「默认拿法」那一大段会和本镜打架
+    if "罗盘揣" in (shot_text or ""):
+        desc = re.sub(r"左手托一只.*?不是西式烟斗；", "", desc or "", flags=re.S)
+    if re.search(r"右手[^。；]{0,12}(握|抽|抡|攥)[^。；]{0,10}锤|(握|抡)[^。；]{0,8}土工锤", shot_text or ""):
+        desc = re.sub(r"后腰布带右侧别着一把短柄铁锤.*?露出一截；", "", desc or "", flags=re.S)
+    broken = [name for name, pat in _BROKEN_ITEMS if pat.search(shot_text or "")]
+    parts = re.split(r"([，；。])", desc or "")
+    out = []
+    for clause, sep in zip(parts[0::2], parts[1::2] + [""]):
+        if _LOOK_EXPRESSION.search(clause) or any(n in clause for n in broken) or (broken and clause == "露在衣襟外"):
+            if sep == "。" and out:
+                out[-1] = out[-1].rstrip("，；") + "。"
+            continue
+        out.append(clause + sep)
+    return "".join(out).rstrip("，；")
+
+
 def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool, n_item_refs: int = 0) -> str:
     """分镜关键帧提示词（批量 generate_storyboard 与 server 单镜接口共用）。
 
@@ -728,6 +762,12 @@ def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool, n_ite
     negative_tags = style_info.get("negative", "")
     avoid_hint = f" avoid: {negative_tags}" if negative_tags else ""
     subject = scene.get("keyframe") or scene.get("action", "")
+    expression = (scene.get("expression") or "").strip()
+    head, mark, tail = subject.partition("画面中每个人的外观——")
+    if mark:  # 剧本转换时追加的定妆文字：按本镜过滤
+        looks, ref_mark, rest = tail.partition("参考图依次是")
+        looks = look_for_shot(looks.rstrip("。"), head + expression)  # 整段过滤：定妆里大段描述自带分号，切开后匹配不到
+        subject = head + mark + looks + "。" + ref_mark + rest
     blocking = scene.get("blocking", "")
     visual = scene.get("visual", "")
 
@@ -736,7 +776,8 @@ def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool, n_ite
     if has_refs:
         consistency_hint = (
             "，画面中角色外观必须与参考图严格一致，"
-            "发型、服饰、五官与配色不得改变，保持同一角色形象；"
+            "发型、服饰、脸型五官和配色保持同一角色形象；"
+            "参考图是没有表情的定妆照，表情、神态、眼睛开合一律按本镜文字画，不要照搬参考图的表情；"
             "参考图只用来确定人物的长相、发型和服装，人物的姿势、朝向、景别、机位、构图和背景"
             "全部按文字描述来画，不要照搬参考图里的站姿、正面朝向和构图"
         )
@@ -752,6 +793,7 @@ def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool, n_ite
             )
     # 主体和机位放最前面：画风前缀很长，排在前面时会冲淡姿势和朝向描述
     parts = [
+        *([f"人物表情（本图最重要，一眼就能看出）：{expression}"] if expression else []),
         f"画面主体（定格瞬间）：{subject}",
         f"镜头语言：{scene.get('camera', '')}",
         f"场景：{scene.get('location', '')}，{scene.get('time', '')}",
@@ -948,7 +990,8 @@ def build_video_prompt(scene: dict, style_info: dict,
     # 画面里的人：圣经角色 characters + 系列剧的临时人物 extras（没有角色卡，只靠文字）
     on_screen = list(scene.get("characters", [])) + list(scene.get("extras") or [])
     if by_id:
-        descs = [f"{by_id[cid].get('name', cid)}：{by_id[cid].get('visual', '')}"
+        shot_text = f"{scene.get('keyframe', '')}{action}{scene.get('expression', '')}"
+        descs = [f"{by_id[cid].get('name', cid)}：{look_for_shot(by_id[cid].get('visual', ''), shot_text)}"
                  for cid in on_screen if cid in by_id]
         if descs:
             appearance = "角色外观全程保持不变——" + "；".join(descs) + "，"
@@ -1003,10 +1046,15 @@ def build_video_prompt(scene: dict, style_info: dict,
     # 背景音乐交给剪辑器统一铺整轨，避免每个镜头各自生成不同的音乐
     sound_hint = "音频只包含人声与画面中的环境音效，不要背景音乐，"
     # v2：实时速度、去掉"顺滑/电影感"等会把动作拖慢的措辞
-    motion_hint = ("real-time speed, quick decisive movements, no slow motion，"
+    # 剧本里写了要慢动作的镜头（子弹时间）不再加「不要慢动作」，否则两句打架；「没有慢动作」这类否定写法不算
+    slow = bool(re.search(r"(?<!没有)(?<!不要)(?<!无)慢动作", action))
+    motion_hint = ("cinematic bullet-time, extreme slow motion，" if slow else
+                   "real-time speed, quick decisive movements, no slow motion，"
                    if v2 else "smooth fluid motion，natural character movement，")
 
     head = [speech, f"{action}"]
+    if (scene.get("expression") or "").strip():
+        head.insert(0, f"整个镜头里的表情始终是：{scene['expression'].strip()}")
     if visual:
         head.append(f"{visual}")
     if blocking:
@@ -1299,7 +1347,7 @@ def _audio_xfade_filter(durations: list, transition: float, gains_db: list | Non
     按 gains_db 做逐镜响度预均衡，再与下一段交叉淡化 transition 秒——与 xfade 每次重叠 transition 秒一致。
     """
     gains_db = gains_db or [0.0] * len(durations)
-    parts = [f"[{i}:a]atrim=0:{d:.3f},asetpts=PTS-STARTPTS,aresample=48000,"
+    parts = [f"[{i}:a]apad,atrim=0:{d:.4f},asetpts=PTS-STARTPTS,aresample=48000,"
              f"volume={gains_db[i]:.2f}dB[a{i}]"
              for i, d in enumerate(durations)]
     prev = "[a0]"
@@ -1343,7 +1391,7 @@ def edit_final(project_dir: pathlib.Path, script: dict, vid_manifest: dict,
         if vid_path.exists():
             video_files.append(vid_path)
             captions.append(scene.get("caption") or None)
-            intros.append(scene.get("intros") or [])
+            intros.append(intros_with_positions(project_dir, sid, scene.get("intros")))
             used_scenes.append(scene)
         else:
             print(f"  ⚠️ {sid}.mp4 不存在，跳过")
@@ -1359,7 +1407,7 @@ def edit_final(project_dir: pathlib.Path, script: dict, vid_manifest: dict,
         shutil.copy2(video_files[0], final)
     else:
         # 构建 xfade 滤镜链
-        transition_duration = transition  # 转场时长（默认 0.3s，可由项目 meta.transition 调整）
+        transition_duration = transition  # 转场时长（默认 0.1s，可由项目 meta.transition 调整）
         n = len(video_files)
 
         # 输入
@@ -1371,7 +1419,7 @@ def edit_final(project_dir: pathlib.Path, script: dict, vid_manifest: dict,
         # 获取每个视频的实际时长
         durations = []
         for vf in video_files:
-            dur = get_video_duration(vf)
+            dur = clip_duration(vf)
             durations.append(dur)
 
         # xfade 链：[0][1]xfade=transition=fade:duration=T:offset=O[v01]; [v01][2]xfade=...
@@ -1440,7 +1488,7 @@ def edit_final(project_dir: pathlib.Path, script: dict, vid_manifest: dict,
         segments, at = [], 0.0
         for sc, vf in zip(used_scenes, video_files):
             segments.append((sc["id"], at, 0.0, 1.0))
-            at += get_video_duration(vf) - transition
+            at += clip_duration(vf) - transition
         write_srt_from_items(load_subtitles(project_dir, script), segments, at + transition, srt_path)
     else:
         generate_srt(script, srt_path, scene_duration=scene_duration, vid_manifest=vid_manifest,
@@ -1480,8 +1528,8 @@ def _get_video_size(path: pathlib.Path) -> tuple[int, int]:
 
 
 # ---------- 人物出场竖排字幕（楷体）与旁白（用户 2026-12-05） ----------
-SERIES_NARRATOR_VOICE = "zh-CN-YunjianNeural"   # 用户选的（2026-12-05）：edge-playback --voice zh-CN-YunjianNeural --rate=-18% --pitch=-10Hz
-SERIES_NARRATOR_RATE, SERIES_NARRATOR_PITCH = "-18%", "-10Hz"
+SERIES_NARRATOR_VOICE = "zh-CN-YunjianNeural"   # 用户选的（2026-12-05）：edge-playback --voice zh-CN-YunjianNeural --rate=+5% --pitch=-0Hz
+SERIES_NARRATOR_RATE, SERIES_NARRATOR_PITCH = "+5%", "-0Hz"
 
 
 def _kaiti_font() -> str | None:
@@ -1491,6 +1539,35 @@ def _kaiti_font() -> str | None:
         if os.path.exists(fp):
             return fp
     return _detect_cjk_font()
+
+
+# 人物竖排字幕的位置默认按剧本的 @左/@右 排；剪辑器预览里拖过的记在项目的 intros.json：
+# {"S04#阿荞": {"x": 字幕块左边缘占画面宽度的比例, "y": 上边缘占画面高度的比例}}
+INTRO_FILE = "intros.json"
+
+
+def _read_intro_positions(project_dir: pathlib.Path) -> dict:
+    try:
+        d = json.loads((project_dir / INTRO_FILE).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def intros_with_positions(project_dir: pathlib.Path, sid: str, intros: list | None) -> list:
+    pos = _read_intro_positions(project_dir)
+    return [{**it, **(pos.get(f"{sid}#{it['name']}") or {})} for it in intros or []]
+
+
+def save_intro_position(project_dir: pathlib.Path, sid: str, name: str, x: float | None, y: float | None) -> None:
+    """x 为 None 表示恢复默认排版。"""
+    pos = _read_intro_positions(project_dir)
+    key = f"{sid}#{name}"
+    if x is None:
+        pos.pop(key, None)
+    else:
+        pos[key] = {"x": round(min(0.97, max(0.0, float(x))), 4), "y": round(min(0.95, max(0.0, float(y))), 4)}
+    (project_dir / INTRO_FILE).write_text(json.dumps(pos, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _intro_filter(intros: list, duration: float, idx: int) -> str:
@@ -1510,20 +1587,28 @@ def _intro_filter(intros: list, duration: float, idx: int) -> str:
         for c in it.get("cols", []):  # 一格里有逗号的拆成几列；直角引号竖排不好看，去掉
             cols += [x for x in re.split(r"[，,、]", re.sub(r"[「」『』“”]", "", c)) if x.strip()]
         name_fs, info_fs = "h/11", "h/26"
-        col_w = "(h/26*2.1)"  # 列和列之间要比字和字之间宽得多，不然会被横着读
+        col_w = "(h/26*1.45)"  # 列间距要大于字间距（否则会被横着读），又不能太宽挡住人物（用户 2026-12-05 嫌 2.1 倍太远）
         # 名字列总在最靠画面边缘的位置，信息列往画面里排：右侧从右往左，左侧从左往右（不压到人物）
         left = it.get("side") == "left"
-        name_x = "(w*0.06)" if left else "(w*0.94-h/11)"
-        texts = [(it["name"], name_fs, name_x, "h*0.10")]
+        name_x = "(w*0.035)" if left else "(w*0.965-h/11)"
+        top = "h*0.10"
+        info_top = "h*0.13"
+        placed = it.get("x") is not None and it.get("y") is not None
+        if placed:  # 拖过的：x/y 是整块的左上角
+            block_left = f"w*{float(it['x']):.4f}"
+            name_x = f"({block_left})" if left else f"({block_left}+h/80+{len(cols)}*{col_w})"
+            top, info_top = f"h*{float(it['y']):.4f}", f"h*{float(it['y']) + 0.03:.4f}"
+        texts = [(it["name"], name_fs, name_x, top)]
         for k, c in enumerate(cols):
-            x = (f"(w*0.06+h/11+h/40+{k}*{col_w})" if left
-                 else f"({name_x}-h/40-{k + 1}*{col_w})")
-            texts.append((c, info_fs, x, "h*0.13"))
+            x = (f"({name_x}+h/11+h/80+{k}*{col_w})" if left
+                 else f"({name_x}-h/80-{k + 1}*{col_w})")
+            texts.append((c, info_fs, x, info_top))
         for k, (txt, fs, x, y) in enumerate(texts):
             tf = pathlib.Path(tempfile.gettempdir()) / f"agnes_intro_{os.getpid()}_{idx}_{j}_{k}.txt"
-            tf.write_text("\n".join(ch for ch in txt.strip() if not ch.isspace()), encoding="utf-8")
+            # 按字节写：Windows 文本模式会写成 CRLF，drawtext 当成两次换行，上下两个字隔开一个字
+            tf.write_bytes("\n".join(ch for ch in txt.strip() if not ch.isspace()).encode("utf-8"))
             out.append(f",drawtext=fontfile='{ff(font)}':textfile='{ff(tf)}':fontcolor=white:fontsize={fs}:"
-                       f"line_spacing={-10 if k == 0 else -6}:x={x}:y={y}:borderw=2:bordercolor=black@0.55:"
+                       f"line_spacing={4 if k == 0 else 2}:x={x}:y={y}:borderw=2:bordercolor=black@0.55:"
                        f"shadowcolor=black@0.6:shadowx=2:shadowy=2:alpha='{alpha}'")
     return "".join(out)
 
@@ -1709,8 +1794,23 @@ def _uniform_video_inputs(paths: list, captions: list | None = None,
         return parts, [f"[u{i}]" for i in range(len(paths))]
     W, H = w // 2 * 2, h // 2 * 2
     parts = [f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
-             f"setsar=1,fps=24,format=yuv420p{caps[i]}[u{i}]" for i in range(len(paths))]
+             f"setsar=1,fps=24,tpad=stop_mode=clone:stop_duration=1,trim=duration={clip_duration(paths[i]):.4f},"
+             f"setpts=PTS-STARTPTS,format=yuv420p{caps[i]}[u{i}]" for i in range(len(paths))]
     return parts, [f"[u{i}]" for i in range(len(paths))]
+
+
+def clip_duration(path: pathlib.Path) -> float:
+    """拼接用的片段时长：画面轨时长对齐到 24 帧。Agnes 视频的文件时长（跟音轨走）常比画面长 0.02–0.1 秒，
+    拿它算 xfade 偏移，转场调到 0.1 秒时余量不够，后面的画面整段丢掉（2026-12-05）。"""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration",
+                            "-of", "csv=p=0", str(path)], capture_output=True, text=True, timeout=30)
+        d = float(r.stdout.strip().strip(","))
+        if d > 0:
+            return round(d * 24) / 24
+    except Exception:
+        pass
+    return get_video_duration(path)
 
 
 def get_video_duration(path: pathlib.Path) -> float:
@@ -2779,7 +2879,7 @@ def _xfade_concat(clip_paths: list, out_path: pathlib.Path, transition: float = 
     for cp_ in clip_paths:
         inputs += ["-i", str(cp_)]
 
-    durations = [get_video_duration(p) for p in clip_paths]
+    durations = [clip_duration(p) for p in clip_paths]
     filter_parts, vin = _uniform_video_inputs(clip_paths, captions, intros)  # 各段统一尺寸和帧率，否则 xfade 直接失败
     offset = durations[0] - transition
     for i in range(n - 1):
@@ -2915,7 +3015,7 @@ def _edit_segments(project_dir: pathlib.Path, edits: list, transition: float) ->
         src = project_dir / "videos" / f"{e['sid']}.mp4"
         if not e.get("enabled", True) or not src.exists():
             continue
-        d = get_video_duration(src)
+        d = clip_duration(src)
         in_s = max(0.0, float(e.get("in", 0.0) or 0.0))
         out_s = min(d, float(e.get("out", d) or d))
         if out_s - in_s < 0.2:
@@ -3108,7 +3208,7 @@ def _edit_render_tracks(project_dir: pathlib.Path, script: dict, edits: list,
         if not src.exists():
             print(f"  ⚠️ 片段 {sid} 视频不存在，跳过")
             continue
-        d = get_video_duration(src)
+        d = clip_duration(src)
         in_s = max(0.0, float(e.get("in", 0.0) or 0.0))
         out_s = min(d, float(e.get("out", d) or d))
         if out_s - in_s < 0.2:
@@ -3144,7 +3244,7 @@ def _edit_render_tracks(project_dir: pathlib.Path, script: dict, edits: list,
     transition = max(0.1, min(float(transition), min(c[2] for c in clips) / 2))
     edited = project_dir / "edited_final.mp4"
     cap_of = {s["id"]: s.get("caption") for s in script.get("scenes", [])}
-    intro_of = {s["id"]: s.get("intros") for s in script.get("scenes", [])}
+    intro_of = {s["id"]: intros_with_positions(project_dir, s["id"], s.get("intros")) for s in script.get("scenes", [])}
     res = _xfade_concat([c[0] for c in clips], edited, transition=transition, keep_audio=native_audio,
                         captions=[cap_of.get(c[1]) for c in clips],
                         intros=[intro_of.get(c[1]) or [] for c in clips])
