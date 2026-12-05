@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="/theme.css">
 <link rel="stylesheet" href="/sidebar.css">
 <style>
-/* 制作流程页：通用十站流水线（不针对某一部剧），画成流程图/脑图样式，箭头连接。内容改动请同步 docs/漫剧剧本规则.md 第四章。 */
+/* 制作流程页：通用九站流水线（不针对某一部剧），画成流程图/脑图样式，箭头连接。内容改动请同步 docs/漫剧剧本规则.md 第四章。 */
 :root{--ink:var(--text-primary);--mute:var(--text-secondary);--card:var(--surface-2);--edge:var(--border);--red:#ff5a4f;--amber:#f0b429;--blue:#4d8dff;--green:#2ecc8f}
 .pipe *{box-sizing:border-box;min-width:0}
 .band{padding:clamp(20px,3vw,36px) 28px}
@@ -59,7 +59,7 @@ code{font:13px/1.45 Consolas,"SFMono-Regular",monospace;background:var(--surface
 <header class="band">
  <div class="wrap">
   <h1>漫剧制作流程</h1>
-  <p class="lede">任何一部剧都走这同一条十站流水线：从设定圣经到成片。每站一个节点，箭头是上一站产出喂给下一站的输入；节点里的小字是输入/产出摘要和要过的检查。</p>
+  <p class="lede">任何一部剧都走这同一条九站流水线，每一镜都走同一条路、单独出图出片，不搞特殊剪辑：从设定圣经到成片。每站一个节点，箭头是上一站产出喂给下一站的输入；节点里的小字是输入/产出摘要和要过的检查。</p>
   <div class="key">
    <span><i class="sw" style="background:var(--red)"></i>全剧一次</span>
    <span><i class="sw" style="background:var(--amber)"></i>每卷一次</span>
@@ -112,23 +112,17 @@ code{font:13px/1.45 Consolas,"SFMono-Regular",monospace;background:var(--surface
   <div class="down">↓</div>
 
   <section class="phase" style="--c:var(--blue)">
-   <h2><i></i>每集：剧本 <small>先给人看，再给模型看</small></h2>
+   <h2><i></i>每集：镜头稿 <small>梗概一步写成，人和程序看同一份</small></h2>
    <div class="row">
-    <div class="node"><b>5 单集剧本 + 导演阐述</b>
-     <span class="io"><b>喂入：</b>「单集剧本」一节，网页自动拼上整本圣经、本卷概要、上一集定稿、本集梗概（下一集梗概只用来避免提前）</span>
-     <span class="io"><b>产出：</b><code>epNN_剧本.md、epNN_切点表.md</code>（导演阐述→切点表→观众复述）</span>
-     <span class="chk">你审：看不看得懂、舒不舒服</span>
+    <div class="node"><b>5 镜头稿</b>
+     <span class="io"><b>喂入：</b>「镜头稿」一节 + <code>docs/镜头展开格式.md</code>，网页自动拼上整本圣经、本卷概要、上一集定稿、本集梗概（下一集梗概只用来避免提前）；一次写不完可分段按镜号合并</span>
+     <span class="io"><b>产出：</b><code>epNN.md</code>（集头导演阐述和状态账本；每镜 seconds/link/camera/location/characters/faces/items/silence/keyframe/motion/lines/caption/intro）</span>
+     <span class="chk"><code>series.py lint</code>：衔接、台词密度、禁用词、剪辑指令、画风词；你审：看不看得懂（剧集页「镜头一览」）</span>
     </div>
     <div class="arrow">→</div>
-    <div class="node"><b>6 镜头展开</b>
-     <span class="io"><b>喂入：</b>「镜头展开」一节 + <code>docs/镜头展开格式.md</code> + 圣经 + 已审定的单集剧本，4–6 镜一批</span>
-     <span class="io"><b>产出：</b><code>epNN.md</code>（每镜 seconds/link/camera/location/characters/faces/items/silence/keyframe/motion/lines/caption/intro）</span>
-     <span class="chk"><code>series.py lint</code>：衔接、台词密度、禁用词、参考图数量</span>
-    </div>
-    <div class="arrow">→</div>
-    <div class="node"><b>7 转换成项目</b>
-     <span class="io"><b>喂入：</b><code>series.py convert 剧目录 N</code>，旧 script.json 自动备份</span>
-     <span class="io"><b>产出：</b><code>{剧名缩写}_epNN/script.json</code>（补定妆/道具辨认/构图方向，复制卡片进项目，列出要重出的镜）</span>
+    <div class="node"><b>6 转换成项目</b>
+     <span class="io"><b>喂入：</b><code>series.py convert 剧目录 N</code>（lint 有错误不让转），旧 script.json 自动备份</span>
+     <span class="io"><b>产出：</b><code>{剧名缩写}_epNN/script.json</code>（就是 epNN.md 的 JSON 版，补上定妆/道具辨认/构图方向；复制卡片进项目）</span>
     </div>
    </div>
   </section>
@@ -138,19 +132,19 @@ code{font:13px/1.45 Consolas,"SFMono-Regular",monospace;background:var(--surface
   <section class="phase" style="--c:var(--green)">
    <h2><i></i>每集：出片 <small>localhost:7788 网页或接口</small></h2>
    <div class="row">
-    <div class="node"><b>8 分镜</b>
-     <span class="io"><b>喂入：</b><code>storyboard/generate-all</code>；keyframe + 角色卡、道具卡、场景卡（合计 ≤4 张参考图）</span>
-     <span class="io"><b>产出：</b><code>storyboard/S01.png …</code>（每镜一张，是视频的第一帧）</span>
-     <span class="chk">切点对照图并排看方向/景别/道具；单张有错改 keyframe 重出</span>
+    <div class="node"><b>7 分镜</b>
+     <span class="io"><b>喂入：</b><code>storyboard/generate-all</code>；画风预设 + keyframe + 角色卡、道具卡、场景卡（合计 ≤4 张参考图）</span>
+     <span class="io"><b>产出：</b><code>storyboard/S01.png …</code>（每镜一张，是视频的第一帧；记下提示词指纹）</span>
+     <span class="chk">「🔍 分镜提示词」看实际发出去的提示词；相邻镜并排看方向/景别/道具；单张有错改 keyframe 重出</span>
     </div>
     <div class="arrow">→</div>
-    <div class="node"><b>9 视频</b>
+    <div class="node"><b>8 视频</b>
      <span class="io"><b>喂入：</b><code>videos/generate-all</code>，三个 Key 并行；有参考音的角色开口时走 reference 模式，motion + 台词 + 分镜图</span>
      <span class="io"><b>产出：</b><code>videos/S01.mp4 …</code>（每镜 4–12 秒，带原声和人声）</span>
      <span class="chk">逐镜抽帧看动作和穿帮；主角开口的镜头测音高</span>
     </div>
     <div class="arrow">→</div>
-    <div class="node"><b>10 成片</b>
+    <div class="node"><b>9 成片</b>
      <span class="io"><b>喂入：</b><code>render</code>；caption 叠镜头字幕，intro 叠竖排楷体人物字幕，narration 用 edge-tts 配旁白并压低原声</span>
      <span class="io"><b>产出：</b><code>final.mp4</code>（统一尺寸帧率、逐镜响度均衡、淡入淡出；定稿另存 <code>final_vN.mp4</code>）</span>
      <span class="chk">从头到尾连着看一遍；开头 3 秒有没有钩子</span>
@@ -166,20 +160,20 @@ code{font:13px/1.45 Consolas,"SFMono-Regular",monospace;background:var(--surface
   <h2 style="font:800 24px/1.2 var(--font-sans);margin:0 0 12px">两个回路</h2>
   <div class="loops">
    <div class="loop" style="--c:var(--green)">
-    <h3>返工：哪镜不对重出哪镜</h3>
-    <p>不删任何文件，旧的挪进 *_old/ 留底。</p>
-    <div class="chain"><span>检查发现问题</span><em>改写</em><span class="hot">epNN.md 那一镜</span><em>转换</em><span>convert 列出要重出的镜</span><em>挪走</em><span>旧文件 → storyboard_old/ videos_old/</span><em>只补缺的</em><span>generate-all</span><em>拼</em><span>render</span></div>
+    <h3>返工：上游改了，下游自动标过期</h3>
+    <p>改哪一站就从哪一站往下走。每张分镜、每条视频都记着生成时的提示词指纹，圣经、画风、卡片、镜头稿任何一处改了，「分镜与视频」页把对不上的镜标「⚠️ 已过期」，分镜过期的视频跟着过期。</p>
+    <div class="chain"><span>改圣经 / 卡片 / epNN.md</span><em>重出卡（改了外观时）</em><span>② 卡片</span><em>转换</em><span>⑥ script.json</span><em>看标记</em><span class="hot">⚠️ 已过期的镜</span><em>只重出这些</em><span>⑦ 分镜 → ⑧ 视频</span></div>
    </div>
    <div class="loop" style="--c:var(--blue)">
     <h3>沉淀：一次踩坑，下集不再踩</h3>
     <p>规则文档是唯一源头，模板和检查器跟着它改。</p>
-    <div class="chain"><span>出片后的教训</span><em>写成条目</em><span class="hot">docs/漫剧剧本规则.md</span><em>同步</em><span>提示词谱模板.md</span><em>同步</em><span>series.py lint</span><em>下一集</em><span>第 5、6 站的提示词</span></div>
+    <div class="chain"><span>出片后的教训</span><em>写成条目</em><span class="hot">docs/漫剧剧本规则.md</span><em>同步</em><span>提示词谱模板.md</span><em>同步</em><span>series.py lint</span><em>下一集</em><span>第 5 站的提示词</span></div>
    </div>
   </div>
 
   <div class="docs">
    <div><b>docs/漫剧剧本规则.md</b>所有规则的源头：观众看懂优先、镜头衔接、画面会画歪的说法</div>
-   <div><b>docs/提示词谱模板.md</b>第 4、5、6 站的提示词；单元剧用 <code>提示词谱模板_单元剧.md</code>，点子一步出镜头稿</div>
+   <div><b>docs/提示词谱模板.md</b>第 4、5 站的提示词；单元剧用 <code>提示词谱模板_单元剧.md</code>（点子代替梗概）</div>
    <div><b>docs/镜头展开格式.md</b>epNN.md 的字段定义，lint 照它检查</div>
   </div>
  </div>

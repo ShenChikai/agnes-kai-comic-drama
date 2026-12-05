@@ -2,8 +2,8 @@
 """网页「剧集」页的接口（public/series.html）。系列剧流水线本体在 scripts/series.py。
 
 一部剧 = output/<剧名>/ 目录：设定圣经（必需）、分集梗概、提示词谱（可选）、episodes/、characters/、items/。
-每一集按「单集剧本（人看）→ 镜头展开（程序读）→ 检查 → 转换成项目」推进；写剧本由用户把网页组装好的
-提示词复制给任意网页版 AI，再把结果粘贴回来（第 3 期方案，2026-12-01 用户定）。
+每一集按「镜头稿（梗概直接写成镜头展开稿）→ 检查 → 转换成项目」推进（2026-12-06 起连续剧也是一步，
+不再有单集剧本）；写稿由用户把网页组装好的提示词复制给任意网页版 AI，再把结果粘贴回来。
 
 由 server.py 调用 register(app, ctx) 注册。
 """
@@ -96,11 +96,12 @@ def register(app, ctx: dict):
         eps.sort(key=lambda x: x["ep"])
         return eps
 
-    def ep_paths(d: pathlib.Path, ep: int) -> tuple[pathlib.Path, pathlib.Path]:
-        return d / "episodes" / f"ep{ep:02d}_剧本.md", d / "episodes" / f"ep{ep:02d}.md"
+    def ep_path(d: pathlib.Path, ep: int) -> pathlib.Path:
+        """本集镜头稿（镜头展开稿）。连续剧和单元剧一样一步写成，没有单独的单集剧本（用户 2026-12-06）。"""
+        return d / "episodes" / f"ep{ep:02d}.md"
 
     def lint_report(d: pathlib.Path, ep: int) -> dict | None:
-        if not ep_paths(d, ep)[1].exists():
+        if not ep_path(d, ep).exists():
             return None
         try:
             e = S.Episode(d, ep)
@@ -172,7 +173,7 @@ def register(app, ctx: dict):
                     continue
                 rep = S.check_bible(d)
                 eps = parse_synopsis(d)
-                done = sum(1 for e in eps if ep_paths(d, e["ep"])[1].exists())
+                done = sum(1 for e in eps if ep_path(d, e["ep"]).exists())
                 out.append({"name": d.name, "title": rep["params"].get("title", d.name), "ok": rep["ok"],
                             "kind": rep["params"].get("kind", "serial"),
                             "errors": len(rep["errors"]), "warnings": len(rep["warnings"]),
@@ -224,8 +225,7 @@ def register(app, ctx: dict):
         scenes = [{"id": sid, "name": n, "form": bible.scenes[n], "mark": ""} for n, sid in bible.scene_ids.items()]
         eps = []
         for e in parse_synopsis(d):
-            sp, xp = ep_paths(d, e["ep"])
-            eps.append({"ep": e["ep"], "title": e["title"], "has_script": sp.exists(), "has_expansion": xp.exists(),
+            eps.append({"ep": e["ep"], "title": e["title"], "has_expansion": ep_path(d, e["ep"]).exists(),
                         "idea": e["text"], "project": project_status(cfg, e["ep"])})
         return jsonify({"name": name, "check": rep, "params": cfg,
                         "characters": card_list(name, d, "characters", chars),
@@ -388,7 +388,7 @@ def register(app, ctx: dict):
             return jsonify({"error": "剧集不存在"}), 404
         cfg, _ = S.load_series(d)
         syn = find_ep(d, ep)
-        sp, xp = ep_paths(d, ep)
+        xp = ep_path(d, ep)
         shots = []
         if xp.exists():  # 镜头展开稿的人看版：镜号、秒数、机位、出场、台词
             try:
@@ -405,7 +405,6 @@ def register(app, ctx: dict):
         return jsonify({"ep": ep, "title": syn["title"] if syn else "", "synopsis": syn["text"] if syn else "",
                         "kind": cfg.get("kind", "serial"), "shots": shots,
                         "gen_job": gen_jobs.get((name, ep)),
-                        "script": sp.read_text(encoding="utf-8") if sp.exists() else "",
                         "expansion": xp.read_text(encoding="utf-8") if xp.exists() else "",
                         "lint": lint_report(d, ep), "project": project_status(cfg, ep),
                         "prev": ep - 1 if find_ep(d, ep - 1) else None, "next": ep + 1 if find_ep(d, ep + 1) else None})
@@ -417,12 +416,7 @@ def register(app, ctx: dict):
         t = t.replace("【主角】", hero)
         secs = {}
         for block in re.split(r"(?m)^(?=# )", t):
-            first = block.split("\n", 1)[0]
-            if "单集剧本" in first:
-                secs["script"] = block
-            elif "镜头展开" in first:
-                secs["expand"] = block
-            elif "镜头稿" in first:  # 单元剧：点子 → 镜头稿，一步出稿
+            if "镜头稿" in block.split("\n", 1)[0]:  # 梗概/点子 → 镜头稿，一步出稿（连续剧和单元剧一样）
                 secs["draft"] = block
         return secs
 
@@ -430,76 +424,60 @@ def register(app, ctx: dict):
         pass
 
     def build_prompt(d: pathlib.Path, ep: int, stage: str, body: dict) -> str:
-        """组装给 AI 的提示词。连续剧：script（单集剧本）/ expand（镜头展开）；单元剧：draft（点子 → 镜头稿）。"""
+        """组装给 AI 的提示词：梗概（单元剧是点子）→ 镜头稿，一步写成（2026-12-06 起连续剧也不再有单集剧本这一步）。
+        body：from/to 只写这几镜（连续剧一集三十多镜，网页版 AI 一次写不完时分段）；revise 在当前稿上改。"""
         cfg, bible = S.load_series(d)
+        anth = S.is_anthology(cfg)
         syn = find_ep(d, ep)
         if not syn:
-            raise PromptError(f"{'点子' if S.is_anthology(cfg) else '分集梗概'}里没有第 {ep} 集")
+            raise PromptError(f"{'点子' if anth else '分集梗概'}里没有第 {ep} 集")
         secs = prompt_sections(d, cfg)
-        if stage not in secs:
-            raise PromptError("提示词谱里找不到这一步的提示词（一级标题要含「单集剧本」「镜头展开」或「镜头稿」）")
-        sp, xp = ep_paths(d, ep)
-        head = secs[stage].replace("【N】", str(ep))
-        parts = [head.strip()]
-        if stage == "draft":
-            fmt = (DOCS / "镜头展开格式.md").read_text(encoding="utf-8")
-            parts.append("【输出格式——程序会直接解析，必须一字不差地遵守】\n" + fmt)
-            parts.append(f"请根据第{ep}号点子，直接写出这一集完整的镜头稿：集头（episode: {ep}、title）和每一镜的完整字段。"
-                         "角色和道具一律写圣经里的名字。把整份镜头稿放在一个 ```markdown 代码块里（方便复制原文，"
-                         "不会丢掉 ### 和 - 这些符号），代码块外面不要写任何东西。")
-            parts.append("=" * 20 + " 以下是参考资料 " + "=" * 20)
-            parts.append("【设定圣经】\n" + bible.text)
-            parts.append(f"【本集点子：第{ep}号：{syn['title']}】\n" + syn["text"])
-            if xp.exists() and body.get("revise"):
-                parts.append("【当前的镜头稿（在它的基础上修改）】\n" + xp.read_text(encoding="utf-8"))
-            return "\n\n".join(parts)
-        if stage == "script":
-            parts.append(f"请写第{ep}集的单集剧本，严格按上面的要求和【输出格式】。只输出剧本本身，不要输出解释和客套话。")
+        if "draft" not in secs:
+            raise PromptError("提示词谱里找不到「镜头稿」提示词（一级标题要含「镜头稿」）")
+        xp = ep_path(d, ep)
+        a, b = body.get("from"), body.get("to")
+        part_only = bool(a and b)
+        parts = [secs["draft"].replace("【N】", str(ep)).strip()]
+        fmt = (DOCS / "镜头展开格式.md").read_text(encoding="utf-8")
+        parts.append("【输出格式——程序会直接解析，必须一字不差地遵守】\n" + fmt)
+        if part_only:
+            what = f"S{int(a):02d}–S{int(b):02d} 这几镜" + ("，连同集头（导演阐述、episode、title、extras、states）" if int(a) == 1 else "")
         else:
-            if not sp.exists():
-                raise PromptError("先保存本集的单集剧本，镜头展开要以它为准")
-            a, b = body.get("from"), body.get("to")
-            rng = f"S{int(a):02d}–S{int(b):02d}" if a and b else "全部镜头"
-            head = head.replace("【X–Y】", rng)
-            parts[0] = head.strip()
-            fmt = (DOCS / "镜头展开格式.md").read_text(encoding="utf-8")
-            parts.append("【输出格式——程序会直接解析，必须一字不差地遵守】\n" + fmt)
-            hdr = "集头（episode、title、extras、states）和" if (not a or int(a) == 1) else ""
-            parts.append(f"请把第{ep}集的{rng}展开成上面格式的镜头展开稿，输出{hdr}每一镜的完整字段。"
-                         "角色和道具一律写圣经里的名字。把整份镜头展开稿放在一个 ```markdown 代码块里（方便复制原文，"
-                         "不会丢掉 ### 和 - 这些符号），代码块外面不要写任何东西。")
+            what = "完整的镜头稿：集头（导演阐述、episode、title、extras、states）和每一镜"
+        parts.append(f"请根据第{ep}{'号点子' if anth else '集梗概'}，直接写出这一集{what}的完整字段。"
+                     "角色和道具一律写圣经里的名字。把镜头稿放在一个 ```markdown 代码块里（方便复制原文，"
+                     "不会丢掉 ### 和 - 这些符号），代码块外面不要写任何东西。")
         parts.append("=" * 20 + " 以下是参考资料 " + "=" * 20)
         parts.append("【设定圣经】\n" + bible.text)
-        if syn.get("volume_intro"):
-            parts.append("【本卷概要与通用约定】\n" + syn["volume_intro"])
-        prev = find_ep(d, ep - 1)
-        if stage == "script" and prev:
-            parts.append(f"【上一集（第{ep - 1}集：{prev['title']}）梗概】\n" + prev["text"])
-            psp, pxp = ep_paths(d, ep - 1)
-            # 上一集以定稿的镜头展开稿为准（单集剧本可能没改干净，展开稿才是实际生产用的）
-            final = []
-            if pxp.exists():
-                try:
-                    pe = S.Episode(d, ep - 1)
-                    for s in pe.shots:
-                        who = "、".join(pe.speaker_name(c) for c in s["characters"] + s["extras"]) or "无人"
-                        said = "；".join(f"{'OS ' if l['type'] == 'os' else ''}{l['name']}：{l['text']}" for l in s["lines"])
-                        final.append(f"{s['id']}｜{s['location']}｜画面里：{who}｜{said or '（无台词）'}")
-                except SystemExit:
-                    final = []
-            if final:
-                parts.append("【上一集定稿（镜头展开稿里的场景、出场和台词，衔接以它为准）】\n" + "\n".join(final))
-            elif psp.exists():
-                parts.append(f"【上一集的单集剧本（衔接用）】\n" + psp.read_text(encoding="utf-8"))
-        parts.append(f"【本集梗概：第{ep}集：{syn['title']}】\n" + syn["text"])
-        nxt = find_ep(d, ep + 1)
-        if nxt:  # 规则 22：写的 AI 要知道后面有什么，才能避免提前写出来
-            parts.append(f"【下一集（第{ep + 1}集：{nxt['title']}）梗概——只用来知道哪些信息、现象、反转属于后面，"
-                         f"不能提前写进本集，不要写进本集】\n" + nxt["text"])
-        if stage == "expand":
-            parts.append("【本集单集剧本（已审定，镜头、秒数、台词以它为准）】\n" + sp.read_text(encoding="utf-8"))
-            if xp.exists() and body.get("from"):
-                parts.append("【本集已经展开的部分（保持一致，不要重复输出）】\n" + xp.read_text(encoding="utf-8"))
+        if anth:
+            parts.append(f"【本集点子：第{ep}号：{syn['title']}】\n" + syn["text"])
+        else:
+            if syn.get("volume_intro"):
+                parts.append("【本卷概要与通用约定】\n" + syn["volume_intro"])
+            prev = find_ep(d, ep - 1)
+            if prev:
+                parts.append(f"【上一集（第{ep - 1}集：{prev['title']}）梗概】\n" + prev["text"])
+                final = []
+                if ep_path(d, ep - 1).exists():
+                    try:
+                        pe = S.Episode(d, ep - 1)
+                        for s in pe.shots:
+                            who = "、".join(pe.speaker_name(c) for c in s["characters"] + s["extras"]) or "无人"
+                            said = "；".join(f"{'OS ' if l['type'] == 'os' else ''}{l['name']}：{l['text']}" for l in s["lines"])
+                            final.append(f"{s['id']}｜{s['location']}｜画面里：{who}｜{said or '（无台词）'}")
+                    except SystemExit:
+                        final = []
+                if final:
+                    parts.append("【上一集定稿（镜头稿里的场景、出场和台词，衔接以它为准）】\n" + "\n".join(final))
+            parts.append(f"【本集梗概：第{ep}集：{syn['title']}】\n" + syn["text"])
+            nxt = find_ep(d, ep + 1)
+            if nxt:  # 规则 22：写的 AI 要知道后面有什么，才能避免提前写出来
+                parts.append(f"【下一集（第{ep + 1}集：{nxt['title']}）梗概——只用来知道哪些信息、现象、反转属于后面，"
+                             f"不能提前写进本集，不要写进本集】\n" + nxt["text"])
+        if xp.exists() and part_only:
+            parts.append("【本集已经写好的部分（保持一致，不要重复输出）】\n" + xp.read_text(encoding="utf-8"))
+        elif xp.exists() and body.get("revise"):
+            parts.append("【当前的镜头稿（在它的基础上修改）】\n" + xp.read_text(encoding="utf-8"))
         return "\n\n".join(parts)
 
     @app.route("/api/series/<name>/episodes/<int:ep>/prompt", methods=["POST"])
@@ -555,7 +533,7 @@ def register(app, ctx: dict):
         running = gen_jobs.get((name, ep))
         if running and jobs.get(running, {}).get("status") in ("pending", "running"):
             return jsonify({"job_id": running})
-        _, xp = ep_paths(d, ep)
+        xp = ep_path(d, ep)
         job_id = f"series_{uuid.uuid4().hex[:8]}_draft"
         jobs[job_id] = {"id": job_id, "project_id": f"series:{name}", "task_type": "draft", "status": "pending",
                         "logs": [], "result": None, "created_at": time.time()}
@@ -789,20 +767,6 @@ def register(app, ctx: dict):
                               "lines": [{"character": l.get("character"), "text": l.get("text")} for l in lines]})
         return jsonify({"shots": shots})
 
-    @app.route("/api/series/<name>/episodes/<int:ep>/script", methods=["PUT"])
-    def episode_script_put(name, ep):
-        d = series_dir(name)
-        if not d:
-            return jsonify({"error": "剧集不存在"}), 404
-        text = ((request.get_json(force=True, silent=True) or {}).get("text") or "").strip()
-        if not text:
-            return jsonify({"error": "内容是空的"}), 400
-        sp, _ = ep_paths(d, ep)
-        sp.parent.mkdir(exist_ok=True)
-        backup(sp)
-        sp.write_text(text + "\n", encoding="utf-8")
-        return jsonify({"ok": True})
-
     def split_blocks(text: str) -> tuple[str, dict]:
         parts = re.split(r"(?m)^(?=###\s+S\d+\s*$)", text)
         head, blocks = parts[0], {}
@@ -821,7 +785,7 @@ def register(app, ctx: dict):
         text = S.canonicalize(body.get("text") or "").strip()
         if not text:
             return jsonify({"error": "内容是空的"}), 400
-        _, xp = ep_paths(d, ep)
+        xp = ep_path(d, ep)
         xp.parent.mkdir(exist_ok=True)
         if body.get("mode") == "merge" and xp.exists():
             old_head, old_blocks = split_blocks(xp.read_text(encoding="utf-8"))

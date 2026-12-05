@@ -29,6 +29,13 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 WORKSPACE_OUTPUT = pathlib.Path.home() / ".qclaw" / "workspace" / "output"
 REPO = pathlib.Path(__file__).resolve().parent.parent
 MOTION_TAIL = "real-time speed, quick decisive movements, no slow motion"
+# 明写了子弹时间/慢动作的镜头（用户 2026-12-05 要的子弹慢动作）：追加 MOTION_TAIL 会和正文打架
+SLOWMO_TAIL = "slow motion, bullet time, smooth continuous movement, no freeze frame"
+# 生成提示词里的剪辑指令：模型看不到别的镜头，也不会剪辑（2026-12-06 第1集 S01 写「直接用 S09 的前 3 秒」被当普通镜头出了片）
+EDIT_DIRECTIVE = re.compile(r"S\d{2}|切黑|不单独生成|直接用.{0,6}的?前\s*\d")
+# 画风只归画风预设（run.STYLE_PRESETS）管，剧本里写了就和预设打架（2026-12-06：ep01 三镜写死「国风厚涂动画插画，
+# 笔触和色块清楚」，预设是 3D CG、avoid 里还有 impasto，同一集分镜画风来回跳）
+STYLE_WORDS = re.compile(r"厚涂|插画|笔触|色块|水墨画风|水墨风格|动漫风|二次元|实拍|写实照片|写实摄影|3D|CG|Unreal|虚幻引擎|油画|水彩|画风")
 
 BANNED_MOTION = ["缓缓", "顺滑", "慢镜", "愣住", "一动不动", "屏息", "胡乱", "乱晃", "狂乱",
                  "缓慢", "定格", "慢动作余波"]  # 后三个：法术特效模板里的常见词（规则 20d）
@@ -671,8 +678,14 @@ def carried_in(bible: "Bible", it: dict, ep: int, visuals: str) -> bool:
 
 
 def is_cold_open(s: dict) -> bool:
-    """冷开场（闪前）：keyframe 以「冷开场」开头。"""
-    return re.sub(r"^\s*[竖横]构图[。，,.\s]*", "", s["keyframe"]).startswith("冷开场")
+    """冷开场（闪前）：link 写「开场 | 冷开场…」。keyframe 只写画面，不写「冷开场」字样。"""
+    return "冷开场" in s["link"]
+
+
+def is_slowmo(s: dict) -> bool:
+    """motion 明写要慢动作（「子弹时间」「全程极慢的慢动作」），排除「没有慢动作」这类否定句。"""
+    return any(re.search(r"慢动作|子弹时间", c) and not re.search(r"没有|不要|不是|无|no", c)
+               for c in re.split(r"[，,；;。]", s["motion"]))
 
 
 # 规则 28–32：镜头衔接（用户 2026-12-04：上下镜不连贯，观众一脸懵）
@@ -767,13 +780,24 @@ def lint(e: Episode) -> None:
         for bad in BANNED_MOTION:
             if bad in s["motion"]:
                 e.err(w, f"motion 里有「{bad}」")
+        for field in ("keyframe", "motion"):
+            m = EDIT_DIRECTIVE.search(s[field])
+            if m:
+                e.err(w, f"{field} 里有「{m.group(0)}」：每镜都单独出分镜和视频，提示词只写本镜画面，"
+                         "不引用别的镜号、不写剪辑指令（冷开场也要自己写完整，规则 20-1）")
+        for field in ("keyframe", "motion", "visual"):
+            m = STYLE_WORDS.search(s[field])
+            if m:
+                e.err(w, f"{field} 里有画风词「{m.group(0)}」：画风只由圣经「画风」对应的预设决定，剧本里不写")
+        if is_slowmo(s) and any(l["type"] != "narration" for l in s["lines"]):
+            e.err(w, "慢动作镜头里不能有人说话或 OS（人声会被一起拖慢），旁白可以")
         # 圣经「禁用词」（如广电整治的题材词：穿越、重生、逆袭……）：台词、画面、动作里一律不许出现
         for bad in e.cfg.get("banned_words", []):
             for field, text in [("台词", " ".join(l["text"] for l in s["lines"])), ("keyframe", s["keyframe"]),
                                 ("motion", s["motion"]), ("visual", s["visual"])]:
                 if bad in text:
                     e.err(w, f"{field} 里有禁用词「{bad}」（圣经制作参数），换成笼统的说法")
-        motion_body = s["motion"].replace(MOTION_TAIL, "")
+        motion_body = s["motion"].replace(MOTION_TAIL, "").replace(SLOWMO_TAIL, "")
         if s["seconds"] and clean_len(motion_body) / s["seconds"] < 25:
             e.warn(w, f"motion 每秒 {clean_len(motion_body) / s['seconds']:.0f} 字，少于 25")
         if s["motion"] and not re.search(r"第\s*0\s*[–\-~到至]\s*\d", s["motion"]):
@@ -1048,8 +1072,9 @@ def build_script(e: Episode) -> dict:
             kf += f"参考图依次是：{'、'.join(refs)}。"
         visual = "；".join(x for x in [s["visual"].rstrip("。")] + item_texts + [scene_text] if x)
         motion = s["motion"].rstrip("。；; ")
-        if MOTION_TAIL not in motion:
-            motion += "，" + MOTION_TAIL
+        tail = SLOWMO_TAIL if is_slowmo(s) else MOTION_TAIL
+        if tail not in motion:
+            motion += "，" + tail
         lines = [{"type": l["type"], "character": l["character"], "text": l["text"], "emotion": l["emotion"]}
                  for l in s["lines"]]
         scenes.append({
