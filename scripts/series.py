@@ -125,8 +125,17 @@ class Bible:
             if m:
                 self.terms[r["专有名词"]] = int(m.group(1))
         # 单元剧「固定场景」表：镜头 location 写到场景名时，把样子补进画面（各集的家长一样）
-        self.scenes = {r["场景"].strip(): r["样子"].strip() for r in _md_table(text, ["场景", "样子"])
-                       if r["场景"].strip() and r["样子"].strip()}
+        # 场景名可以带别名：「活墓外室（外室、墓门内侧）」，location 写到任何一个都算这个场景（和道具一样）。
+        # 「场景卡机位」列可选：只用于出场景卡，不补进镜头（如外室要从门口往里拍，门不入画）
+        self.scenes, self.scene_aliases, self.scene_card_camera = {}, {}, {}
+        for r in _md_table(text, ["场景", "样子"]):
+            raw, look = r["场景"].strip(), r["样子"].strip()
+            if raw and look:
+                name = re.sub(r"[（(].*$", "", raw).strip()
+                self.scenes[name] = look
+                self.scene_aliases[name] = _aliases(raw)[1:] or [name]
+                if r.get("场景卡机位", "").strip():
+                    self.scene_card_camera[name] = r["场景卡机位"].strip()
         # 场景卡 ID 按表格顺序 L01、L02……，所以固定场景表和道具表一样只能往后追加
         self.scene_ids = {n: f"L{i + 1:02d}" for i, n in enumerate(self.scenes)}
         # 4.4 人物出场字幕：剪辑时在人物身旁叠竖排楷体（名字一列大字，年龄、身份、擅长小字）
@@ -174,9 +183,10 @@ class Bible:
         return f"{it['name']}：{it['form']}，{self.item_mark(it, episode)}".rstrip("，")
 
     def scene_for(self, location: str) -> tuple[str, str] | None:
-        """location 里包含哪个固定场景名（长名字优先，「小区楼下」先于「楼下」）。"""
-        for name in sorted(self.scenes, key=len, reverse=True):
-            if name in (location or ""):
+        """location 里包含哪个固定场景名或别名（长的优先，「小区楼下」先于「楼下」）。"""
+        pairs = [(a, n) for n in self.scenes for a in self.scene_aliases.get(n, [n])]
+        for alias, name in sorted(pairs, key=lambda x: len(x[0]), reverse=True):
+            if alias in (location or ""):
                 return name, self.scenes[name]
         return None
 
@@ -351,6 +361,14 @@ def check_bible(series_dir: pathlib.Path) -> dict:
             errors.append(f"{w}：辨认标记是空的（每镜都要靠它认出是同一件东西）")
         if anthology and re.search(r"第\d+集(?:后|起)", it["mark"]):
             warnings.append(f"{w}：单元剧各集没有先后，辨认标记里的「第N集后……」不会生效，道具永远是常态")
+        # 「第N集起」才有的状态又无条件写进了形制/出图补充：道具卡会画成那个状态，之前的集挂卡就被带偏
+        # （2026-12-06：八卦玉佩出图补充写了白鱼眼血红，第1集前半要求是白的，卡画成红眼）
+        for m in re.finditer(r"第(\d+)集(?:后|起)[，,]?([^；;]*)", it["mark"]):
+            later = [p.strip() for p in re.split(r"[，,、]", m.group(2)) if len(p.strip()) >= 4]
+            leaked = [p for p in later if any(p[i:i + 4] in it["form"] for i in range(len(p) - 3))]  # 措辞会变，按连续 4 字重合算
+            if leaked:
+                errors.append(f"{w}：「{'」「'.join(leaked)}」是第{m.group(1)}集起才有的状态，"
+                              f"却写进了形制/出图补充，道具卡会画成这个样子，之前的集挂卡会被带偏；从形制/出图补充里删掉")
     hinted = set()
     for r in _md_table(text, ["道具", "出图补充"]):
         it = bible.item(r["道具"])
@@ -860,9 +878,13 @@ def lint(e: Episode) -> None:
                     e.err(w, f"专有名词「{term}」第 {first} 集才能出现")
         # 提到了道具却没列
         carried = "".join(e.bible.chars[c]["visual"] for c in s["characters"])  # 定妆里自带的随身物（如破布袋）不算漏写
+        # 揣着、别在腰后、看不见的不算：这种镜头挂了道具卡，模型会把它画到手上或摆在画面里（规则 20a）
+        hidden_clause = re.compile(r"揣|别在|看不见|收在|收进|塞进|藏在|没有")
+        visible_text = "；".join(c for c in re.split(r"[，,；;。、]", s["keyframe"] + "；" + s["motion"])
+                                if not hidden_clause.search(c))
         for it in e.bible.items.values():
             if it["id"] not in s["items"] and not carried_in(e.bible, it, e.mark_ep, carried) \
-                    and any(a in s["keyframe"] + s["motion"] for a in it["aliases"]):
+                    and any(a in visible_text for a in it["aliases"]):
                 e.warn(w, f"keyframe/motion 提到了「{it['name']}」，但没写进 items（不会挂道具卡和辨认标记）")
         # 道具归属：道具名里带着某个角色的名字或别名（「父亲烟袋」→ 周大夯），这个角色却不在镜头里
         for iid in s["items"]:
@@ -1297,8 +1319,9 @@ def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
         for sid, name, look in scenes:
             out = scene_dir / f"{sid}.png"
             if not out.exists():
+                camera = bible.scene_card_camera.get(name, "全景，平视，完整展示整个空间的布局、陈设和灯光")
                 prompt = (f"{si['prefix']}，场景设定图，空镜，画面里没有任何人物和动物：{name}——{look}；"
-                          f"全景，平视，完整展示整个空间的布局、陈设和灯光，{si['lighting']}，{si['palette']}；"
+                          f"{camera}，{si['lighting']}，{si['palette']}；"
                           f"{si.get('quality', '')}，不是写实照片，画面中不要出现任何可读的文字"
                           f"，avoid: {si.get('negative', '')}, character, person, animal")
                 rl.wait()

@@ -510,10 +510,42 @@ def improve_existing_script(client: AgnesClient, script: dict, rate_limiter: Rat
 
 # ===================== 步骤 2：角色三联卡 =====================
 
+def compose_char_sheet(char_dir: pathlib.Path, cid: str) -> pathlib.Path | None:
+    """把 {cid}_full.png（正面，画质最高）和 {cid}_sideback.png（侧面 + 背面）横向拼成 {cid}_sheet.png。
+
+    两张缩放到同样高，正面贴在最左边。sheet 已存在且比两张原图都新就不重拼。
+    缺任一张原图返回已有的 sheet（旧项目的模型直出三视图照常用）或 None。"""
+    from PIL import Image
+    full, sb, out = (char_dir / f"{cid}_{k}.png" for k in ("full", "sideback", "sheet"))
+    if not (full.exists() and sb.exists()):
+        return out if out.exists() else None
+    if out.exists() and out.stat().st_mtime >= max(full.stat().st_mtime, sb.stat().st_mtime):
+        return out
+    with Image.open(full) as f, Image.open(sb) as s:
+        f, s = f.convert("RGB"), s.convert("RGB")
+        # 横屏项目的全身立绘是横幅（人居中、两边大片空白，如 pojin_ep01 的 X01）：居中裁成竖幅再拼
+        if f.width > f.height * 0.6:
+            cw = int(f.height * 0.6)
+            x0 = (f.width - cw) // 2
+            f = f.crop((x0, 0, x0 + cw, f.height))
+        # 按两张里高的那张对齐（通常是正面 1312）：正面不缩，保住脸部细节；侧背图放大一点
+        h = max(f.height, s.height)
+        f = f.resize((round(f.width * h / f.height), h), Image.LANCZOS) if f.height != h else f
+        s = s.resize((round(s.width * h / s.height), h), Image.LANCZOS) if s.height != h else s
+        canvas = Image.new("RGB", (f.width + s.width, h), s.getpixel((2, 2)))
+        canvas.paste(f, (0, 0))
+        canvas.paste(s, (f.width, 0))
+        tmp = out.with_suffix(".tmp.png")
+        canvas.save(tmp)
+        tmp.replace(out)
+    print(f"    ✅ sheet（正面立绘 + 侧背拼成三视图）")
+    return out
+
+
 def generate_characters(client: AgnesClient, script: dict, style: str,
                         char_dir: pathlib.Path, cp: Checkpoint,
                         rate_limiter: RateLimiter, aspect: str = "portrait") -> dict:
-    """用 agnes-image-2.1-flash 为每个角色出图：全身立绘、半身特写、三视图；tier == "main" 的角色再出一张表情图。
+    """用 agnes-image-2.1-flash 为每个角色出图：全身立绘、半身特写、侧面+背面（再和全身立绘拼成三视图）；tier == "main" 的角色再出一张表情图。
 
     三视图（{cid}_sheet.png）是分镜的首选参考图（pick_storyboard_ref）：全身立绘被当参考图时，分镜会照搬
     正面站桩和背景（规则 7c）。原来的 Q 版头像从来没被流水线用到，2026-12-01 起不再生成。
@@ -566,28 +598,36 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
                 f"全身可见，手脚完整，精致服装纹理，studio lighting with soft shadows，{style_info['lighting']}，"
                 f"角色设定画，concept art，{quality_tags}{avoid_hint}"
             ),
+            # 构图要求放在外观描述前面、末尾再说一次：参考图是全身立绘，外观描述又从头写到鞋，
+            # 2026-12-06 重出时 13 张里 8 张照搬成了全身像，脸只有指甲盖大，起不到「看清五官」的作用
             "close": (
-                f"{style_prefix}，角色半身特写肖像，{char['visual']}，"
-                f"{pers + '神情，' if pers else ''}肩部以上正面视角，细腻面部表情，"
+                f"{style_prefix}，角色头肩特写肖像，画框只到胸口：画面下沿切在胸口，看不到腰、手、腿和鞋，"
+                f"脸占画面高度的一半左右，正面平视；参考图只用来确定长相、发型和上衣，不要照搬参考图的全身构图；"
+                f"人物：{char['visual']}；{pers + '神情，' if pers else ''}细腻面部表情，"
                 f"眼神光，精致五官，头发丝缕分明，studio lighting with soft shadows，{style_info['lighting']}，"
-                f"portrait，{quality_tags}{avoid_hint}"
+                f"close-up head and shoulders portrait, face fills the frame，{quality_tags}{avoid_hint}, full body, legs, feet"
             ),
-            "sheet": (
-                f"{style_prefix}，角色设定三视图，同一个人物从左到右依次是：正面全身、左侧面全身、背面全身，"
-                f"{'三个四条腿着地的姿态并排（四足动物，不用后腿站起来；侧面视角能看到四条腿都踩在地上，身体是横向的）' if quadruped else '三个站姿并排'}，"
-                f"纯浅灰色背景，没有任何场景、地面纹理和光效，均匀柔和的棚拍光；人物：{char['visual']}；"
-                f"三个视角的发型、服装、配色、随身物品完全一致，背面能清楚看到后脑勺和后背的服装细节；"
-                f"{quality_tags}，画面中不要出现任何文字{avoid_hint}"
+            # 三视图拆开出：模型只画侧面 + 背面两个全身，正面直接复用高清全身立绘，出完拼成 {cid}_sheet.png。
+            # 以前一张图里画正/侧/背三个人，每人只分到 1/3 画幅，正面脸糊，分镜照着画出来像厚涂儿童画（用户 2026-12-06）
+            "sideback": (
+                # 只写「左侧面全身」时模型照抄参考图的正面（2026-12-06 首试 3 张全是正面），要把侧面的样子写死
+                f"{style_prefix}，角色设定图，同一个人物的两个视角，参考图是正面，这张图不画正面：左边是 90 度正侧面全身（profile view），"
+                f"身体和脸都转向画面左侧，鼻尖朝左，只看得见一只眼睛、一只耳朵和侧脸轮廓；右边是背面全身（back view），完全看不到脸，"
+                f"{'两个四条腿着地的姿态并排（四足动物，不用后腿站起来；侧面视角能看到四条腿都踩在地上，身体是横向的）' if quadruped else '两个站姿并排，人物占满画面高度'}，"
+                f"纯浅灰色背景，没有任何场景、地面纹理和光效，均匀柔和的棚拍光，{style_info['lighting']}；人物：{char['visual']}；"
+                f"两个视角的发型、服装、配色、随身物品和参考图完全一致，精致服装纹理，背面能清楚看到后脑勺和后背的服装细节；"
+                f"{quality_tags}，画面中不要出现任何文字，avoid: {negative_tags + ', ' if negative_tags else ''}front view, facing camera, three-quarter view"
             ),
         }
         if char.get("tier") == "main":
             prompts["expr"] = (
                 f"{style_prefix}，角色表情设定图，同一个人物的六个头肩像排成两行三列，依次是：平静、笑、愤怒、惊讶、害怕、悲伤；"
+                f"每一格只画头和肩膀，画框下沿切在锁骨，看不到腰、腿和鞋；参考图只用来确定长相和发型，不要照搬参考图的全身构图；"
                 f"纯浅灰色背景，均匀柔和的棚拍光；人物：{char['visual']}；六格的发型、服装、五官完全一致，只有表情不同；"
-                f"{quality_tags}，画面中不要出现任何文字{avoid_hint}"
+                f"close-up head and shoulders, 2x3 grid of faces，{quality_tags}，画面中不要出现任何文字{avoid_hint}, full body, legs, feet"
             )
-        # 三视图、表情图是横向排开的多格图，固定用横幅
-        sizes = {"sheet": "1792x1024", "expr": "1792x1024"}
+        # 侧+背：两个站着的人用方图，每人约 512×1024，和全身立绘一样高；四足动物身体是横的，用横幅。表情图是 2×3 宫格，用横幅
+        sizes = {"sideback": "1792x1024" if quadruped else "1024x1024", "expr": "1792x1024"}
 
         char_images = []
         full_path = None
@@ -628,6 +668,12 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
             except Exception as e:
                 print(f"    ❌ {img_type} 失败：{e}")
 
+        # 拼三视图：正面（全身立绘）+ 侧面和背面。sideback 是中间产物，不进 manifest；sheet 进 manifest（分镜首选参考图）
+        sheet = compose_char_sheet(char_dir, cid)
+        char_images = [p for p in char_images if not p.endswith("_sideback.png")]
+        if sheet and str(sheet) not in char_images:
+            char_images.insert(0, str(sheet))
+
         manifest[cid] = {
             "name": char["name"],
             "images": char_images,
@@ -660,7 +706,7 @@ def _scene_lines(scene: dict) -> list:
 
 
 def pick_storyboard_ref(images: list[str]) -> str | None:
-    """分镜参考图：优先角色三视图（{cid}_sheet.png，正/侧/背、纯灰底），没有再用全身立绘。
+    """分镜参考图：优先角色三视图（{cid}_sheet.png，正面是全身立绘、侧/背是模型出的，见 compose_char_sheet），没有再用全身立绘。
 
     全身立绘是正面站姿、带场景背景，图生图时会被当成构图模板——分镜几乎都画成正面站桩、连背景一起照搬
     （docs/漫剧剧本规则.md 第 7c 条，2026-11-30 对比实验）。三视图没有场景，也给了背面，模型只取长相和服装。
@@ -870,8 +916,8 @@ def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool, n_ite
         )
         if scene.get("scene_ref"):
             consistency_hint += (
-                "；角色参考图后面那张是场景图，只用来确定这个场景的布局、陈设、灯和配色，"
-                "镜头机位、景别和人物按文字描述来画"
+                "；角色参考图后面那张是场景图，只用来确定这个场景的布局、陈设、材质和灯具摆在哪，"
+                "光亮不亮、从哪来、什么颜色，以及镜头机位、景别和人物，都按文字描述来画"
             )
         if n_item_refs:
             consistency_hint += (
