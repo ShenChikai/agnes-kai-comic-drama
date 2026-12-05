@@ -83,7 +83,7 @@ def download_image(url: str, out_path: str | pathlib.Path, retries: int = 3) -> 
 # ---------- 断点续跑：视频任务号落盘 ----------
 # 提交成功后把 video_id 写到 <成片目录>/.pending/<镜号>.json，下载成功才删。server 重启、断电、崩溃后
 # 再出同一镜时接着轮询原任务，不重新排队。
-PENDING_MAX_AGE = 12 * 3600  # 超过这个时间的任务号不再认
+PENDING_MAX_AGE = 6 * 3600  # 超过这个时间的任务号不再认（实测 Agnes 服务端任务记录约 6~9h 后即 404，12h 太宽）
 
 
 def _digest(text: str) -> str:

@@ -387,6 +387,7 @@ HEADER_KEYS = {"episode", "title", "extras", "states"}
 SHOT_KEYS = {"seconds", "camera", "location", "time", "characters", "faces", "items", "mood", "silence",
              "keyframe", "motion", "visual", "lines", "caption",  # caption：剪辑时叠的镜头字幕（规则 20h），可选
              "link",  # link：这一镜靠什么接上一镜（规则 28），「类型 | 说明」
+             "expression",  # expression：本镜人物表情（可看见的肌肉动作），放在出图和视频提示词最前面
              "intro"}  # intro：人物出场竖排字幕，「周易@右；钱五@左」，内容取圣经 4.4（用户 2026-12-05）
 LIST_KEYS = {"extras", "states", "lines"}
 KEY_RE = re.compile(r"^([a-z_]+)\s*[:：]\s*(.*)$")
@@ -626,6 +627,7 @@ class Episode:
         return {"id": w, "seconds": sec, "camera": sh.get("camera", ""), "location": sh.get("location", ""),
                 "time": sh.get("time", ""), "characters": chars, "extras": extras, "faces": faces, "items": items,
                 "mood": sh.get("mood", ""), "silence": silence, "keyframe": sh.get("keyframe", ""),
+                "expression": sh.get("expression", "").strip(),
                 "motion": sh.get("motion", ""), "visual": sh.get("visual", ""), "lines": lines,
                 "caption": sh.get("caption", "").strip(), "link": sh.get("link", "").strip(), "intros": intros}
 
@@ -776,6 +778,8 @@ def lint(e: Episode) -> None:
             e.warn(w, f"motion 每秒 {clean_len(motion_body) / s['seconds']:.0f} 字，少于 25")
         if s["motion"] and not re.search(r"第\s*0\s*[–\-~到至]\s*\d", s["motion"]):
             e.warn(w, "motion 没有「第0–2秒」式节拍")
+        if s["faces"] and not s.get("expression") and re.search(r"中弹|中枪|重伤|剧痛|倒飞|惨叫|尖叫|砸在|撞在", s["keyframe"] + s["motion"]):
+            e.warn(w, "有受伤/惊吓动作但没写 expression（表情要单独写成看得见的肌肉动作，否则会画成面无表情）")
         if s["silence"] and "没有任何人声" not in s["motion"]:
             e.warn(w, "有 silence 窗口，但 motion 里没写「没有任何人声和内心独白，只有音效」")
         # 台词
@@ -1052,6 +1056,7 @@ def build_script(e: Episode) -> dict:
             "id": s["id"], "location": s["location"], "time": s["time"], "characters": s["characters"],
             "extras": s["extras"], "faces": s["faces"], "items": s["items"], "ref_items": ref_items, "scene_ref": scene_ref, "seconds": s["seconds"], "silence": s["silence"],
             "keyframe": kf, "motion": motion,
+            **({"expression": s["expression"]} if s.get("expression") else {}),
             "action": motion,  # 兼容旧字段（剪辑器/旧代码读 action）
             "visual": visual, "blocking": "", "camera": s["camera"], "mood": s["mood"], "lines": lines,
             "caption": s["caption"],  # 剪辑时叠的镜头字幕（规则 20h），不进生成提示词
@@ -1125,6 +1130,7 @@ def convert(e: Episode) -> pathlib.Path:
             chars_changed = any(old_chars.get(c, {}).get("visual") != next(
                 x["visual"] for x in script["characters"] if x["id"] == c) for c in s["characters"])
             if not o or o.get("keyframe") != s["keyframe"] or o.get("items") != s["items"] \
+                    or o.get("expression", "") != s.get("expression", "") \
                     or o.get("characters") != s["characters"] or chars_changed:
                 re_sb.append(s["id"])
             elif any(o.get(k) != s[k] for k in ("motion", "camera", "seconds", "visual")) or \

@@ -7,35 +7,41 @@
 <link rel="stylesheet" href="/theme.css">
 <link rel="stylesheet" href="/sidebar.css">
 <style>
-/* 制作流程页：十站流水线，左边喂进去的提示词和材料，右边产出的文件和检查。内容改动请同步 docs/漫剧剧本规则.md 第四章。 */
+/* 制作流程页：通用十站流水线（不针对某一部剧），画成流程图/脑图样式，箭头连接。内容改动请同步 docs/漫剧剧本规则.md 第四章。 */
 :root{--ink:var(--text-primary);--mute:var(--text-secondary);--card:var(--surface-2);--edge:var(--border);--red:#ff5a4f;--amber:#f0b429;--blue:#4d8dff;--green:#2ecc8f}
 .pipe *{box-sizing:border-box;min-width:0}
 .band{padding:clamp(20px,3vw,36px) 28px}
 .pipe{overflow-x:clip;color:var(--ink)}
 .wrap{max-width:1180px;margin:0 auto}
 h1{font:800 clamp(30px,4.4vw,46px)/1.08 var(--font-sans);letter-spacing:-.02em;margin:0 0 10px}
-.lede{color:var(--mute);margin:0;max-width:62ch}
+.lede{color:var(--mute);margin:0;max-width:66ch}
 .key{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:18px;font-size:14px;color:var(--mute)}
 .key span{display:inline-flex;align-items:center;gap:6px}
 .sw{width:14px;height:14px;border-radius:3px;display:inline-block}
-.zone{display:grid;grid-template-columns:minmax(0,1fr) 92px minmax(0,1fr);margin-top:6px}
-.zone h2{grid-column:1/-1;font:800 20px/1.2 var(--font-sans);margin:26px 0 6px;display:flex;align-items:center;gap:10px}
-.zone h2 i{width:22px;height:10px;border-radius:5px;background:var(--c)}
-.zone h2 small{font:400 14px/1.4 var(--font-sans);color:var(--mute)}
-.row{display:contents}
-.in,.out{background:var(--card);border:1px solid var(--edge);border-radius:10px;padding:12px 14px;margin:8px 0;font-size:15px}
-.in{border-left:4px solid var(--c)}
-.out{border-right:4px solid var(--c)}
-.in b,.out b{display:block;font-size:16px;margin-bottom:2px}
-.pfx{font-size:13px;color:var(--mute)}
 code{font:13px/1.45 Consolas,"SFMono-Regular",monospace;background:var(--surface-3);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
-.stn{position:relative;display:flex;align-items:center;justify-content:center}
-.stn::before{content:"";position:absolute;top:-6px;bottom:-6px;left:50%;width:10px;transform:translateX(-50%);background:var(--c)}
-.dot{position:relative;width:38px;height:38px;border-radius:50%;background:var(--bg);border:6px solid var(--c);display:grid;place-items:center;font:800 14px var(--font-sans)}
-.chk{display:block;margin-top:8px;padding-top:8px;border-top:1px dashed var(--edge);font-size:14px}
-.chk::before{content:"检查 ";font-weight:600;color:var(--c)}
-ul.feed{margin:4px 0 0;padding-left:18px;font-size:14px}
-.loops{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:18px}
+
+/* ---- 流程图 ---- */
+.flow{display:flex;flex-direction:column;gap:0;margin-top:8px}
+.phase{border:1px solid var(--edge);border-radius:16px;padding:18px 18px 20px;background:var(--surface-1);position:relative}
+.phase+.phase{margin-top:14px}
+.phase h2{font:800 18px/1.2 var(--font-sans);margin:0 0 4px;display:flex;align-items:center;gap:10px}
+.phase h2 i{width:22px;height:10px;border-radius:5px;background:var(--c);flex:none}
+.phase h2 small{font:400 13px/1.4 var(--font-sans);color:var(--mute);font-weight:400}
+.row{display:flex;align-items:stretch;gap:0;flex-wrap:wrap;margin-top:12px}
+.node{background:var(--card);border:1.5px solid var(--c);border-radius:12px;padding:12px 14px;font-size:14px;flex:1 1 220px;min-width:200px;position:relative}
+.node b{display:block;font-size:15px;margin-bottom:4px}
+.node .io{display:block;font-size:12.5px;color:var(--mute);margin:3px 0}
+.node .io b{display:inline;font-size:12.5px;color:var(--c);font-weight:700}
+.node .chk{display:block;margin-top:6px;padding-top:6px;border-top:1px dashed var(--edge);font-size:12.5px;color:var(--ink)}
+.node .chk::before{content:"✓ ";font-weight:700;color:var(--c)}
+.arrow{flex:none;display:flex;align-items:center;justify-content:center;width:34px;color:var(--c);font-size:20px;font-weight:700;align-self:center}
+.down{display:flex;justify-content:center;color:var(--c);font-size:20px;font-weight:700;margin:2px 0}
+@media(max-width:860px){
+ .row{flex-direction:column}
+ .arrow{width:auto;height:22px;transform:rotate(90deg)}
+}
+
+.loops{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:18px;margin-top:16px}
 .loop{border:1px solid var(--edge);border-radius:12px;padding:16px}
 .loop h3{margin:0 0 4px;font:800 18px/1.25 var(--font-sans)}
 .loop p{margin:0 0 10px;color:var(--mute);font-size:14px}
@@ -46,100 +52,112 @@ ul.feed{margin:4px 0 0;padding-left:18px;font-size:14px}
 .docs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px;margin-top:10px}
 .docs div{border-top:3px solid var(--ink);padding-top:8px;font-size:14px}
 .docs b{display:block;font-size:15px}
-@media(max-width:700px){
-.zone{grid-template-columns:44px minmax(0,1fr)}
-.zone h2{grid-column:1/-1}
-.stn{grid-column:1;grid-row:span 2}
-.in,.out{grid-column:2}
-.in{border-left-width:1px}.out{border-right-width:1px;margin-top:0}
-.dot{width:30px;height:30px;border-width:5px;font-size:12px}
-}
 </style>
 </head>
 <body>
 <div class="pipe">
 <header class="band">
  <div class="wrap">
-  <h1>《破禁修仙》漫剧制作流程</h1>
-  <p class="lede">从设定圣经到成片，一共十站：每一站左边是喂进去的提示词和材料，右边是产出的文件和要过的检查。</p>
+  <h1>漫剧制作流程</h1>
+  <p class="lede">任何一部剧都走这同一条十站流水线：从设定圣经到成片。每站一个节点，箭头是上一站产出喂给下一站的输入；节点里的小字是输入/产出摘要和要过的检查。</p>
   <div class="key">
    <span><i class="sw" style="background:var(--red)"></i>全剧一次</span>
    <span><i class="sw" style="background:var(--amber)"></i>每卷一次</span>
    <span><i class="sw" style="background:var(--blue)"></i>每集：剧本</span>
    <span><i class="sw" style="background:var(--green)"></i>每集：出片</span>
-   <span>剧目录 = <code>output/破禁修仙/</code>，项目 = <code>~/.qclaw/workspace/output/pojin_epNN/</code></span>
+   <span>剧目录 = <code>output/{剧名}/</code>，项目 = <code>~/.qclaw/workspace/output/{剧名缩写}_epNN/</code></span>
   </div>
  </div>
 </header>
 
 <main class="band" style="padding-top:0">
- <div class="wrap">
+ <div class="wrap flow">
 
-  <section class="zone" style="--c:var(--red)">
+  <section class="phase" style="--c:var(--red)">
    <h2><i></i>全剧一次 <small>定下来以后，所有集共用</small></h2>
    <div class="row">
-    <div class="in"><b>1 设定圣经</b><span class="pfx">提示词/材料：</span><code>docs/设定圣经模板.md</code> + 你定的世界观、人物、境界、伏笔，Claude 起草、你逐条拍板</div>
-    <div class="stn"><span class="dot">1</span></div>
-    <div class="out"><b>《破禁修仙》设定圣经.md</b>角色定妆、音色卡、人物出场字幕（4.4）、道具、场景、称呼、禁用词、伏笔总表、全剧总纲<span class="chk"><code>series.py check</code> 圣经体检（缺表、ID、禁用词）</span></div>
-   </div>
-   <div class="row">
-    <div class="in"><b>2 全剧大纲</b><span class="pfx">工具：</span><code>scripts/series_outline.py</code>，从圣经第10节、2.2a、3.5 摘出来，不另写</div>
-    <div class="stn"><span class="dot">2</span></div>
-    <div class="out"><b>《破禁修仙》全剧大纲.md</b>只读摘录；要改大纲就改圣经，再重新生成<span class="chk">圣经一改就重跑</span></div>
-   </div>
-   <div class="row">
-    <div class="in"><b>3 卡片和参考音</b><span class="pfx">工具：</span><code>series.py cards</code>（按圣经定妆描述出图）；参考音在网页「角色与道具」上传或从已出的镜头截 2–12 秒</div>
-    <div class="stn"><span class="dot">3</span></div>
-    <div class="out"><b>characters/ items/ scenes/</b><code>C01.png</code> 角色卡、<code>I05.png</code> 道具卡、<code>L05.png</code> 场景卡、<code>voices/C11.mp3</code> 参考音<span class="chk">放大看定妆；参考音测音高 <code>voice_profile.py</code></span></div>
+    <div class="node"><b>1 设定圣经</b>
+     <span class="io"><b>喂入：</b><code>docs/设定圣经模板.md</code> + 世界观、人物、境界、伏笔</span>
+     <span class="io"><b>产出：</b>《{剧名}》设定圣经.md（角色定妆、音色卡、人物出场字幕、道具、场景、称呼、禁用词、伏笔总表、全剧总纲）</span>
+     <span class="chk"><code>series.py check</code> 圣经体检（缺表、ID、禁用词）</span>
+    </div>
+    <div class="arrow">→</div>
+    <div class="node"><b>2 全剧大纲</b>
+     <span class="io"><b>喂入：</b><code>scripts/series_outline.py</code>，从圣经摘出来，不另写</span>
+     <span class="io"><b>产出：</b>《{剧名}》全剧大纲.md（只读摘录）</span>
+     <span class="chk">圣经一改就重跑</span>
+    </div>
+    <div class="arrow">→</div>
+    <div class="node"><b>3 卡片和参考音</b>
+     <span class="io"><b>喂入：</b><code>series.py cards</code> 按圣经定妆描述出图；参考音在网页上传或截 2–12 秒</span>
+     <span class="io"><b>产出：</b><code>characters/ items/ scenes/</code> 角色卡、道具卡、场景卡、<code>voices/*.mp3</code></span>
+     <span class="chk">放大看定妆；参考音测音高 <code>voice_profile.py</code></span>
+    </div>
    </div>
   </section>
 
-  <section class="zone" style="--c:var(--amber)">
+  <div class="down">↓</div>
+
+  <section class="phase" style="--c:var(--amber)">
    <h2><i></i>每卷一次 <small>15 集一卷</small></h2>
    <div class="row">
-    <div class="in"><b>4 分集梗概</b><span class="pfx">提示词：</span><code>提示词谱模板.md</code>「分集梗概」一节 + 整本圣经<ul class="feed"><li>每集只讲一件事，回忆最多两段</li><li>每集开头一行状态，伏笔标埋设/推进/回收</li></ul></div>
-    <div class="stn"><span class="dot">4</span></div>
-    <div class="out"><b>《破禁修仙》卷一分集梗概（第1-15集）.md</b>每集：剧情、冲突、爽点、看懂反转（靠哪句旁白或台词让观众看懂）、伏笔、结尾钩子；卷末连续性自查<span class="chk">挪动伏笔时同步改圣经伏笔表</span></div>
+    <div class="node"><b>4 分集梗概</b>
+     <span class="io"><b>喂入：</b><code>提示词谱模板.md</code>「分集梗概」一节 + 整本圣经；每集一件事，回忆最多两段，开头一行状态，伏笔标埋设/推进/回收</span>
+     <span class="io"><b>产出：</b>卷N分集梗概.md（每集：剧情、冲突、爽点、看懂反转、伏笔、结尾钩子）</span>
+     <span class="chk">挪动伏笔时同步改圣经伏笔表</span>
+    </div>
    </div>
   </section>
 
-  <section class="zone" style="--c:var(--blue)">
+  <div class="down">↓</div>
+
+  <section class="phase" style="--c:var(--blue)">
    <h2><i></i>每集：剧本 <small>先给人看，再给模型看</small></h2>
    <div class="row">
-    <div class="in"><b>5 单集剧本 + 导演阐述</b><span class="pfx">提示词：</span>「单集剧本」一节，网页自动拼上：<ul class="feed"><li>整本圣经、本卷概要</li><li>上一集定稿（场景、出场、台词）</li><li>本集梗概；下一集梗概只用来避免提前</li></ul></div>
-    <div class="stn"><span class="dot">5</span></div>
-    <div class="out"><b>episodes/ep01_剧本.md、ep01_切点表.md</b>导演阐述（一句话、母题、光、声音、关键画面、站位）→ 切点表（每镜承接什么、戏剧功能）→ 观众复述<span class="chk">你审：看不看得懂、舒不舒服</span></div>
-   </div>
-   <div class="row">
-    <div class="in"><b>6 镜头展开</b><span class="pfx">提示词：</span>「镜头展开」一节 + <code>docs/镜头展开格式.md</code> + 圣经 + 已审定的单集剧本，4–6 镜一批</div>
-    <div class="stn"><span class="dot">6</span></div>
-    <div class="out"><b>episodes/ep01.md</b>每镜：seconds、link、camera、location、characters、faces、items、silence、keyframe、motion、lines（含 narration 旁白）、caption、intro（人物出场字幕）<span class="chk"><code>series.py lint</code>：衔接、台词密度、禁用词、参考图数量</span></div>
-   </div>
-   <div class="row">
-    <div class="in"><b>7 转换成项目</b><span class="pfx">工具：</span><code>series.py convert 剧目录 1</code>，旧 script.json 自动备份</div>
-    <div class="stn"><span class="dot">7</span></div>
-    <div class="out"><b>pojin_ep01/script.json</b>补上定妆、道具辨认标记、构图方向；复制卡片进项目；列出哪些镜要重出分镜、哪些只重出视频</div>
+    <div class="node"><b>5 单集剧本 + 导演阐述</b>
+     <span class="io"><b>喂入：</b>「单集剧本」一节，网页自动拼上整本圣经、本卷概要、上一集定稿、本集梗概（下一集梗概只用来避免提前）</span>
+     <span class="io"><b>产出：</b><code>epNN_剧本.md、epNN_切点表.md</code>（导演阐述→切点表→观众复述）</span>
+     <span class="chk">你审：看不看得懂、舒不舒服</span>
+    </div>
+    <div class="arrow">→</div>
+    <div class="node"><b>6 镜头展开</b>
+     <span class="io"><b>喂入：</b>「镜头展开」一节 + <code>docs/镜头展开格式.md</code> + 圣经 + 已审定的单集剧本，4–6 镜一批</span>
+     <span class="io"><b>产出：</b><code>epNN.md</code>（每镜 seconds/link/camera/location/characters/faces/items/silence/keyframe/motion/lines/caption/intro）</span>
+     <span class="chk"><code>series.py lint</code>：衔接、台词密度、禁用词、参考图数量</span>
+    </div>
+    <div class="arrow">→</div>
+    <div class="node"><b>7 转换成项目</b>
+     <span class="io"><b>喂入：</b><code>series.py convert 剧目录 N</code>，旧 script.json 自动备份</span>
+     <span class="io"><b>产出：</b><code>{剧名缩写}_epNN/script.json</code>（补定妆/道具辨认/构图方向，复制卡片进项目，列出要重出的镜）</span>
+    </div>
    </div>
   </section>
 
-  <section class="zone" style="--c:var(--green)">
+  <div class="down">↓</div>
+
+  <section class="phase" style="--c:var(--green)">
    <h2><i></i>每集：出片 <small>localhost:7788 网页或接口</small></h2>
    <div class="row">
-    <div class="in"><b>8 分镜</b><span class="pfx">接口：</span><code>storyboard/generate-all</code>；提示词 = keyframe + 角色卡、道具卡、场景卡（合计 ≤4 张参考图）</div>
-    <div class="stn"><span class="dot">8</span></div>
-    <div class="out"><b>storyboard/S01.png …</b>每镜一张，是视频的第一帧<span class="chk">切点对照图：相邻两张并排看方向、景别、道具；单张有错改 keyframe 重出（约 10 秒一张）</span></div>
-   </div>
-   <div class="row">
-    <div class="in"><b>9 视频</b><span class="pfx">接口：</span><code>videos/generate-all</code>，三个 Key 并行；有参考音的角色开口时自动走 reference 模式，提示词 = motion + 台词 + 分镜图</div>
-    <div class="stn"><span class="dot">9</span></div>
-    <div class="out"><b>videos/S01.mp4 …</b>每镜 4–12 秒，带原声和人声<span class="chk">逐镜抽 6 帧看动作和穿帮；主角开口的镜头测音高</span></div>
-   </div>
-   <div class="row">
-    <div class="in"><b>10 成片</b><span class="pfx">接口：</span><code>render</code>；caption 叠成镜头字幕；intro 按圣经 4.4 叠竖排楷体人物字幕；narration 用 edge-tts（Yunjian，-18% / -10Hz）配旁白，叠在原声上并压低原声</div>
-    <div class="stn"><span class="dot">10</span></div>
-    <div class="out"><b>final.mp4</b>统一尺寸帧率、逐镜响度均衡、0.3 秒淡入淡出；定稿另存 <code>final_vN.mp4</code><span class="chk">从头到尾连着看一遍；开头 3 秒有没有钩子</span></div>
+    <div class="node"><b>8 分镜</b>
+     <span class="io"><b>喂入：</b><code>storyboard/generate-all</code>；keyframe + 角色卡、道具卡、场景卡（合计 ≤4 张参考图）</span>
+     <span class="io"><b>产出：</b><code>storyboard/S01.png …</code>（每镜一张，是视频的第一帧）</span>
+     <span class="chk">切点对照图并排看方向/景别/道具；单张有错改 keyframe 重出</span>
+    </div>
+    <div class="arrow">→</div>
+    <div class="node"><b>9 视频</b>
+     <span class="io"><b>喂入：</b><code>videos/generate-all</code>，三个 Key 并行；有参考音的角色开口时走 reference 模式，motion + 台词 + 分镜图</span>
+     <span class="io"><b>产出：</b><code>videos/S01.mp4 …</code>（每镜 4–12 秒，带原声和人声）</span>
+     <span class="chk">逐镜抽帧看动作和穿帮；主角开口的镜头测音高</span>
+    </div>
+    <div class="arrow">→</div>
+    <div class="node"><b>10 成片</b>
+     <span class="io"><b>喂入：</b><code>render</code>；caption 叠镜头字幕，intro 叠竖排楷体人物字幕，narration 用 edge-tts 配旁白并压低原声</span>
+     <span class="io"><b>产出：</b><code>final.mp4</code>（统一尺寸帧率、逐镜响度均衡、淡入淡出；定稿另存 <code>final_vN.mp4</code>）</span>
+     <span class="chk">从头到尾连着看一遍；开头 3 秒有没有钩子</span>
+    </div>
    </div>
   </section>
+
  </div>
 </main>
 
@@ -150,7 +168,7 @@ ul.feed{margin:4px 0 0;padding-left:18px;font-size:14px}
    <div class="loop" style="--c:var(--green)">
     <h3>返工：哪镜不对重出哪镜</h3>
     <p>不删任何文件，旧的挪进 *_old/ 留底。</p>
-    <div class="chain"><span>检查发现问题</span><em>改写</em><span class="hot">ep01.md 那一镜</span><em>转换</em><span>convert 列出要重出的镜</span><em>挪走</em><span>旧文件 → storyboard_old/ videos_old/</span><em>只补缺的</em><span>generate-all</span><em>拼</em><span>render</span></div>
+    <div class="chain"><span>检查发现问题</span><em>改写</em><span class="hot">epNN.md 那一镜</span><em>转换</em><span>convert 列出要重出的镜</span><em>挪走</em><span>旧文件 → storyboard_old/ videos_old/</span><em>只补缺的</em><span>generate-all</span><em>拼</em><span>render</span></div>
    </div>
    <div class="loop" style="--c:var(--blue)">
     <h3>沉淀：一次踩坑，下集不再踩</h3>
@@ -162,7 +180,7 @@ ul.feed{margin:4px 0 0;padding-left:18px;font-size:14px}
   <div class="docs">
    <div><b>docs/漫剧剧本规则.md</b>所有规则的源头：观众看懂优先、镜头衔接、画面会画歪的说法</div>
    <div><b>docs/提示词谱模板.md</b>第 4、5、6 站的提示词；单元剧用 <code>提示词谱模板_单元剧.md</code>，点子一步出镜头稿</div>
-   <div><b>docs/镜头展开格式.md</b>ep01.md 的字段定义，lint 照它检查</div>
+   <div><b>docs/镜头展开格式.md</b>epNN.md 的字段定义，lint 照它检查</div>
   </div>
  </div>
 </section>

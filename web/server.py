@@ -279,7 +279,7 @@ def get_video_clients() -> list:
     client, _ = get_client_and_rl()
     keys = [client.api_key]
     clients = [client]
-    for k in load_config().get("AGNES_API_KEYS_EXTRA") or []:
+    for k in (load_config().get("AGNES_API_KEYS_EXTRA") or [])[::-1]:
         k = (k or "").strip()
         if k and k not in keys:
             keys.append(k)
@@ -381,7 +381,7 @@ def project_native_audio(meta: dict) -> bool:
 
 
 def project_transition(meta: dict) -> float:
-    """镜头间交叉淡化时长（秒）：meta.transition，默认 0.3（见 run.DEFAULT_TRANSITION），限制在 0.1–2.0。"""
+    """镜头间交叉淡化时长（秒）：meta.transition，默认 0.1（见 run.DEFAULT_TRANSITION），限制在 0.1–2.0。"""
     try:
         return min(2.0, max(0.1, float(meta.get("transition", generator.DEFAULT_TRANSITION))))
     except (TypeError, ValueError):
@@ -1468,6 +1468,17 @@ def result_page():
     return resp
 
 
+@app.route("/jobs.html")
+def jobs_page():
+    """任务看板：查看所有生成请求的实时进度。"""
+    data = (PUBLIC_DIR / "jobs.html").read_bytes()
+    resp = Response(data, mimetype="text/html; charset=utf-8")
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    resp.headers["Pragma"] = "no-cache"
+    resp.headers["Expires"] = "0"
+    return resp
+
+
 @app.route("/theme.css")
 def theme_css():
     """统一设计系统样式。"""
@@ -1660,7 +1671,7 @@ def api_edit_scenes(project_id: str):
             "blocking": s.get("blocking", ""),
             "dialogue": s.get("dialogue", []),
             "caption": s.get("caption") or "",
-            "intros": s.get("intros") or [],  # 人物出场竖排字幕，拼片时画上去，剪辑器预览照着叠
+            "intros": generator.intros_with_positions(p, sid, s.get("intros")),  # 人物出场竖排字幕，拼片时画上去，剪辑器预览照着叠
             "duration": round(dur, 3) if dur else None,
             "video_url": (
                 f"/api/project-files/{project_id}/videos/{sid}.mp4"
@@ -1783,6 +1794,23 @@ def api_edit_subtitles(project_id: str):
         except (TypeError, ValueError, KeyError):
             return jsonify({"error": "字幕数据格式不对"}), 400
     return jsonify({"items": generator.load_subtitles(p, script)})
+
+
+@app.route("/api/projects/<project_id>/edit/intro-position", methods=["PUT"])
+def api_edit_intro_position(project_id: str):
+    """人物竖排字幕拖到的位置。body: {sid, name, x, y}（画面比例）；x 为 null 恢复默认。"""
+    p = validate_project(project_id)
+    if not p:
+        return jsonify({"error": "项目不存在"}), 404
+    body = request.get_json(force=True, silent=True) or {}
+    sid, name = str(body.get("sid") or ""), str(body.get("name") or "")
+    if not sid or not name:
+        return jsonify({"error": "参数不完整"}), 400
+    try:
+        generator.save_intro_position(p, sid, name, body.get("x"), body.get("y"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "位置格式不对"}), 400
+    return jsonify({"ok": True})
 
 
 @app.route("/api/projects/<project_id>/edit/render", methods=["POST"])
@@ -2290,10 +2318,18 @@ def api_job_files(job_id: str):
 
 @app.route("/api/jobs", methods=["GET"])
 def api_list_jobs():
-    """列出所有任务"""
+    """列出所有任务（供任务看板用）"""
     return jsonify({
         "jobs": [
-            {"id": j["id"], "status": j["status"], "theme": j.get("theme", "")}
+            {
+                "id": j["id"],
+                "project_id": j.get("project_id", ""),
+                "task_type": j.get("task_type", ""),
+                "status": j["status"],
+                "theme": j.get("theme", ""),
+                "created_at": j.get("created_at", 0),
+                "log_tail": (j.get("logs") or [])[-1] if j.get("logs") else "",
+            }
             for j in sorted(jobs.values(), key=lambda x: x.get("created_at", 0), reverse=True)
         ]
     })
