@@ -370,6 +370,21 @@ def project_image_lock(project_id: str) -> threading.Lock:
         return _project_locks.setdefault(project_id, threading.Lock())
 
 
+def project_style(p: pathlib.Path, meta: dict) -> str:
+    """项目画风。系列剧的项目每次都从圣经「画风」读：meta.json 里的只是转换那一刻抄的，圣经换了画风、
+    没重新转换的集会继续用旧画风出图（2026-12-06：第3集换画风后还是国风厚涂）。"""
+    src = meta.get("source")
+    if meta.get("series") and src and pathlib.Path(src).parent.parent.is_dir():
+        try:
+            import series as series_mod
+            cfg, _ = series_mod.load_series(pathlib.Path(src).parent.parent)
+            if cfg.get("style"):
+                return cfg["style"]
+        except (Exception, SystemExit) as e:  # 找不到圣经时 series.py 是 raise SystemExit
+            print(f"⚠️ {p.name} 读圣经画风失败，用 meta.json 里的：{e}")
+    return meta.get("style", "三渲二国风")
+
+
 def project_aspect(meta: dict) -> str:
     """画幅：portrait（竖屏 9:16，默认）/ landscape（横屏 16:9）。"""
     return "landscape" if meta.get("aspect") == "landscape" else "portrait"
@@ -607,7 +622,7 @@ def api_generate_script(project_id: str):
             pass
 
     theme = meta.get("theme", "未命名")
-    style = meta.get("style", "三渲二国风")
+    style = project_style(p, meta)
     genre = meta.get("genre", "仙侠")
     n_scenes = meta.get("n_scenes", 3)
     scene_duration = meta.get("scene_duration", 5)
@@ -828,7 +843,7 @@ def api_generate_character(project_id: str, cid: str):
                 client, rl = get_client_and_rl()
                 meta_path = p / "meta.json"
                 meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-                style = meta.get("style", "三渲二国风")
+                style = project_style(p, meta)
 
                 # 传入完整脚本，其他角色的已有图片会被跳过
                 manifest = generator.generate_characters(
@@ -906,7 +921,7 @@ def run_storyboard_all(project_id: str, p: pathlib.Path, script: dict, log) -> d
         client, rl = get_client_and_rl()
         meta_path = p / "meta.json"
         meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-        style = meta.get("style", "三渲二国风")
+        style = project_style(p, meta)
         return generator.generate_storyboard(
             client, script, style, load_char_manifest(p),
             p / "storyboard", generator.Checkpoint(p), rl,
@@ -932,7 +947,7 @@ def run_videos_all(p: pathlib.Path, script: dict, job_id: str, log) -> dict:
             clients, script, load_sb_manifest(p),
             p / "videos", generator.Checkpoint(p), rl,
             scene_duration=meta.get("scene_duration", 5),
-            style=meta.get("style", "三渲二国风"),
+            style=project_style(p, meta),
             thread_init=bind_job_thread(job_id),
         )
     except Exception:
@@ -1029,7 +1044,7 @@ def api_generate_storyboard_scene(project_id: str, sid: str):
                 client, rl = get_client_and_rl()
                 meta_path = p / "meta.json"
                 meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-                style = meta.get("style", "三渲二国风")
+                style = project_style(p, meta)
                 style_info = generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"])
                 char_manifest = load_char_manifest(p)
 
@@ -1059,7 +1074,8 @@ def api_generate_storyboard_scene(project_id: str, sid: str):
 
                 # 更新 manifest（锁内重新读取，避免覆盖其他任务刚写入的记录）
                 sb_manifest = load_sb_manifest(p)
-                sb_manifest[sid] = {"path": str(old_frame), "url": img_url, "prompt": prompt}
+                sb_manifest[sid] = {"path": str(old_frame), "url": img_url, "prompt": prompt,
+                                    "sig": generator.output_sig(prompt, ref_images)}
                 (sb_dir / "manifest.json").write_text(json.dumps(sb_manifest, ensure_ascii=False, indent=2))
 
             jobs[job_id]["status"] = "done"
@@ -1147,6 +1163,72 @@ def api_generate_video_scene(project_id: str, sid: str):
     return jsonify({"job_id": start_video_scene_job(project_id, p, script, scene, frame_info), "status": "pending"})
 
 
+@app.route("/api/projects/<project_id>/scenes/<sid>/prompt-preview", methods=["GET"])
+def api_prompt_preview(project_id: str, sid: str):
+    """提示词预览（?kind=storyboard|video）：和真正出分镜/出视频走同一套函数，看到的就是会发出去的。不调接口、不花钱。"""
+    p = validate_project(project_id)
+    if not p:
+        return jsonify({"error": "项目不存在"}), 404
+    script = load_script(p) or {}
+    scene = next((s for s in script.get("scenes", []) if s["id"] == sid), None)
+    if not scene:
+        return jsonify({"error": "场景不存在"}), 404
+    meta_path = p / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    style = project_style(p, meta)
+    style_info = generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"])
+    files = f"/api/project-files/{project_id}/"
+
+    def url_of(path: str) -> str:
+        try:
+            return files + pathlib.Path(path).relative_to(p).as_posix()
+        except ValueError:
+            return ""
+
+    if request.args.get("kind") == "video":
+        frame_info = load_sb_manifest(p).get(sid, {})
+        req, label = generator.video_request(p, scene, script, style_info, frame_info, preview=True)
+        image = req.get("first_frame") or (req.get("images") or [None])[0]
+        sig_path = p / "videos" / ".sigs" / f"{sid}.json"
+        used = json.loads(sig_path.read_text(encoding="utf-8")).get("prompt") if sig_path.exists() else None
+        return jsonify({
+            "kind": "video", "style": style, "mode": label, "prompt": req["prompt"],
+            "seconds": generator.scene_seconds(scene, meta.get("scene_duration", 5)),
+            "refs": ([{"label": "第一帧（分镜图）", "url": image if str(image).startswith("http") else url_of(image)}]
+                     if image else []),
+            "audios": req.get("audios", []),
+            "warnings": [] if image else ["这一镜还没有分镜图，出视频会失败"],
+            "used_prompt": used,
+        })
+    ref_images, missing, n_item_refs, dropped = generator.collect_storyboard_refs(
+        scene, load_char_manifest(p), generator.load_item_manifest(p), generator.load_scene_manifest(p))
+    warnings = []
+    if missing:
+        warnings.append(f"出场角色 {missing} 缺少角色卡，出分镜会失败")
+    if dropped:
+        warnings.append(f"参考图超过 {generator.MAX_STORYBOARD_REFS} 张，没挂上：{dropped}")
+    return jsonify({
+        "kind": "storyboard", "style": style, "prompt": generator.build_storyboard_prompt(
+            scene, style_info, bool(ref_images), n_item_refs),
+        "size": generator.image_size_for(project_aspect(meta)),
+        "refs": [{"label": pathlib.Path(r).stem, "url": url_of(r)} for r in ref_images],
+        "warnings": warnings,
+        "used_prompt": (load_sb_manifest(p).get(sid) or {}).get("prompt") or None,
+    })
+
+
+@app.route("/api/projects/<project_id>/stale", methods=["GET"])
+def api_stale(project_id: str):
+    """已出的分镜/视频里，哪些和现在会发出去的提示词、参考图对不上（圣经、画风、卡片、展开稿改过之后）。"""
+    p = validate_project(project_id)
+    if not p:
+        return jsonify({"error": "项目不存在"}), 404
+    meta_path = p / "meta.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    style_info = generator.STYLE_PRESETS.get(project_style(p, meta), generator.STYLE_PRESETS["三渲二国风"])
+    return jsonify(generator.stale_report(p, load_script(p) or {}, style_info))
+
+
 def start_video_scene_job(project_id: str, p: pathlib.Path, script: dict, scene: dict, frame_info: dict) -> str:
     sid = scene["id"]
     # 不提前删除旧视频：新视频下载校验成功后才原子替换，重做失败时旧视频保留
@@ -1175,7 +1257,7 @@ def start_video_scene_job(project_id: str, p: pathlib.Path, script: dict, scene:
             meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
             scene_duration = meta.get("scene_duration", 5)
 
-            style = meta.get("style", "三渲二国风")
+            style = project_style(p, meta)
             style_info = generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"])
             # 与批量生成共用：首尾帧 / reference（挂角色参考音）按镜头选，提示词同一套
             req, label = generator.video_request(p, scene, script, style_info, frame_info)
@@ -1192,6 +1274,7 @@ def start_video_scene_job(project_id: str, p: pathlib.Path, script: dict, scene:
                 generator.fix_on_twos(old_vid)
             except Exception as ex:
                 log(f"⚠️ 一拍二检测失败：{ex}")
+            generator.record_video_sig(p, scene, script, style_info, frame_info)
 
             # 更新 checkpoint
             cp = generator.Checkpoint(p)
@@ -2528,7 +2611,7 @@ def api_auto_run(project_id: str):
             meta_path = p / "meta.json"
             meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
             theme = meta.get("theme", "未命名")
-            style = meta.get("style", "三渲二国风")
+            style = project_style(p, meta)
             genre = meta.get("genre", "仙侠")
             n_scenes = meta.get("n_scenes", 3)
             scene_duration = meta.get("scene_duration", 5)

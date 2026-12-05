@@ -808,6 +808,24 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
   </div>
 </div>
 
+<div class="modal-overlay" id="modal-prompt" onclick="if (event.target === this) closeModal('modal-prompt')">
+  <div class="modal" style="max-width:900px; width:92vw">
+    <h2 id="pp-title">提示词预览</h2>
+    <div id="pp-meta" style="font-size:13px; color:var(--text-secondary); margin-bottom:8px"></div>
+    <div id="pp-warn" style="font-size:13px; color:#e5534b; margin-bottom:8px"></div>
+    <div id="pp-refs" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px"></div>
+    <pre id="pp-prompt" style="white-space:pre-wrap; word-break:break-all; max-height:55vh; overflow:auto; font-size:13px; line-height:1.6; background:var(--bg-secondary, #111); padding:12px; border-radius:6px; margin:0"></pre>
+    <details id="pp-used" style="display:none; margin-top:8px; font-size:13px">
+      <summary style="cursor:pointer; color:var(--text-secondary)">出图/出片时实际用的提示词（旧）</summary>
+      <pre style="white-space:pre-wrap; word-break:break-all; max-height:35vh; overflow:auto; font-size:13px; line-height:1.6; background:var(--bg-secondary, #111); padding:12px; border-radius:6px; margin:6px 0 0; opacity:.8"></pre>
+    </details>
+    <div style="display:flex; gap:8px; margin-top:12px">
+      <button class="btn-primary" onclick="copyPrompt(this)">📋 复制提示词</button>
+      <button class="btn-secondary" onclick="closeModal('modal-prompt')">关闭</button>
+    </div>
+  </div>
+</div>
+
 <!-- Edit Scene Modal -->
 <div class="modal-overlay" id="modal-editscene">
   <div class="modal" style="max-width:600px">
@@ -1442,7 +1460,7 @@ async function refreshProduction() {
 
   const timeline = document.getElementById('timeline');
   const projUrl = `${API}/api/project-files/${currentProject}/`;
-  timeline.innerHTML = (script.scenes || []).map((s, i) => {
+  timeline.innerHTML = '<div id="stale-banner"></div>' + (script.scenes || []).map((s, i) => {
     const sbInfo = sbManifest[s.id] || {};
     const sbImg = sbInfo.path ? `${projUrl}storyboard/${s.id}.png` : '';
     const vidUrl = `${projUrl}videos/${s.id}.mp4`;
@@ -1459,13 +1477,15 @@ async function refreshProduction() {
           ${sbImg ? `<img src="${sbImg}" alt="${s.id}" loading="lazy">` : '<div class="no-thumb">无分镜</div>'}
         </div>
         <div class="scene-content">
-          <h4>${s.id} · ${s.location}</h4>
+          <h4>${s.id} · ${s.location} <span id="stale-${s.id}" style="font-size:12px; color:#e5534b; font-weight:normal"></span></h4>
           <div class="scene-meta">${s.time} · ${s.camera} · ${s.mood}</div>
           <div style="font-size:13px; margin-bottom:4px">${s.action}</div>
           ${dialogue ? `<div class="scene-dialogue">${dialogue}</div>` : ''}
           <div class="scene-actions">
             <button class="btn-secondary btn-small" onclick="generateStoryboardScene('${s.id}')">🖼️ 分镜</button>
             <button class="btn-secondary btn-small" onclick="generateVideoScene('${s.id}')">📹 视频</button>
+            <button class="btn-secondary btn-small" onclick="previewPrompt('${s.id}', 'storyboard')" title="看这一镜出分镜图时实际发出去的提示词和参考图（不出图、不花钱）">🔍 分镜提示词</button>
+            <button class="btn-secondary btn-small" onclick="previewPrompt('${s.id}', 'video')" title="看这一镜出视频时实际发出去的提示词、第一帧和参考音（不出片、不花钱）">🔍 视频提示词</button>
             <button class="btn-secondary btn-small" onclick="editSceneBySid('${s.id}')">✏️</button>
             <button class="btn-danger btn-small" onclick="deleteSceneBySid('${s.id}')">🗑</button>
           </div>
@@ -1486,6 +1506,69 @@ async function refreshProduction() {
   // Check final
   checkFinal();
   loadVideoModes();
+  loadStale();
+}
+
+// ---- 过期检查：已出的分镜/视频和现在的提示词、参考图对不上（圣经、画风、卡片、展开稿改过） ----
+async function loadStale() {
+  let st;
+  try { st = await api(`/api/projects/${currentProject}/stale`); } catch (e) { return; }
+  const sb = st.storyboard || {}, vid = st.video || {};
+  (script.scenes || []).forEach(s => {
+    const el = document.getElementById(`stale-${s.id}`);
+    if (!el) return;
+    const tags = [];
+    if (sb[s.id]) tags.push(`⚠️ 分镜已过期：${sb[s.id]}`);
+    if (vid[s.id]) tags.push(`⚠️ 视频已过期：${vid[s.id]}`);
+    el.textContent = tags.join('　');
+  });
+  const nSb = Object.keys(sb).length, nVid = Object.keys(vid).length;
+  const banner = document.getElementById('stale-banner');
+  if (banner) banner.innerHTML = (nSb || nVid)
+    ? `<div style="padding:8px 12px; margin-bottom:8px; border:1px solid #e5534b; border-radius:6px; color:#e5534b; font-size:13px">
+         ⚠️ ${nSb} 张分镜、${nVid} 条视频和现在的提示词或参考图对不上（圣经、画风、角色卡或展开稿改过），要重出：
+         ${[...new Set([...Object.keys(sb), ...Object.keys(vid)])].sort().join('、')}。点镜头的「🔍」按钮可以对比新旧提示词。</div>`
+    : '';
+}
+
+// ---- 提示词预览：后端用真正出图/出片的同一套函数拼，不调生成接口 ----
+async function previewPrompt(sid, kind) {
+  const name = kind === 'video' ? '视频' : '分镜图';
+  document.getElementById('pp-title').textContent = `${sid} · ${name}提示词预览`;
+  ['pp-meta', 'pp-warn', 'pp-refs'].forEach(id => document.getElementById(id).innerHTML = '');
+  document.getElementById('pp-prompt').textContent = '加载中…';
+  openModal('modal-prompt');
+  let d;
+  try { d = await api(`/api/projects/${currentProject}/scenes/${sid}/prompt-preview?kind=${kind}`); }
+  catch (e) { document.getElementById('pp-prompt').textContent = '预览失败：' + e.message; return; }
+  const meta = [`画风预设：${d.style}`, `共 ${d.prompt.length} 字`];
+  if (d.size) meta.push(`尺寸 ${d.size}`);
+  if (d.mode) meta.push(`模式：${d.mode}`);
+  if (d.seconds) meta.push(`${d.seconds} 秒`);
+  if (d.audios && d.audios.length) meta.push(`参考音：${d.audios.join('、')}`);
+  document.getElementById('pp-meta').textContent = meta.join(' · ');
+  document.getElementById('pp-warn').textContent = (d.warnings || []).join('；');
+  const full = u => u.startsWith('http') ? u : API + u;
+  document.getElementById('pp-refs').innerHTML = (d.refs || []).map((r, i) =>
+    `<figure style="margin:0; text-align:center; font-size:12px; color:var(--text-secondary)">
+       <a href="${esc(full(r.url))}" target="_blank"><img src="${esc(full(r.url))}" style="height:90px; border-radius:4px; display:block"></a>
+       参考图 ${i + 1}：${esc(r.label)}</figure>`).join('') ||
+    (kind === 'storyboard' ? '<span style="font-size:13px; color:var(--text-muted)">没有参考图（文生图）</span>' : '');
+  document.getElementById('pp-prompt').textContent = d.prompt;
+  const used = document.getElementById('pp-used');
+  if (d.used_prompt && d.used_prompt !== d.prompt) {
+    document.getElementById('pp-warn').textContent += (d.warnings && d.warnings.length ? '；' : '') +
+      `已出的${name}用的是旧提示词，和上面现在的不一样（展开下面「出${name}时实际用的提示词」对比）`;
+    used.style.display = '';
+    used.querySelector('pre').textContent = d.used_prompt;
+  } else {
+    used.style.display = 'none';
+  }
+}
+function copyPrompt(btn) {
+  navigator.clipboard.writeText(document.getElementById('pp-prompt').textContent).then(() => {
+    btn.textContent = '✅ 已复制'; setTimeout(() => btn.textContent = '📋 复制提示词', 1500);
+  });
 }
 
 // ---- 视频模式：首尾帧 / reference（挂角色参考音，音色固定）。每镜可选，默认「自动」 ----

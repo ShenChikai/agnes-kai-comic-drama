@@ -45,11 +45,15 @@ STYLE_PRESETS = {
     # 自己的默认画法盖过（漂到写实照片或扁平插画），改用英文 CG 技术术语当主锚点——这类词是模型训练语料里
     # 很具体的技术标签（Unreal Engine 5、PBR、subsurface scattering、strand-based hair），比松散的中文描述句管用。
     # 四组参考词分别覆盖角色/场景/动作/写实四个方向，合并进 prefix/quality/lighting，不再单独分字段。
+    # prefix/lighting/palette 每张分镜都会加，只能写全剧通用的东西（2026-12-06 画风不稳排查）：
+    # 「character render / 人物设计」会让没有人的空镜也画出人；「studio lighting」「god rays through mist」
+    # 和镜头自己的光（雨夜台灯、墓里火折子）打架；「青绿山水」是国画术语，把画面往绘画拉；「金色装饰」到处加金边。
+    # 棚拍光只在卡片提示词里单独写。
     "三渲二国风": {
-        "prefix": "Chinese style 3D character render, Unreal Engine 5 quality, next-gen 3D game CG rendering, 中国风仙侠人物设计",
-        "lighting": "studio lighting with soft shadows, volumetric lighting, god rays through mist, dramatic rim lighting, high contrast shadows, depth of field, cinematic composition, 电影级打光",
-        "palette": "冷暖色调对比，青绿山水色调，朱砂点缀，金色装饰细节",
-        "quality": "masterpiece, best quality, detailed skin texture, subsurface scattering, realistic fabric wrinkles, flowing silk material, strand-based hair rendering, dynamic hair strands, physically based rendering (PBR), realistic material, hyper-detailed texture, high-fidelity character showcase, ultra detailed, 8K",
+        "prefix": "Chinese style 3D CG render, Unreal Engine 5 quality, next-gen 3D game cinematic CG rendering, 中国风仙侠",
+        "lighting": "cinematic lighting, dramatic rim lighting, high contrast shadows, volumetric light, depth of field, 电影级打光",
+        "palette": "冷暖色调对比，整体低饱和，暗部浓重，朱砂红只作少量点缀",
+        "quality": "masterpiece, best quality, detailed skin texture, subsurface scattering, realistic fabric wrinkles, strand-based hair rendering, dynamic hair strands, physically based rendering (PBR), realistic material, hyper-detailed texture, ultra detailed, 8K",
         "negative": "low quality, blurry, deformed, ugly, bad anatomy, watermark, text, flat amateur snapshot photo, dull flat lighting, painterly brush strokes, impasto, flat 2D illustration, mobile gacha game cute moe style, exaggerated caricature expression, sneaky smirking face, oily greasy expression, chibi proportions, overly rosy cheeks",
     },
     "水墨": {
@@ -559,13 +563,13 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
             "full": (
                 f"{style_prefix}，角色全身立绘设定图，{follow_ref}{char['visual']}，"
                 f"{pers + '气质，' if pers else ''}{pose}，居中构图，纯净渐变背景，"
-                f"全身可见，手脚完整，精致服装纹理，{style_info['lighting']}，"
+                f"全身可见，手脚完整，精致服装纹理，studio lighting with soft shadows，{style_info['lighting']}，"
                 f"角色设定画，concept art，{quality_tags}{avoid_hint}"
             ),
             "close": (
                 f"{style_prefix}，角色半身特写肖像，{char['visual']}，"
                 f"{pers + '神情，' if pers else ''}肩部以上正面视角，细腻面部表情，"
-                f"眼神光，精致五官，头发丝缕分明，{style_info['lighting']}，"
+                f"眼神光，精致五官，头发丝缕分明，studio lighting with soft shadows，{style_info['lighting']}，"
                 f"portrait，{quality_tags}{avoid_hint}"
             ),
             "sheet": (
@@ -752,6 +756,89 @@ def look_for_shot(desc: str, shot_text: str) -> str:
     return "".join(out).rstrip("，；")
 
 
+def output_sig(prompt: str, refs: list) -> str:
+    """产物指纹：提示词 + 参考图（本地文件按名字/大小/修改时间，远程按 URL）。
+    分镜和视频生成时记下来，之后和「现在会发出去的」比，不一样就是上游改过、产物过期了（2026-12-06：
+    换画风后剧本里残留「国风厚涂」，已出的图没人发现过期）。"""
+    import hashlib
+    parts = [prompt]
+    for r in refs or []:
+        r = str(r)
+        f = pathlib.Path(r)
+        if not r.startswith(("http", "data:")) and f.exists():
+            st = f.stat()
+            parts.append(f"{f.name}:{st.st_size}:{int(st.st_mtime)}")
+        else:
+            parts.append(r[:200])
+    return hashlib.sha1("\n".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def storyboard_sig(project_dir: pathlib.Path, scene: dict, style_info: dict) -> str:
+    """这一镜现在出分镜会用的指纹（和 generate_storyboard / 单镜接口拼法一致）。"""
+    ref_images, _, n_item_refs, _ = collect_storyboard_refs(
+        scene, load_char_manifest_from(project_dir), load_item_manifest(project_dir), load_scene_manifest(project_dir))
+    return output_sig(build_storyboard_prompt(scene, style_info, bool(ref_images), n_item_refs), ref_images)
+
+
+def load_char_manifest_from(project_dir: pathlib.Path) -> dict:
+    mp = project_dir / "characters" / "manifest.json"
+    try:
+        return json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else {}
+    except Exception:
+        return {}
+
+
+def video_sig(project_dir: pathlib.Path, scene: dict, script: dict, style_info: dict,
+              frame_info: dict, voice_refs: dict | None = None) -> tuple[str, str]:
+    """视频指纹：视频提示词 + 参考音文件名 + 它用的那张分镜图的指纹（分镜重出了，视频跟着过期）。
+    用 preview 形态的请求算，出片时（参考音是 base64）和事后比对（文件名）才算得一样。返回 (指纹, 提示词)。"""
+    req, _ = video_request(project_dir, scene, script, style_info, frame_info, voice_refs, preview=True)
+    frame = frame_info.get("sig") or frame_info.get("path") or ""
+    return output_sig(req["prompt"], [frame] + list(req.get("audios") or [])), req["prompt"]
+
+
+def record_video_sig(project_dir: pathlib.Path, scene: dict, script: dict, style_info: dict,
+                     frame_info: dict, voice_refs: dict | None = None) -> None:
+    sig, prompt = video_sig(project_dir, scene, script, style_info, frame_info, voice_refs)
+    d = project_dir / "videos" / ".sigs"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{scene['id']}.json").write_text(json.dumps({"sig": sig, "prompt": prompt}, ensure_ascii=False, indent=2),
+                                           encoding="utf-8")
+
+
+def stale_report(project_dir: pathlib.Path, script: dict, style_info: dict) -> dict:
+    """哪些已出的分镜/视频和现在的提示词对不上（上游改过）。
+    返回 {"storyboard": {sid: 原因}, "video": {sid: 原因}}；没出的不算。"""
+    sb_man = {}
+    mp = project_dir / "storyboard" / "manifest.json"
+    if mp.exists():
+        try:
+            sb_man = json.loads(mp.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    voice_refs = project_voice_refs(project_dir)
+    out = {"storyboard": {}, "video": {}}
+    for scene in script.get("scenes", []):
+        sid = scene["id"]
+        info = sb_man.get(sid) or {}
+        if (project_dir / "storyboard" / f"{sid}.png").exists():
+            if info.get("sig"):
+                if info["sig"] != storyboard_sig(project_dir, scene, style_info):
+                    out["storyboard"][sid] = "提示词或参考图变了"
+            else:
+                out["storyboard"][sid] = "出图时没记指纹（旧图），对不上现在的提示词"
+        if (project_dir / "videos" / f"{sid}.mp4").exists():
+            sp = project_dir / "videos" / ".sigs" / f"{sid}.json"
+            if sid in out["storyboard"]:
+                out["video"][sid] = "分镜过期了"
+            elif not sp.exists():
+                out["video"][sid] = "出片时没记指纹（旧视频）"
+            elif json.loads(sp.read_text(encoding="utf-8")).get("sig") != \
+                    video_sig(project_dir, scene, script, style_info, info, voice_refs)[0]:
+                out["video"][sid] = "提示词或分镜图变了"
+    return out
+
+
 def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool, n_item_refs: int = 0) -> str:
     """分镜关键帧提示词（批量 generate_storyboard 与 server 单镜接口共用）。
 
@@ -791,8 +878,11 @@ def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool, n_ite
                 f"；最后 {n_item_refs} 张参考图是道具，只用来确定道具的形状、材质和辨认标记，"
                 "道具的大小、位置、朝向和谁怎么拿着按文字描述来画，不要把道具单独摆在画面中央"
             )
-    # 主体和机位放最前面：画风前缀很长，排在前面时会冲淡姿势和朝向描述
+    # 画风锚点放最前、末尾再压一次（2026-12-06）：分镜提示词有 1700–3300 字，画风放中间时排在 25%–61% 的位置，
+    # 人多的镜头前面压着上千字定妆，模型按自己的默认画法走，同一集里 3D CG 和厚涂来回跳。卡片早就是画风放最前。
+    # 现在的 prefix 是一行英文技术词，不会冲淡姿势和朝向描述
     parts = [
+        f"画风：{style_info['prefix']}",
         *([f"人物表情（本图最重要，一眼就能看出）：{expression}"] if expression else []),
         f"画面主体（定格瞬间）：{subject}",
         f"镜头语言：{scene.get('camera', '')}",
@@ -803,10 +893,10 @@ def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool, n_ite
     if blocking:
         parts.append(f"人物站位与构图：{blocking}")
     parts += [
-        f"{style_info['prefix']}",
         "景深层次，前中后景分明",
         f"{scene.get('mood', '')}氛围，{style_info['lighting']}，{style_info['palette']}",
-        "cinematic composition，dramatic lighting，画面中不要出现任何文字",
+        "cinematic composition，画面中不要出现任何文字",
+        f"整张图统一画风：{style_info['prefix']}",
     ]
     # 构建提示词——层次化：主体→镜头→环境→细节→站位→风格→氛围→品质
     if has_refs:
@@ -944,8 +1034,9 @@ def reference_prompt_prefix(names: list) -> str:
 
 
 def video_request(project_dir: pathlib.Path, scene: dict, script: dict, style_info: dict,
-                  frame_info: dict, voice_refs: dict | None = None) -> tuple[dict, str]:
-    """组装一镜视频请求（批量与单镜接口共用）：返回 (generate_video_full 的参数, 日志说明)。"""
+                  frame_info: dict, voice_refs: dict | None = None, preview: bool = False) -> tuple[dict, str]:
+    """组装一镜视频请求（批量、单镜接口和网页提示词预览共用）：返回 (generate_video_full 的参数, 日志说明)。
+    preview：不转码参考音、不把图片编码成 base64，audios/images 里放文件名，给网页看。"""
     if voice_refs is None:
         voice_refs = project_voice_refs(project_dir)
     mode, speakers = resolve_video_mode(scene, voice_refs)
@@ -954,7 +1045,7 @@ def video_request(project_dir: pathlib.Path, scene: dict, script: dict, style_in
     if mode == "keyframe":
         return {"prompt": prompt, "first_frame": image}, "首尾帧"
     names = {c["id"]: c.get("name", c["id"]) for c in script.get("characters", [])}
-    if not frame_info.get("url") and image:
+    if not frame_info.get("url") and image and not preview:
         image = _image_data_uri(image)
     try:
         meta = json.loads((project_dir / "meta.json").read_text(encoding="utf-8"))
@@ -962,7 +1053,8 @@ def video_request(project_dir: pathlib.Path, scene: dict, script: dict, style_in
         meta = {}
     kw = {"prompt": reference_prompt_prefix([names.get(c, c) for c in speakers]) + prompt,
           "mode": "reference", "images": [image] if image else [],
-          "audios": _voice_ref_data([voice_refs[c] for c in speakers], project_dir / "videos" / ".voice_refs"),
+          "audios": ([pathlib.Path(voice_refs[c]).name for c in speakers] if preview else
+                     _voice_ref_data([voice_refs[c] for c in speakers], project_dir / "videos" / ".voice_refs")),
           "aspect_ratio": "16:9" if meta.get("aspect") == "landscape" else "9:16"}
     label = "reference" + (f"，参考音：{'、'.join(names.get(c, c) for c in speakers)}" if speakers else "，没有参考音")
     return kw, label
@@ -1047,7 +1139,8 @@ def build_video_prompt(scene: dict, style_info: dict,
     sound_hint = "音频只包含人声与画面中的环境音效，不要背景音乐，"
     # v2：实时速度、去掉"顺滑/电影感"等会把动作拖慢的措辞
     # 剧本里写了要慢动作的镜头（子弹时间）不再加「不要慢动作」，否则两句打架；「没有慢动作」这类否定写法不算
-    slow = bool(re.search(r"(?<!没有)(?<!不要)(?<!无)慢动作", action))
+    slow = any(re.search(r"慢动作|子弹时间", c) and not re.search(r"没有|不要|不是|无|no", c)
+               for c in re.split(r"[，,；;。]", action))
     motion_hint = ("cinematic bullet-time, extreme slow motion，" if slow else
                    "real-time speed, quick decisive movements, no slow motion，"
                    if v2 else "smooth fluid motion，natural character movement，")
@@ -1140,7 +1233,8 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
             # 下载到本地
             out_path.parent.mkdir(parents=True, exist_ok=True)
             download_image(img_url, out_path)  # 临时文件 + 校验 + 原子替换
-            manifest[sid] = {"path": str(out_path), "url": img_url, "prompt": prompt}
+            manifest[sid] = {"path": str(out_path), "url": img_url, "prompt": prompt,
+                             "sig": output_sig(prompt, ref_images)}
             print(f"  ✅ {sid}")
         except Exception as e:
             print(f"  ❌ {sid} 失败：{e}")
@@ -1265,6 +1359,7 @@ def _generate_videos_workers(clients: list, script: dict, sb_manifest: dict,
                     fix_on_twos(out_path)
                 except Exception as ex:  # 插帧只是补救，出错不影响这一镜
                     print(f"  ⚠️ {sid} 一拍二检测失败：{ex}")
+                record_video_sig(project_dir, scene, script, style_info, frame_info, voice_refs)
                 with lock:
                     manifest[sid] = str(out_path)
                     cp.data[f"videos.{sid}"] = "done"
