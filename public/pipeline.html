@@ -7,177 +7,172 @@
 <link rel="stylesheet" href="/theme.css">
 <link rel="stylesheet" href="/sidebar.css">
 <style>
-/* 制作流程页：通用九站流水线（不针对某一部剧），画成流程图/脑图样式，箭头连接。内容改动请同步 docs/漫剧剧本规则.md 第四章。 */
-:root{--ink:var(--text-primary);--mute:var(--text-secondary);--card:var(--surface-2);--edge:var(--border);--red:#ff5a4f;--amber:#f0b429;--blue:#4d8dff;--green:#2ecc8f}
-.pipe *{box-sizing:border-box;min-width:0}
-.band{padding:clamp(20px,3vw,36px) 28px}
-.pipe{overflow-x:clip;color:var(--ink)}
-.wrap{max-width:1180px;margin:0 auto}
-h1{font:800 clamp(30px,4.4vw,46px)/1.08 var(--font-sans);letter-spacing:-.02em;margin:0 0 10px}
-.lede{color:var(--mute);margin:0;max-width:66ch}
-.key{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:18px;font-size:14px;color:var(--mute)}
-.key span{display:inline-flex;align-items:center;gap:6px}
-.sw{width:14px;height:14px;border-radius:3px;display:inline-block}
-code{font:13px/1.45 Consolas,"SFMono-Regular",monospace;background:var(--surface-3);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+/* 制作流程页：每一站只画 输入 → 提示词拼接 → 输出。
+   拼接顺序照代码写：镜头稿 web/series_routes.py build_prompt；道具卡/场景卡 scripts/series.py cards；
+   分镜 scripts/run.py build_storyboard_prompt；视频 scripts/run.py build_video_prompt + reference_prompt_prefix。
+   代码改了拼接顺序，这里跟着改。 */
+.flow *{box-sizing:border-box;min-width:0}
+.flow{max-width:1080px;margin:0 auto;padding:36px 28px 60px;color:var(--text-primary)}
+.flow h1{font:700 28px/1.2 var(--font-sans);margin:0 0 6px;letter-spacing:-.01em}
+.flow .lede{margin:0 0 28px;color:var(--text-secondary);font-size:14px}
+.legend{display:flex;gap:18px;font-size:12.5px;color:var(--text-secondary);margin:-14px 0 26px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px;border:1px solid var(--border)}
+.legend .lp{border-color:var(--text-primary)}
 
-/* ---- 流程图 ---- */
-.flow{display:flex;flex-direction:column;gap:0;margin-top:8px}
-.phase{border:1px solid var(--edge);border-radius:16px;padding:18px 18px 20px;background:var(--surface-1);position:relative}
-.phase+.phase{margin-top:14px}
-.phase h2{font:800 18px/1.2 var(--font-sans);margin:0 0 4px;display:flex;align-items:center;gap:10px}
-.phase h2 i{width:22px;height:10px;border-radius:5px;background:var(--c);flex:none}
-.phase h2 small{font:400 13px/1.4 var(--font-sans);color:var(--mute);font-weight:400}
-.row{display:flex;align-items:stretch;gap:0;flex-wrap:wrap;margin-top:12px}
-.node{background:var(--card);border:1.5px solid var(--c);border-radius:12px;padding:12px 14px;font-size:14px;flex:1 1 220px;min-width:200px;position:relative}
-.node b{display:block;font-size:15px;margin-bottom:4px}
-.node .io{display:block;font-size:12.5px;color:var(--mute);margin:3px 0}
-.node .io b{display:inline;font-size:12.5px;color:var(--c);font-weight:700}
-.node .chk{display:block;margin-top:6px;padding-top:6px;border-top:1px dashed var(--edge);font-size:12.5px;color:var(--ink)}
-.node .chk::before{content:"✓ ";font-weight:700;color:var(--c)}
-.arrow{flex:none;display:flex;align-items:center;justify-content:center;width:34px;color:var(--c);font-size:20px;font-weight:700;align-self:center}
-.down{display:flex;justify-content:center;color:var(--c);font-size:20px;font-weight:700;margin:2px 0}
-@media(max-width:860px){
- .row{flex-direction:column}
- .arrow{width:auto;height:22px;transform:rotate(90deg)}
+.stage{display:grid;grid-template-columns:1fr 44px 1.7fr 44px 1fr;align-items:center}
+.tag{grid-column:1/-1;font:600 12px/1 var(--font-sans);color:var(--text-secondary);letter-spacing:.04em;margin-bottom:8px}
+.tag b{color:var(--text-primary);font-size:13px;margin-right:8px}
+.box{border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.55;background:var(--surface-1)}
+.box ul{margin:0;padding:0;list-style:none}
+.box li+li{margin-top:2px}
+.box li::before{content:"· ";color:var(--text-secondary)}
+.prompt{border:1.5px solid var(--text-primary)}
+.prompt ol{margin:0;padding-left:20px}
+.prompt li::marker{color:var(--text-secondary);font-size:11px}
+.prompt .none{color:var(--text-secondary)}
+.prompt .att{margin-top:6px;padding-top:6px;border-top:1px dashed var(--border);color:var(--text-secondary)}
+.out{font-weight:600}
+.out small{display:block;font-weight:400;color:var(--text-secondary);margin-top:2px}
+code{font:12px/1.4 Consolas,"SFMono-Regular",monospace;background:var(--surface-3);padding:0 4px;border-radius:3px;overflow-wrap:anywhere}
+
+/* 横向箭头：线 + 三角 */
+.arr{position:relative;height:2px;background:var(--text-secondary);margin:0 6px 0 4px}
+.arr::after{content:"";position:absolute;right:-6px;top:-4px;border:5px solid transparent;border-left:7px solid var(--text-secondary);border-right:0}
+/* 站与站之间的竖箭头 */
+.down{width:2px;height:30px;background:var(--border);margin:8px auto 18px;position:relative}
+.down::after{content:"";position:absolute;bottom:-6px;left:-4px;border:5px solid transparent;border-top:7px solid var(--border);border-bottom:0}
+
+@media(max-width:820px){
+ .stage{grid-template-columns:1fr}
+ .arr{width:2px;height:22px;margin:4px auto 10px}
+ .arr::after{right:auto;left:-4px;top:auto;bottom:-6px;border:5px solid transparent;border-top:7px solid var(--text-secondary);border-bottom:0}
 }
-
-.loops{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:18px;margin-top:16px}
-.loop{border:1px solid var(--edge);border-radius:12px;padding:16px}
-.loop h3{margin:0 0 4px;font:800 18px/1.25 var(--font-sans)}
-.loop p{margin:0 0 10px;color:var(--mute);font-size:14px}
-.chain{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-.chain span{background:var(--card);border:1px solid var(--edge);border-radius:8px;padding:6px 10px;font-size:14px}
-.chain em{font-style:normal;color:var(--mute);font-size:13px}
-.chain .hot{border-color:var(--c);box-shadow:inset 0 0 0 1px var(--c)}
-.docs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px;margin-top:10px}
-.docs div{border-top:3px solid var(--ink);padding-top:8px;font-size:14px}
-.docs b{display:block;font-size:15px}
 </style>
 </head>
 <body>
-<div class="pipe">
-<header class="band">
- <div class="wrap">
-  <h1>漫剧制作流程</h1>
-  <p class="lede">任何一部剧都走这同一条九站流水线，每一镜都走同一条路、单独出图出片，不搞特殊剪辑：从设定圣经到成片。每站一个节点，箭头是上一站产出喂给下一站的输入；节点里的小字是输入/产出摘要和要过的检查。</p>
-  <div class="key">
-   <span><i class="sw" style="background:var(--red)"></i>全剧一次</span>
-   <span><i class="sw" style="background:var(--amber)"></i>每卷一次</span>
-   <span><i class="sw" style="background:var(--blue)"></i>每集：剧本</span>
-   <span><i class="sw" style="background:var(--green)"></i>每集：出片</span>
-   <span>剧目录 = <code>output/{剧名}/</code>，项目 = <code>~/.qclaw/workspace/output/{剧名缩写}_epNN/</code></span>
-  </div>
- </div>
-</header>
+<div class="flow">
+ <h1>漫剧制作流程</h1>
+ <p class="lede">每一站：输入 → 提示词拼接 → 输出。拼接框里的编号就是提示词里的先后顺序。</p>
+ <div class="legend"><span><i></i>输入 / 输出</span><span><i class="lp"></i>发给模型的提示词</span></div>
 
-<main class="band" style="padding-top:0">
- <div class="wrap flow">
+ <!-- 1 圣经 -->
+ <section class="stage">
+  <div class="tag"><b>01 设定圣经</b>全剧一次</div>
+  <div class="box"><ul><li>世界观、人物、伏笔</li><li><code>docs/设定圣经模板.md</code></li></ul></div>
+  <div class="arr"></div>
+  <div class="box prompt"><span class="none">人写，不经过模型</span><div class="att">体检：<code>series.py check</code></div></div>
+  <div class="arr"></div>
+  <div class="box out">《剧名》设定圣经.md</div>
+ </section>
+ <div class="down"></div>
 
-  <section class="phase" style="--c:var(--red)">
-   <h2><i></i>全剧一次 <small>定下来以后，所有集共用</small></h2>
-   <div class="row">
-    <div class="node"><b>1 设定圣经</b>
-     <span class="io"><b>喂入：</b><code>docs/设定圣经模板.md</code> + 世界观、人物、境界、伏笔</span>
-     <span class="io"><b>产出：</b>《{剧名}》设定圣经.md（角色定妆、音色卡、人物出场字幕、道具、场景、称呼、禁用词、伏笔总表、全剧总纲）</span>
-     <span class="chk"><code>series.py check</code> 圣经体检（缺表、ID、禁用词）</span>
-    </div>
-    <div class="arrow">→</div>
-    <div class="node"><b>2 全剧大纲</b>
-     <span class="io"><b>喂入：</b><code>scripts/series_outline.py</code>，从圣经摘出来，不另写</span>
-     <span class="io"><b>产出：</b>《{剧名}》全剧大纲.md（只读摘录）</span>
-     <span class="chk">圣经一改就重跑</span>
-    </div>
-    <div class="arrow">→</div>
-    <div class="node"><b>3 卡片和参考音</b>
-     <span class="io"><b>喂入：</b><code>series.py cards</code> 按圣经定妆描述出图；参考音在网页上传或截 2–12 秒</span>
-     <span class="io"><b>产出：</b><code>characters/ items/ scenes/</code> 角色卡、道具卡、场景卡、<code>voices/*.mp3</code></span>
-     <span class="chk">放大看定妆；参考音测音高 <code>voice_profile.py</code></span>
-    </div>
-   </div>
-  </section>
+ <!-- 2 卡片 -->
+ <section class="stage">
+  <div class="tag"><b>02 卡片</b>全剧一次 · <code>series.py cards</code></div>
+  <div class="box"><ul><li>圣经：定妆描述 / 道具形制与辨认标记 / 场景样子</li><li>画风预设</li></ul></div>
+  <div class="arr"></div>
+  <div class="box prompt"><ol>
+   <li>画风锚点</li>
+   <li>卡片类型：角色三视图 / 道具设定图 / 场景空镜</li>
+   <li>定妆描述 · 形制 + 辨认标记 · 场景名——样子</li>
+   <li>纯灰底（角色、道具）· 机位 + 光照 + 色调（场景）</li>
+   <li>质量词 + 画面里没有文字 + avoid</li>
+  </ol></div>
+  <div class="arr"></div>
+  <div class="box out">角色卡 · 道具卡 · 场景卡<small><code>characters/ items/ scenes/</code></small></div>
+ </section>
+ <div class="down"></div>
 
-  <div class="down">↓</div>
+ <!-- 3 梗概 -->
+ <section class="stage">
+  <div class="tag"><b>03 分集梗概</b>每卷一次 · 复制给网页版 AI</div>
+  <div class="box"><ul><li>整本圣经</li></ul></div>
+  <div class="arr"></div>
+  <div class="box prompt"><ol>
+   <li>提示词谱「分集梗概」一节</li>
+   <li>设定圣经全文</li>
+  </ol></div>
+  <div class="arr"></div>
+  <div class="box out">卷N分集梗概.md</div>
+ </section>
+ <div class="down"></div>
 
-  <section class="phase" style="--c:var(--amber)">
-   <h2><i></i>每卷一次 <small>15 集一卷</small></h2>
-   <div class="row">
-    <div class="node"><b>4 分集梗概</b>
-     <span class="io"><b>喂入：</b><code>提示词谱模板.md</code>「分集梗概」一节 + 整本圣经；每集一件事，回忆最多两段，开头一行状态，伏笔标埋设/推进/回收</span>
-     <span class="io"><b>产出：</b>卷N分集梗概.md（每集：剧情、冲突、爽点、看懂反转、伏笔、结尾钩子）</span>
-     <span class="chk">挪动伏笔时同步改圣经伏笔表</span>
-    </div>
-   </div>
-  </section>
+ <!-- 4 镜头稿 -->
+ <section class="stage">
+  <div class="tag"><b>04 镜头稿</b>每集 · 剧集页「复制提示词」</div>
+  <div class="box"><ul><li>圣经</li><li>本卷概要 + 上 / 本 / 下集梗概</li><li>上一集定稿</li><li><code>提示词谱模板.md</code></li><li><code>镜头展开格式.md</code></li></ul></div>
+  <div class="arr"></div>
+  <div class="box prompt"><ol>
+   <li>提示词谱「镜头稿」一节（【主角】换成主角名）</li>
+   <li>输出格式：镜头展开格式.md 全文</li>
+   <li>任务：写第 N 集（或 S__–S__ 这几镜）</li>
+   <li>设定圣经全文</li>
+   <li>本卷概要与通用约定</li>
+   <li>上一集梗概</li>
+   <li>上一集定稿：每镜 场景｜出场｜台词</li>
+   <li>本集梗概</li>
+   <li>下一集梗概（只用来避免提前写）</li>
+   <li>已写好的部分 / 当前稿（分段写或修改时）</li>
+  </ol><div class="att">检查：<code>series.py lint</code></div></div>
+  <div class="arr"></div>
+  <div class="box out">epNN.md<small>→ 转换成 <code>script.json</code>，补上定妆和道具辨认标记</small></div>
+ </section>
+ <div class="down"></div>
 
-  <div class="down">↓</div>
+ <!-- 5 分镜 -->
+ <section class="stage">
+  <div class="tag"><b>05 分镜</b>每镜一张 · <code>storyboard/generate-all</code></div>
+  <div class="box"><ul><li>script.json 本镜字段</li><li>画风预设</li><li>角色卡 · 场景卡 · 道具卡</li></ul></div>
+  <div class="arr"></div>
+  <div class="box prompt"><ol>
+   <li>画风锚点</li>
+   <li>表情</li>
+   <li>keyframe（+ 本镜出场人物的定妆）</li>
+   <li>镜头语言 camera</li>
+   <li>场景 location + 时间</li>
+   <li>视觉细节 visual · 站位构图 blocking</li>
+   <li>景深 · 氛围 + 光照 + 色调</li>
+   <li>画面里没有文字</li>
+   <li>画风锚点（再压一次）</li>
+   <li>参考图用法：只取长相和服装，不照搬姿势</li>
+   <li>质量词 + avoid</li>
+  </ol><div class="att">参考图：角色卡 → 场景卡 → 道具卡，合计最多 4 张</div></div>
+  <div class="arr"></div>
+  <div class="box out">S01.png …<small>就是视频的第一帧</small></div>
+ </section>
+ <div class="down"></div>
 
-  <section class="phase" style="--c:var(--blue)">
-   <h2><i></i>每集：镜头稿 <small>梗概一步写成，人和程序看同一份</small></h2>
-   <div class="row">
-    <div class="node"><b>5 镜头稿</b>
-     <span class="io"><b>喂入：</b>「镜头稿」一节 + <code>docs/镜头展开格式.md</code>，网页自动拼上整本圣经、本卷概要、上一集定稿、本集梗概（下一集梗概只用来避免提前）；一次写不完可分段按镜号合并</span>
-     <span class="io"><b>产出：</b><code>epNN.md</code>（集头导演阐述和状态账本；每镜 seconds/link/camera/location/characters/faces/items/silence/keyframe/motion/lines/caption/intro）</span>
-     <span class="chk"><code>series.py lint</code>：衔接、台词密度、禁用词、剪辑指令、画风词；你审：看不看得懂（剧集页「镜头一览」）</span>
-    </div>
-    <div class="arrow">→</div>
-    <div class="node"><b>6 转换成项目</b>
-     <span class="io"><b>喂入：</b><code>series.py convert 剧目录 N</code>（lint 有错误不让转），旧 script.json 自动备份</span>
-     <span class="io"><b>产出：</b><code>{剧名缩写}_epNN/script.json</code>（就是 epNN.md 的 JSON 版，补上定妆/道具辨认/构图方向；复制卡片进项目）</span>
-    </div>
-   </div>
-  </section>
+ <!-- 6 视频 -->
+ <section class="stage">
+  <div class="tag"><b>06 视频</b>每镜一条 · <code>videos/generate-all</code>，三个 Key 并行</div>
+  <div class="box"><ul><li>分镜图</li><li>script.json 本镜字段 + 台词</li><li>角色定妆 + 音色</li><li>参考音（有的话）</li></ul></div>
+  <div class="arr"></div>
+  <div class="box prompt"><ol>
+   <li>第一帧锁定 + 谁的嗓音照哪段参考音（只在 reference 模式）</li>
+   <li>表情</li>
+   <li>台词：开口说 / 内心独白 / 画外音 / 短促喊声，按顺序</li>
+   <li>motion</li>
+   <li>visual · blocking · camera</li>
+   <li>本镜出场人物的外观，全程不变</li>
+   <li>速度：real-time, no slow motion（写了慢动作才换成慢动作）</li>
+   <li>氛围 + 地点</li>
+   <li>只要人声和环境音，不要背景音乐</li>
+   <li>质量词 + 画面里没有文字</li>
+  </ol><div class="att">附件：分镜图（首帧）+ 说话人的参考音</div></div>
+  <div class="arr"></div>
+  <div class="box out">S01.mp4 …<small>每镜 4–12 秒，带人声和音效</small></div>
+ </section>
+ <div class="down"></div>
 
-  <div class="down">↓</div>
-
-  <section class="phase" style="--c:var(--green)">
-   <h2><i></i>每集：出片 <small>localhost:7788 网页或接口</small></h2>
-   <div class="row">
-    <div class="node"><b>7 分镜</b>
-     <span class="io"><b>喂入：</b><code>storyboard/generate-all</code>；画风预设 + keyframe + 角色卡、道具卡、场景卡（合计 ≤4 张参考图）</span>
-     <span class="io"><b>产出：</b><code>storyboard/S01.png …</code>（每镜一张，是视频的第一帧；记下提示词指纹）</span>
-     <span class="chk">「🔍 分镜提示词」看实际发出去的提示词；相邻镜并排看方向/景别/道具；单张有错改 keyframe 重出</span>
-    </div>
-    <div class="arrow">→</div>
-    <div class="node"><b>8 视频</b>
-     <span class="io"><b>喂入：</b><code>videos/generate-all</code>，三个 Key 并行；有参考音的角色开口时走 reference 模式，motion + 台词 + 分镜图</span>
-     <span class="io"><b>产出：</b><code>videos/S01.mp4 …</code>（每镜 4–12 秒，带原声和人声）</span>
-     <span class="chk">逐镜抽帧看动作和穿帮；主角开口的镜头测音高</span>
-    </div>
-    <div class="arrow">→</div>
-    <div class="node"><b>9 成片</b>
-     <span class="io"><b>喂入：</b><code>render</code>；caption 叠镜头字幕，intro 叠竖排楷体人物字幕，narration 用 edge-tts 配旁白并压低原声</span>
-     <span class="io"><b>产出：</b><code>final.mp4</code>（统一尺寸帧率、逐镜响度均衡、淡入淡出；定稿另存 <code>final_vN.mp4</code>）</span>
-     <span class="chk">从头到尾连着看一遍；开头 3 秒有没有钩子</span>
-    </div>
-   </div>
-  </section>
-
- </div>
-</main>
-
-<section class="band" style="padding-top:0">
- <div class="wrap">
-  <h2 style="font:800 24px/1.2 var(--font-sans);margin:0 0 12px">两个回路</h2>
-  <div class="loops">
-   <div class="loop" style="--c:var(--green)">
-    <h3>返工：上游改了，下游自动标过期</h3>
-    <p>改哪一站就从哪一站往下走。每张分镜、每条视频都记着生成时的提示词指纹，圣经、画风、卡片、镜头稿任何一处改了，「分镜与视频」页把对不上的镜标「⚠️ 已过期」，分镜过期的视频跟着过期。</p>
-    <div class="chain"><span>改圣经 / 卡片 / epNN.md</span><em>重出卡（改了外观时）</em><span>② 卡片</span><em>转换</em><span>⑥ script.json</span><em>看标记</em><span class="hot">⚠️ 已过期的镜</span><em>只重出这些</em><span>⑦ 分镜 → ⑧ 视频</span></div>
-   </div>
-   <div class="loop" style="--c:var(--blue)">
-    <h3>沉淀：一次踩坑，下集不再踩</h3>
-    <p>规则文档是唯一源头，模板和检查器跟着它改。</p>
-    <div class="chain"><span>出片后的教训</span><em>写成条目</em><span class="hot">docs/漫剧剧本规则.md</span><em>同步</em><span>提示词谱模板.md</span><em>同步</em><span>series.py lint</span><em>下一集</em><span>第 5 站的提示词</span></div>
-   </div>
-  </div>
-
-  <div class="docs">
-   <div><b>docs/漫剧剧本规则.md</b>所有规则的源头：观众看懂优先、镜头衔接、画面会画歪的说法</div>
-   <div><b>docs/提示词谱模板.md</b>第 4、5 站的提示词；单元剧用 <code>提示词谱模板_单元剧.md</code>（点子代替梗概）</div>
-   <div><b>docs/镜头展开格式.md</b>epNN.md 的字段定义，lint 照它检查</div>
-  </div>
- </div>
-</section>
+ <!-- 7 成片 -->
+ <section class="stage">
+  <div class="tag"><b>07 成片</b>每集 · <code>render</code></div>
+  <div class="box"><ul><li>全部镜头视频</li><li>caption · intro · 旁白台词</li></ul></div>
+  <div class="arr"></div>
+  <div class="box prompt"><span class="none">不经过模型：叠字幕、edge-tts 配旁白、统一响度</span></div>
+  <div class="arr"></div>
+  <div class="box out">final.mp4</div>
+ </section>
 </div>
 <script src="/sidebar.js"></script>
 </body>
