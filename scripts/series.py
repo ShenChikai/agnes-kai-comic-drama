@@ -145,6 +145,9 @@ class Bible:
             key = c["id"] if c else r["角色"].strip()
             self.intros[key] = {"name": r["字幕名字"].strip() or r["角色"].strip(),
                                 "cols": [x.strip() for x in (r.get("年龄", ""), r.get("身份", ""), r.get("擅长", "")) if x.strip()]}
+        # 分镜短描述（角色、道具、场景共用一张表）：有参考图时分镜提示词用它，出卡和视频仍用长描述（规则 11f）
+        self.shorts = {r["名称"].strip(): r["分镜短描述"].strip().rstrip("。")
+                       for r in _md_table(text, ["名称", "分镜短描述"]) if r["分镜短描述"].strip()}
         # 7.1b 道具出图补充：有的话代替 7.1 的「形制」（出卡和写 keyframe 都用）
         for r in _md_table(text, ["道具", "出图补充"]):
             it = self.item(r["道具"])
@@ -181,6 +184,17 @@ class Bible:
 
     def item_text(self, it: dict, episode: int | None) -> str:
         return f"{it['name']}：{it['form']}，{self.item_mark(it, episode)}".rstrip("，")
+
+    def short(self, name: str) -> str:
+        return self.shorts.get((name or "").strip(), "")
+
+    def item_shot_text(self, it: dict, episode: int | None) -> str:
+        """分镜里的道具文字（有道具图时）。辨认标记随集数变化的（「第N集后……」），短描述后面照样接上当集标记。"""
+        s = self.short(it["name"])
+        if not s:
+            return self.item_text(it, episode)
+        varies = re.search(r"第\d+集(?:后|起)", it["mark"])
+        return f"{it['name']}：{s}" + (f"，{self.item_mark(it, episode)}" if varies else "")
 
     def scene_for(self, location: str) -> tuple[str, str] | None:
         """location 里包含哪个固定场景名或别名（长的优先，「小区楼下」先于「楼下」）。"""
@@ -305,6 +319,14 @@ def check_bible(series_dir: pathlib.Path) -> dict:
             tips.append("单元剧建议写「固定场景」表（表头 | 场景 | 样子 |），各集反复出现的家、店才长得一样")
     elif not _md_table(text, ["专有名词", "首次出现"]):
         tips.append("没有「专有名词首次出现」表：检查器就查不了专有名词有没有提前出现")
+
+    names = [c["name"] for c in bible.chars.values()] + [i["name"] for i in bible.items.values()] + list(bible.scenes)
+    unknown = [k for k in bible.shorts if k not in names]
+    if unknown:
+        errors.append(f"「分镜短描述」表里的名称对不上角色、道具或场景：{'、'.join(unknown)}")
+    lacking = [n for n in names if n not in bible.shorts]
+    if lacking:
+        tips.append(f"{len(lacking)} 个角色/道具/场景没写分镜短描述（分镜会用长描述，提示词偏长）：{'、'.join(lacking[:8])}…")
 
     # 2) 制作参数取值
     try:
@@ -695,6 +717,13 @@ def carried_in(bible: "Bible", it: dict, ep: int, visuals: str) -> bool:
     return False
 
 
+def far_framing(s: dict) -> str:
+    """露脸镜头里让脸变小的写法：全景/远景，或画框下沿切在腿脚、全身入画。返回命中的词。"""
+    m = (re.search(r"大远景|远景|中全景|全景", s.get("camera", ""))
+         or re.search(r"画框下沿切在[^，。]{0,8}(?:膝|小腿|大腿|脚踝|地面)|全身(?:都在画面里|基本入画)|两个人都完整入画", s.get("keyframe", "")))
+    return m[0] if m else ""
+
+
 def is_cold_open(s: dict) -> bool:
     """冷开场（闪前）：link 写「开场 | 冷开场…」。keyframe 只写画面，不写「冷开场」字样。"""
     return "冷开场" in s["link"]
@@ -767,6 +796,70 @@ def lint_links(e: Episode) -> None:
         e.warn("全集", f"这些镜头的时空只待了一镜就走：{'、'.join(lonely)}；尽量连续 2–3 镜讲完再换（规则 32）")
 
 
+def lint_onscreen_names(e: Episode) -> None:
+    """keyframe 写了「画面中只有/有 X、Y 和 Z」，X、Y、Z 都要在 characters（或 extras）里，
+    不然挂不上角色卡、外观也不会补，人会被画错或干脆不画（第 5 集 S16 傀儡，2026-12-07）。"""
+    for s in e.shots:
+        listed = set(s["characters"] + s["extras"])
+        for m in re.finditer(r"画面中(?:只有|有)([^。；;]+)", s["keyframe"]):
+            for name in re.split(r"[、,，]|和|与|及", m.group(1)):
+                name = name.strip()
+                c = e.speaker(name) if name else None
+                if c and c["id"] not in listed:
+                    e.err(s["id"], f"keyframe 写了画面中有「{name}」，但 characters 里没有他："
+                                   "加进 characters（挂角色卡、补外观），或者从画面里拿掉")
+                    listed.add(c["id"])
+        # 「画面中只有」名单本身也会漏人：keyframe 里写到的圣经角色，除了看向/朝着他、他在画外这类说法，都要在 characters 里
+        offscreen = re.compile(r"看向|看着|望向|朝向|朝着|所在|方向|画外|侧外|画面外|画框外|镜头外|不在|没有|还没|离开|出画")
+        for clause in re.split(r"[，,；;。]", s["keyframe"]):
+            if offscreen.search(clause):
+                continue
+            for c in e.bible.chars.values():
+                if c["id"] not in listed and any(len(a) >= 2 and a in clause for a in c["aliases"]):
+                    e.warn(s["id"], f"keyframe 写到了「{c['name']}」（{clause.strip()[:20]}…），但 characters 里没有他："
+                                    "在画面里就加进 characters，不在就写清他在画外")
+                    listed.add(c["id"])
+
+
+def _synopsis_hook(e: Episode) -> str:
+    """本集梗概里的「结尾钩子」一段（连续剧的分集梗概、单元剧的点子.md，格式同 web/series_routes.parse_synopsis）。"""
+    files = sorted(p for p in e.dir.glob("*分集梗概*.md") if ".bak" not in p.name)
+    if (e.dir / "点子.md").exists():
+        files.append(e.dir / "点子.md")
+    for f in files:
+        parts = re.split(r"(?m)^###\s*第\s*(\d+)\s*集.*$", f.read_text(encoding="utf-8"))
+        for i in range(1, len(parts) - 1, 2):
+            if int(parts[i]) == e.ep:
+                m = re.search(r"\*\*结尾钩子\*\*\s*[:：]\s*(.+)", parts[i + 1])
+                return m.group(1) if m else ""
+    return ""
+
+
+def lint_hook_is_last(e: Episode) -> None:
+    """最后一镜必须落在结尾钩子上，钩子之后不能再有镜头（提示词谱【节奏】）。
+    按钩子里引号中的台词找它落在哪一镜；梗概的钩子没有台词、或镜头稿改写了说法时查不到，就不报。
+    第 4、5 集网页 AI 都在钩子后面多写了一两镜（2026-12-07）。"""
+    hook = _synopsis_hook(e)
+    if not hook or not e.shots:
+        return
+    # 梗概常写结巴（「它……它是冲着」），镜头稿会顺掉，所以用引号里任意连续 5 个字来比对
+    quotes = [clean_len_text(q) for q in re.findall(r"「([^」]+)」", hook)]
+    keys = {q[i:i + 5] for q in quotes if len(q) >= 5 for i in range(len(q) - 4)}
+    hit = None
+    for i, s in enumerate(e.shots):
+        said = clean_len_text("".join(l["text"] for l in s["lines"]))
+        if any(k in said for k in keys):
+            hit = i
+    if hit is not None and hit < len(e.shots) - 1:
+        rest = "、".join(s["id"] for s in e.shots[hit + 1:])
+        e.err(e.shots[hit]["id"], f"梗概的结尾钩子落在这一镜，后面还有 {rest}：钩子之后不能再有镜头，删掉或挪到钩子之前")
+
+
+def clean_len_text(t: str) -> str:
+    """去掉标点、空白和省略号，只留字，用来做台词的模糊比对。"""
+    return re.sub(r"[\W_]+", "", t)
+
+
 def lint(e: Episode) -> None:
     """规则来源：docs/漫剧剧本规则.md 与提示词谱；结果写进 e.errors / e.warnings。"""
     os_only = {c["id"] for c in (e.bible.char(n) for n in e.cfg.get("os_only", [])) if c}
@@ -776,6 +869,8 @@ def lint(e: Episode) -> None:
     for bad in e.cfg.get("banned_words", []):
         if bad in str(e.header.get("title", "")):
             e.err("标题", f"标题里有禁用词「{bad}」（圣经制作参数）")
+    lint_onscreen_names(e)
+    lint_hook_is_last(e)
     shouts = {}
     for s in e.shots:
         w = s["id"]
@@ -816,10 +911,14 @@ def lint(e: Episode) -> None:
                 if bad in text:
                     e.err(w, f"{field} 里有禁用词「{bad}」（圣经制作参数），换成笼统的说法")
         motion_body = s["motion"].replace(MOTION_TAIL, "").replace(SLOWMO_TAIL, "")
-        if s["seconds"] and clean_len(motion_body) / s["seconds"] < 25:
-            e.warn(w, f"motion 每秒 {clean_len(motion_body) / s['seconds']:.0f} 字，少于 25")
+        # 门槛 25 → 18（用户 2026-12-07）：已出片的第 3 集每镜 17–22 字，25 从没达到过，满屏警告把真问题淹了；
+        # 只抓真正空的镜头。显示保留一位小数，免得出现「每秒 25 字，少于 25」
+        if s["seconds"] and clean_len(motion_body) / s["seconds"] < 18:
+            e.warn(w, f"motion 每秒 {clean_len(motion_body) / s['seconds']:.1f} 字，少于 18（动作写得太空，补动作细节，不要加台词）")
         if s["motion"] and not re.search(r"第\s*0\s*[–\-~到至]\s*\d", s["motion"]):
             e.warn(w, "motion 没有「第0–2秒」式节拍")
+        if s["faces"] and far_framing(s):
+            e.warn(w, f"露脸的镜头景别太远（{far_framing(s)}），脸占画面小，出片会糊；改腰部或胸部以上，必须看全身的动作才保留（规则 11h）")
         if s["faces"] and not s.get("expression") and re.search(r"中弹|中枪|重伤|剧痛|倒飞|惨叫|尖叫|砸在|撞在", s["keyframe"] + s["motion"]):
             e.warn(w, "有受伤/惊吓动作但没写 expression（表情要单独写成看得见的肌肉动作，否则会画成面无表情）")
         if s["silence"] and "没有任何人声" not in s["motion"]:
@@ -836,7 +935,10 @@ def lint(e: Episode) -> None:
             if rate > 5.5:
                 e.err(w, f"台词 {total} 字 / {talk_sec:g} 秒 = 每秒 {rate:.1f} 字，超过 5.5")
             elif rate < 4.0 and not is_cold_open(s):  # 冷开场要给画面留气口，不查下限
-                e.warn(w, f"台词每秒 {rate:.1f} 字，低于 4.0（画面会空等）")
+                # 用户 2026-12-07：AI 照「台词太少」去凑字会灌水、甚至写出后面的剧情，提示里直接说怎么改
+                fix = ("缩短这一镜的秒数，不要往台词里加字" if s["seconds"] > 4 else
+                       "已经是最短的 4 秒，短反应镜可以不管，不要往台词里加字")
+                e.warn(w, f"台词每秒 {rate:.1f} 字，低于 4.0（画面会空等）：{fix}")
         # 规则 6d：同一个人同一镜里既开口又有 OS，模型会让他把 OS 也张嘴说出来
         for cid in {l["character"] for l in s["lines"] if l["type"] == "os"}:
             if any(l["character"] == cid and l["type"] != "os" for l in s["lines"]):
@@ -882,9 +984,16 @@ def lint(e: Episode) -> None:
         hidden_clause = re.compile(r"揣|别在|看不见|收在|收进|塞进|藏在|没有")
         visible_text = "；".join(c for c in re.split(r"[，,；;。、]", s["keyframe"] + "；" + s["motion"])
                                 if not hidden_clause.search(c))
+        # 参考图名额已满（角色卡 + 场景卡 + 已列道具 ≥ 4）时，照规则 9a 从 items 拿掉的道具不再报漏写，
+        # 否则两条警告互相打架：加进去报超 4 张，拿掉又报没写进 items（第 4 集，2026-12-07）
+        _cards = _card_ids(e.dir)
+        _sc = e.bible.scene_for(s["location"])
+        _slots = sum(1 for c in s["characters"] if c in _cards) + len(s["items"]) + \
+            (1 if _sc and e.bible.scene_ids.get(_sc[0]) in _cards else 0)
         for it in e.bible.items.values():
             if it["id"] not in s["items"] and not carried_in(e.bible, it, e.mark_ep, carried) \
-                    and any(a in visible_text for a in it["aliases"]):
+                    and any(a in visible_text for a in it["aliases"]) \
+                    and not (_slots >= 4 and it["id"] in _cards):
                 e.warn(w, f"keyframe/motion 提到了「{it['name']}」，但没写进 items（不会挂道具卡和辨认标记）")
         # 道具归属：道具名里带着某个角色的名字或别名（「父亲烟袋」→ 周大夯），这个角色却不在镜头里
         for iid in s["items"]:
@@ -1054,22 +1163,31 @@ def build_script(e: Episode) -> dict:
         scene = b.scene_for(s["location"])
         # 固定场景的样子里本来就有的道具（树洞窝里的狗食盆）不再单独补一遍文字，写两遍会画出两个
         in_scene = {i for i in s["items"] if scene and any(x in scene[1] for x in b.items[i]["aliases"])}
-        missing = [t for t, i in zip(item_texts, s["items"])
+        # 分镜用的道具文字：有道具卡的用短描述，没卡的只能靠文字，仍用长描述
+        shot_item_texts = [b.item_shot_text(b.items[i], e.mark_ep) if i in card_ids else t
+                           for t, i in zip(item_texts, s["items"])]
+        missing = [t for t, i in zip(shot_item_texts, s["items"])
                    if i not in in_scene and b.item_mark(b.items[i], e.mark_ep) not in kf]
         if missing:
             kf = kf.rstrip("。") + "；画面中的道具——" + "；".join(missing) + "。"
         # 固定场景：把圣经里写死的样子补进第一帧（各集的家长一样），已经写过的不重复
         scene_text = f"{scene[0]}：{scene[1].rstrip('。')}" if scene else ""
+        shot_scene = b.short(scene[0]) if scene and b.scene_ids.get(scene[0]) in card_ids else ""
         if scene and scene[1][:12] not in kf:
-            kf = kf.rstrip("。") + "；场景——" + scene_text + "。"
+            kf = kf.rstrip("。") + "；场景——" + (f"{scene[0]}：{shot_scene}" if shot_scene else scene_text) + "。"
         # 多人同框：逐一写死每个人的外观（规则 9）。只给参考图时，模型会把人和衣服配错
         # （第 1 集 S17 打样：周拾被画成穿阿荞衣服的女人，2026-12-01）
         kf = kf.rstrip("。；; ") + "。"
         people = s["characters"] + s["extras"]
         vis_by = {c["id"]: c for c in chars}
         if len(people) >= 2:
-            kf += "画面中每个人的外观——" + "；".join(
-                f"{vis_by[c]['name']}：{vis_by[c]['visual'].rstrip('。')}" for c in people) + "。"
+            def look(c):
+                """有角色卡且圣经里写了短描述的用短描述（接上本集状态），否则用完整定妆。顺序同参考图（规则 9b）。"""
+                short = b.short(vis_by[c]["name"]) if c in card_ids else ""
+                if not short:
+                    return vis_by[c]["visual"].rstrip("。")
+                return short + ("；本集：" + "；".join(e.states[c]) if e.states.get(c) else "")
+            kf += "画面中每个人的外观——" + "；".join(f"{vis_by[c]['name']}：{look(c)}" for c in people) + "。"
         # 定妆里写了牙齿的卡通角色：单独补一句放在最后，埋在大段外貌里时出图模型照样画一颗颗的牙
         # （《兜兜大王》S03 第一帧咧嘴笑露出一颗颗刻出来的牙，视频照着往下画，2026-12-02）
         for c in people:
@@ -1105,7 +1223,9 @@ def build_script(e: Episode) -> dict:
             "keyframe": kf, "motion": motion,
             **({"expression": s["expression"]} if s.get("expression") else {}),
             "action": motion,  # 兼容旧字段（剪辑器/旧代码读 action）
-            "visual": visual, "blocking": "", "camera": s["camera"], "mood": s["mood"], "lines": lines,
+            "visual": visual,  # 视频用：光线 + 道具、场景长描述
+            "sb_visual": s["visual"].rstrip("。"),  # 分镜用：只有本镜写的光线细节，道具和场景已在 keyframe 里
+            "blocking": "", "camera": s["camera"], "mood": s["mood"], "lines": lines,
             "caption": s["caption"],  # 剪辑时叠的镜头字幕（规则 20h），不进生成提示词
             "intros": s["intros"],  # 人物出场竖排字幕（圣经 4.4），剪辑时叠，不进生成提示词
             # 兼容旧字段：字幕 / TTS / 剪辑器读 dialogue；OS 也进字幕

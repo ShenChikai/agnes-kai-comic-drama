@@ -26,7 +26,7 @@ NAME_RE = re.compile(r"^[^\\/:*?\"<>|.\s][^\\/:*?\"<>|]{0,39}$")
 FILE_KINDS = {"bible": "设定圣经", "synopsis": "分集梗概", "prompts": "提示词谱"}
 IDEAS_FILE = "点子.md"  # 单元剧的「分集梗概」：每集一个点子，编号只是 ID
 # 一键生成时，这几类警告也发回去让模型改（和错误一起）；其余警告留给人看
-KEY_WARNINGS = ("低于 4.0", "少于 25", "没写进 items", "单元剧目标", "不要引用别的集")
+KEY_WARNINGS = ("低于 4.0", "少于 18","没写进 items", "单元剧目标", "不要引用别的集")
 
 
 def register(app, ctx: dict):
@@ -448,7 +448,6 @@ def register(app, ctx: dict):
                      "角色和道具一律写圣经里的名字。把镜头稿放在一个 ```markdown 代码块里（方便复制原文，"
                      "不会丢掉 ### 和 - 这些符号），代码块外面不要写任何东西。")
         parts.append("=" * 20 + " 以下是参考资料 " + "=" * 20)
-        parts.append("【设定圣经】\n" + bible.text)
         if anth:
             parts.append(f"【本集点子：第{ep}号：{syn['title']}】\n" + syn["text"])
         else:
@@ -478,6 +477,14 @@ def register(app, ctx: dict):
             parts.append("【本集已经写好的部分（保持一致，不要重复输出）】\n" + xp.read_text(encoding="utf-8"))
         elif xp.exists() and body.get("revise"):
             parts.append("【当前的镜头稿（在它的基础上修改）】\n" + xp.read_text(encoding="utf-8"))
+        # 圣经放最后：最长（破禁修仙 6 万字），网页版 AI 粘贴截断时丢的是圣经末尾，不丢本集梗概（2026-12-07）。
+        # 全剧总纲不进提示词：本集梗概已经够用，放进去还会让 AI 把后面的剧情提前写进本集（规则 22）。
+        btxt = re.sub(r"(?ms)^## 10\. 全剧总纲.*?(?=^## |\Z)", "", bible.text)
+        # 4.3 定妆描述也不进：外观由转换补（单人挂角色卡，多人按 8a 短描述写进 keyframe，series.py Episode 转换）。
+        # 第 4 集对照（2026-12-07）：删了它 AI 没有自己编服装，留着反而把圣经角色写进 extras 编外观。
+        btxt = re.sub(r"(?ms)^### 4\.3 定妆描述.*?(?=^#{2,3} |\Z)", "", btxt)
+        parts.append("【设定圣经（已省略「全剧总纲」和「4.3 定妆描述」：后面的剧情以各集梗概为准；"
+                     "人物外观由程序按名字自动补，keyframe 里写朝向、姿态和持握，不用写服装长相）】\n" + btxt)
         return "\n\n".join(parts)
 
     @app.route("/api/series/<name>/episodes/<int:ep>/prompt", methods=["POST"])
@@ -744,6 +751,101 @@ def register(app, ctx: dict):
             out = save_voice(d, cid, dst)
             return jsonify({"ok": True, "saved": True, "url": file_url(name, out, d), "duration": round(audio_seconds(out), 1)})
         return jsonify({"ok": True, "saved": False, "url": file_url(name, dst, d), "duration": round(audio_seconds(dst), 1)})
+
+    # ---------------- 群演（X 角色）参考音（2026-12-06） ----------------
+    # 群演的 ID（X01…）每集各自编号，不能全剧共用，所以参考音存在该集项目的 characters/voices/X01.mp3；
+    # 引擎（run.project_voice_refs）本来就读项目目录，这里只补上传、截取、删除的入口。
+    def extras_project_dir(d: pathlib.Path, ep: int) -> pathlib.Path | None:
+        cfg, _ = S.load_series(d)
+        p = S.WORKSPACE_OUTPUT / project_status(cfg, ep)["id"]
+        return p if (p / "script.json").exists() else None
+
+    @app.route("/api/series/<name>/extras", methods=["GET"])
+    def extras_list(name):
+        """各集的群演和他们的参考音：[{ep, project, extras: [{id, name, voice, voice_ref}]}]。"""
+        d = series_dir(name)
+        if not d:
+            return jsonify({"error": "剧集不存在"}), 404
+        cfg, _ = S.load_series(d)
+        out = []
+        for e in parse_synopsis(d):
+            p = extras_project_dir(d, e["ep"])
+            if not p:
+                continue
+            try:
+                chars = json.loads((p / "script.json").read_text(encoding="utf-8")).get("characters", [])
+            except Exception:
+                continue
+            xs = []
+            for c in chars:
+                if not re.fullmatch(r"X\d{2,3}", str(c.get("id", ""))):
+                    continue
+                vr = p / "characters" / "voices" / f"{c['id']}.mp3"
+                vr = vr if vr.exists() else None
+                xs.append({"id": c["id"], "name": c.get("name"), "voice": c.get("voice", ""),
+                           "voice_ref": {"url": f"/api/project-files/{p.name}/characters/voices/{vr.name}?v={int(vr.stat().st_mtime)}",
+                                         "duration": round(audio_seconds(vr), 1)} if vr else None})
+            if xs:
+                out.append({"ep": e["ep"], "title": e["title"], "extras": xs})
+        return jsonify({"episodes": out})
+
+    @app.route("/api/series/<name>/episodes/<int:ep>/extras/<xid>/voice", methods=["PUT", "DELETE"])
+    def extra_voice(name, ep, xid):
+        d = series_dir(name)
+        p = extras_project_dir(d, ep) if d and re.fullmatch(r"X\d{2,3}", xid) else None
+        if not p:
+            return jsonify({"error": "不存在"}), 404
+        cur = p / "characters" / "voices" / f"{xid}.mp3"
+        if request.method == "DELETE":
+            if cur.exists():
+                backup(cur)
+                cur.unlink()
+            return jsonify({"ok": True})
+        m = re.match(r"data:(?:audio|video)/[\w.+-]+;base64,(.+)", (request.get_json(force=True, silent=True) or {}).get("data", ""), re.S)
+        if not m:
+            return jsonify({"error": "只支持音频文件（mp3、wav、m4a 等）"}), 400
+        import base64
+        raw = base64.b64decode(m.group(1))
+        if len(raw) > 20 * 1024 * 1024:
+            return jsonify({"error": "文件太大（最多 20MB）"}), 400
+        tmpd = p / "characters" / "voices" / "_tmp"
+        tmpd.mkdir(parents=True, exist_ok=True)
+        src = tmpd / f"{xid}_upload"
+        src.write_bytes(raw)
+        err = to_voice_mp3(src, tmpd / f"{xid}.mp3")
+        src.unlink(missing_ok=True)
+        if err:
+            return jsonify({"error": err}), 400
+        out = save_voice(p, xid, tmpd / f"{xid}.mp3")
+        return jsonify({"ok": True, "duration": round(audio_seconds(out), 1)})
+
+    @app.route("/api/series/<name>/episodes/<int:ep>/extras/<xid>/voice/clip", methods=["POST"])
+    def extra_voice_clip(name, ep, xid):
+        """从这一集某镜的视频里截一段当群演参考音。body: {sid, start, end, save}。"""
+        d = series_dir(name)
+        p = extras_project_dir(d, ep) if d and re.fullmatch(r"X\d{2,3}", xid) else None
+        if not p:
+            return jsonify({"error": "不存在"}), 404
+        b = request.get_json(force=True, silent=True) or {}
+        try:
+            start, end = float(b.get("start")), float(b.get("end"))
+        except (TypeError, ValueError):
+            return jsonify({"error": "开始、结束秒数要填数字"}), 400
+        sid = str(b.get("sid") or "")
+        if not re.fullmatch(r"S\d{2,3}", sid) or end <= start:
+            return jsonify({"error": "镜号或时间不对（结束要比开始晚）"}), 400
+        src = p / "videos" / f"{sid}.mp4"
+        if not src.exists():
+            return jsonify({"error": f"{sid} 还没有视频"}), 400
+        dst = p / "characters" / "voices" / "_tmp" / f"{xid}_clip.mp3"
+        err = to_voice_mp3(src, dst, start, end)
+        if err:
+            return jsonify({"error": err}), 400
+        if b.get("save"):
+            out = save_voice(p, xid, dst)
+            return jsonify({"ok": True, "saved": True, "duration": round(audio_seconds(out), 1)})
+        return jsonify({"ok": True, "saved": False, "duration": round(audio_seconds(dst), 1),
+                        "url": f"/api/project-files/{p.name}/characters/voices/_tmp/{dst.name}?v={int(dst.stat().st_mtime)}"})
 
     @app.route("/api/series/<name>/episodes/<int:ep>/shots", methods=["GET"])
     def episode_shots(name, ep):
