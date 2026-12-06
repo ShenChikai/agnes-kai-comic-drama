@@ -51,10 +51,14 @@ STYLE_PRESETS = {
     # 棚拍光只在卡片提示词里单独写。
     "三渲二国风": {
         "prefix": "Chinese style 3D CG render, Unreal Engine 5 quality, next-gen 3D game cinematic CG rendering, 中国风仙侠",
-        "lighting": "cinematic lighting, dramatic rim lighting, high contrast shadows, volumetric light, depth of field, 电影级打光",
-        "palette": "冷暖色调对比，整体低饱和，暗部浓重，朱砂红只作少量点缀",
+        "lighting": "cinematic lighting, soft bright key light on faces, clear rim light, depth of field, 电影级打光，人脸有明确的主光、受光均匀清楚、五官和皮肤纹理看得清",
+        "palette": "冷暖色调对比，整体低饱和，背景环境偏暗、人物脸部明亮，朱砂红只作少量点缀",
         "quality": "masterpiece, best quality, detailed skin texture, subsurface scattering, realistic fabric wrinkles, strand-based hair rendering, dynamic hair strands, physically based rendering (PBR), realistic material, hyper-detailed texture, ultra detailed, 8K",
         "negative": "low quality, blurry, deformed, ugly, bad anatomy, watermark, text, flat amateur snapshot photo, dull flat lighting, painterly brush strokes, impasto, flat 2D illustration, mobile gacha game cute moe style, exaggerated caricature expression, sneaky smirking face, oily greasy expression, chibi proportions, overly rosy cheeks",
+        "video_face": "露脸人物的脸始终受光清楚，头部动作小而稳，五官保持清晰不变形",
+        "sb_quality": "detailed realistic PBR materials, ultra detailed",
+        "sb_negative": "text, watermark, painterly brush strokes, flat 2D illustration, chibi, deformed, bad anatomy",
+        "sb_ref_hint": "参考图只定长相、服装、场景布局和道具样子；表情、姿势、构图、光线按文字画，道具按文字里的位置摆放",
     },
     "水墨": {
         "prefix": "中国水墨画风格，留白意境，泼墨技法，传统国画美学",
@@ -840,6 +844,9 @@ def video_sig(project_dir: pathlib.Path, scene: dict, script: dict, style_info: 
     用 preview 形态的请求算，出片时（参考音是 base64）和事后比对（文件名）才算得一样。返回 (指纹, 提示词)。"""
     req, _ = video_request(project_dir, scene, script, style_info, frame_info, voice_refs, preview=True)
     frame = frame_info.get("sig") or frame_info.get("path") or ""
+    rf = frame_info.get("refine") or {}
+    if rf.get("passes"):  # 分镜图做过清晰化：图变了，之前出的视频用的是旧图
+        frame += f"|refined:{','.join(rf['passes'])}:{rf.get('at', '')}"
     return output_sig(req["prompt"], [frame] + list(req.get("audios") or [])), req["prompt"]
 
 
@@ -885,14 +892,22 @@ def stale_report(project_dir: pathlib.Path, script: dict, style_info: dict) -> d
     return out
 
 
+def drop_repeated(text: str, already: str) -> str:
+    """去掉 text 里 already 已经原样写过的分句。剧集转换把道具卡、场景卡文字同时写进 keyframe（给分镜）
+    和 visual（给视频），分镜提示词两个字段都用，同一段七百多字会出现两遍（2026-12-06）。"""
+    kept = [c for c in re.split(r"[；。]", text or "") if c.strip() and not (len(c.strip()) >= 6 and c.strip() in already)]
+    return "；".join(c.strip() for c in kept)
+
+
 def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool, n_item_refs: int = 0) -> str:
     """分镜关键帧提示词（批量 generate_storyboard 与 server 单镜接口共用）。
 
     v2 剧本有 keyframe（起始画面）时只画起始画面——分镜图就是视频第一帧，
     必须是本镜动作的起点（避免"已在终点、视频只能原地空演"的问题）。
     """
-    quality_tags = style_info.get("quality", "masterpiece, best quality")
-    negative_tags = style_info.get("negative", "")
+    # 画风预设可以给分镜单独配精简的质量词、负面词和参考图说明（sb_*，规则 11f）
+    quality_tags = style_info.get("sb_quality") or style_info.get("quality", "masterpiece, best quality")
+    negative_tags = style_info.get("sb_negative") or style_info.get("negative", "")
     avoid_hint = f" avoid: {negative_tags}" if negative_tags else ""
     subject = scene.get("keyframe") or scene.get("action", "")
     expression = (scene.get("expression") or "").strip()
@@ -902,7 +917,8 @@ def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool, n_ite
         looks = look_for_shot(looks.rstrip("。"), head + expression)  # 整段过滤：定妆里大段描述自带分号，切开后匹配不到
         subject = head + mark + looks + "。" + ref_mark + rest
     blocking = scene.get("blocking", "")
-    visual = scene.get("visual", "")
+    # 剧集转换出的剧本带 sb_visual（只有本镜光线）；旧剧本退回按分句去重
+    visual = scene["sb_visual"] if "sb_visual" in scene else drop_repeated(scene.get("visual", ""), subject)
 
     # 角色一致性约束：只锁长相和服装；姿势、朝向、构图按文字来，不照搬参考图（规则 7c）
     consistency_hint = ""
@@ -924,6 +940,8 @@ def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool, n_ite
                 f"；最后 {n_item_refs} 张参考图是道具，只用来确定道具的形状、材质和辨认标记，"
                 "道具的大小、位置、朝向和谁怎么拿着按文字描述来画，不要把道具单独摆在画面中央"
             )
+    if has_refs and style_info.get("sb_ref_hint"):
+        consistency_hint = "，" + style_info["sb_ref_hint"]
     # 画风锚点放最前、末尾再压一次（2026-12-06）：分镜提示词有 1700–3300 字，画风放中间时排在 25%–61% 的位置，
     # 人多的镜头前面压着上千字定妆，模型按自己的默认画法走，同一集里 3D CG 和厚涂来回跳。卡片早就是画风放最前。
     # 现在的 prefix 是一行英文技术词，不会冲淡姿势和朝向描述
@@ -1068,6 +1086,17 @@ def _image_data_uri(path: str) -> str:
     return f"data:{mime};base64," + base64.b64encode(p.read_bytes()).decode()
 
 
+def _frame_data_uri(path: str) -> str:
+    """keyframe 模式的本地首帧：转 JPEG 的 base64（Agnes 视频接口收 data URI，2026-12-07 用清晰化后的 S09 实测，首帧和原图一致）。
+    分镜清晰化（scripts/sb_refine.py）处理过的图没有 Agnes 的 url，就走这条。"""
+    import base64
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.open(path).convert("RGB").save(buf, "JPEG", quality=90)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
 def reference_prompt_prefix(names: list) -> str:
     """reference 模式提示词开头：<Picture 1> 是第一帧，<Audio k> 是谁的嗓音。
     只写「以 <Picture 1> 作为第一帧」时，第4集 S03 开头还是从别的姿势开始，所以把第 0 秒写死、再说一遍不要从别处开始。"""
@@ -1089,6 +1118,8 @@ def video_request(project_dir: pathlib.Path, scene: dict, script: dict, style_in
     image = frame_info.get("url") or frame_info.get("path")
     prompt = build_video_prompt(scene, style_info, script.get("characters"))
     if mode == "keyframe":
+        if image and not str(image).startswith(("http://", "https://")) and not preview:
+            image = _frame_data_uri(image)  # 没有 url（清晰化处理过的图）→ base64
         return {"prompt": prompt, "first_frame": image}, "首尾帧"
     names = {c["id"]: c.get("name", c["id"]) for c in script.get("characters", [])}
     if not frame_info.get("url") and image and not preview:
@@ -1104,6 +1135,12 @@ def video_request(project_dir: pathlib.Path, scene: dict, script: dict, style_in
           "aspect_ratio": "16:9" if meta.get("aspect") == "landscape" else "9:16"}
     label = "reference" + (f"，参考音：{'、'.join(names.get(c, c) for c in speakers)}" if speakers else "，没有参考音")
     return kw, label
+
+
+def strip_material_notes(text: str) -> str:
+    """定妆和道具描述里给出图用的材质话，视频提示词里去掉：材质和画风首帧已经定了，多人同框时每人重复一份（规则 11f）。"""
+    text = re.sub(r"人物材质：[^。]*?不是扁平插画平涂。?", "", text or "")
+    return re.sub(r"[，,]?不是扁平插画平涂", "", text)
 
 
 def build_video_prompt(scene: dict, style_info: dict,
@@ -1190,6 +1227,8 @@ def build_video_prompt(scene: dict, style_info: dict,
     motion_hint = ("cinematic bullet-time, extreme slow motion，" if slow else
                    "real-time speed, quick decisive movements, no slow motion，"
                    if v2 else "smooth fluid motion，natural character movement，")
+    if motion_hint.rstrip("，") in action:  # 剧集转换已经把这句接在 motion 末尾，不写第二遍
+        motion_hint = ""
 
     head = [speech, f"{action}"]
     if (scene.get("expression") or "").strip():
@@ -1201,10 +1240,13 @@ def build_video_prompt(scene: dict, style_info: dict,
     head.append(camera)
     if teeth:  # 放在外貌描述后面单独说，模型才看得到
         head.append("；".join(teeth))
-    return (
+    # 露脸镜头提醒视频模型稳住脸（规则 11h）
+    face_hint = f"{style_info['video_face']}，" if scene.get("faces") and style_info.get("video_face") else ""
+    return strip_material_notes(
         "，".join(x for x in head if x) + "，"
         f"{appearance}"
         f"{motion_hint}"
+        f"{face_hint}"
         f"hair and clothing dynamics，"
         f"keep the character's appearance strictly identical to the reference frame: "
         f"same hairstyle, outfit, and facial features,"
@@ -1215,6 +1257,22 @@ def build_video_prompt(scene: dict, style_info: dict,
         # 《兜兜大王》第3集布丁杯上印出了「兜兜大王」「小兜兜」；分镜提示词早就有这句，视频这里补上
         f"画面中不要出现任何文字，包装和物品上也没有字"
     )
+
+
+def auto_refine(client, rate_limiter, sb_dir: pathlib.Path, scene: dict, script: dict) -> dict | None:
+    """分镜出完（或本来就有、还没检查过）后自动清晰化：脸太小的镜头，裁出来用角色设定图重画再贴回（scripts/sb_refine.py）。
+    项目 meta.json 里 auto_refine 设为 false 可关掉。任何失败都只打印，不影响分镜生成。返回更新后的 manifest 条目。"""
+    try:
+        meta_path = sb_dir.parent / "meta.json"
+        meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+        if meta.get("auto_refine") is False:
+            return None
+        import sb_refine
+        return sb_refine.refine_scene(client, rate_limiter, sb_dir, scene, script.get("characters", []),
+                                      load_char_manifest_from(sb_dir.parent), mode="auto")
+    except Exception as e:
+        print(f"  ⚠️ {scene.get('id')} 清晰化跳过：{e}")
+        return None
 
 
 def generate_storyboard(client: AgnesClient, script: dict, style: str,
@@ -1252,6 +1310,9 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
         if out_path.exists():
             print(f"  {sid} 已存在，跳过")
             manifest[sid] = old_manifest.get(sid) or {"path": str(out_path), "prompt": ""}
+            ent = auto_refine(client, rate_limiter, sb_dir, scene, script)  # 已有的图没检查过就检查一次
+            if ent:
+                manifest[sid] = ent
             continue
 
         # 收集该镜出场角色（优先三视图，其次全身立绘）和道具卡的参考图，用于锁定外观一致性
@@ -1285,6 +1346,18 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
         except Exception as e:
             print(f"  ❌ {sid} 失败：{e}")
             manifest[sid] = {"path": "", "prompt": prompt, "error": str(e)}
+
+        # 每出一镜就写清单：整批结束才写的话，出图途中页面查不到指纹，会把刚出的图全报成过期；
+        # 中途停掉还会丢掉已出图的记录和 url（2026-12-06）
+        (sb_dir / "manifest.json").write_text(
+            json.dumps({**old_manifest, **manifest}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        if manifest[sid].get("path"):  # 出成了：脸太小的自动清晰化（会改写 manifest 里这一镜的条目）
+            ent = auto_refine(client, rate_limiter, sb_dir, scene, script)
+            if ent:
+                manifest[sid] = ent
+                (sb_dir / "manifest.json").write_text(
+                    json.dumps({**old_manifest, **manifest}, ensure_ascii=False, indent=2), encoding="utf-8")
 
         # 镜头级 checkpoint
         cp.data[f"storyboard.{sid}"] = "done"

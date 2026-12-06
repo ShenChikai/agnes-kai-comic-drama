@@ -596,7 +596,19 @@ async function drawWaveforms(){
   }
 }
 
+// 时间轴有任何改动（拖出入点、变速、排序、启停）后，预览用的片段表要跟着重建；
+// 否则暂停时人物出场竖排字幕、镜头字幕还按旧的起止时间算，会错位进上一镜（用户 2026-12-06）
+function refreshPvSegs(){
+  if(!pv.segs||!pv.segs.length)return;
+  const sid=(pv.segs[pv.idx]||{}).sid;
+  pv.segs=buildPreviewSegs();
+  const i=pv.segs.findIndex(s=>s.sid===sid);
+  if(i<0){pv.idx=Math.min(Math.max(pv.idx,0),pv.segs.length-1);if(pv.segs[pv.idx])pv.curT=pv.segs[pv.idx].in;return;}
+  pv.idx=i;const s=pv.segs[i];pv.curT=Math.min(s.out,Math.max(s.in,pv.curT));
+  if(!pv.playing&&document.getElementById('pvOver'))updateOverlay(pvGlobalT());
+}
 function renderTimeline(){
+  refreshPvSegs();
   document.documentElement.style.setProperty('--hw',HW+'px');
   const inner=document.getElementById('tlInner');
   const odOf=sid=>(origScenes.find(x=>x.sid===sid)||{}).duration||5;

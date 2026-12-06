@@ -328,7 +328,7 @@ class AgnesClient:
         self,
         prompt: str,
         model: str = DEFAULT_VIDEO_MODEL,
-        first_frame: str | None = None,      # 首帧图片 URL（必须公网可访问，不支持本地路径/data URI）
+        first_frame: str | None = None,      # 首帧图片：公网 URL 或 data:image/...;base64（不支持本地路径）
         last_frame: str | None = None,       # 尾帧图片 URL（可选）
         mode: str = "keyframe",              # 2.5 版：text / keyframe / reference
         seconds: str | int = "5",            # "4"–"12"
@@ -348,9 +348,10 @@ class AgnesClient:
         if mode == "reference" and not (images or audios):
             raise RuntimeError("reference 模式至少需要一张参考图或一段参考音频")
         for name, url in (("first_frame", first_frame), ("last_frame", last_frame)):
-            if url and not url.startswith(("http://", "https://")):
+            # data:image/ 的 base64 也收：服务器接受（2026-12-07 实测，首帧和传入的图一致），分镜清晰化后的本地合成图靠它
+            if url and not url.startswith(("http://", "https://", "data:image/")):
                 raise RuntimeError(
-                    f"{name} 必须是公网可访问的图片 URL，收到的是本地路径/非 URL：{url[:120]}。"
+                    f"{name} 必须是公网可访问的图片 URL 或 data:image base64，收到的是本地路径：{url[:120]}。"
                     "请检查 storyboard/manifest.json 中该镜头是否有 url 字段（可单镜重画分镜以重新获得 URL）。"
                 )
         if mode == "keyframe" and not (first_frame or last_frame):
