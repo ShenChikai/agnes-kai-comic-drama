@@ -277,7 +277,11 @@ function renderTab() {
       <h3 style="margin:18px 0 8px">道具（${DATA.items.length}）</h3><div class="cards">${DATA.items.map(x => card(x, true)).join('')}</div>
       ${scenes.length ? `<h3 style="margin:18px 0 8px">场景（${scenes.length}）</h3>
         <div class="muted" style="margin-bottom:8px">圣经「固定场景」表里的空镜设定图。镜头的 location 写到场景名时，分镜会挂上它当参考图，家里的布局和灯每镜一样。</div>
-        <div class="cards">${scenes.map(x => card(x, true)).join('')}</div>` : ''}`;
+        <div class="cards">${scenes.map(x => card(x, true)).join('')}</div>` : ''}
+      <h3 style="margin:18px 0 8px">群演（按集）</h3>
+      <div class="muted" style="margin-bottom:8px">群演的编号每集各自从 X01 起，参考音只对这一集有效。给群演配了参考音，他说话的镜头就用 reference 模式出视频，音色固定。</div>
+      <div id="extras-box" class="muted">加载中…</div>`;
+    loadExtras();
   } else if (isAnth()) {
     // 单元剧：短片列表（编号只是 ID，不代表顺序）
     const st = e => {
@@ -368,38 +372,62 @@ async function deleteRef(cid) {
 }
 
 // ===================== 角色参考音：说话的镜头用 reference 模式出视频，音色固定 =====================
-let VOICE_CID = null, VOICE_AUDIO = null;
+let VOICE_CID = null, VOICE_EP = null, VOICE_AUDIO = null;  // VOICE_EP 有值 = 群演（只属于这一集）
+const voiceBase = () => VOICE_EP ? `/api/series/${encodeURIComponent(SNAME)}/episodes/${VOICE_EP}/extras/${VOICE_CID}` : `/api/series/${encodeURIComponent(SNAME)}/characters/${VOICE_CID}`;
 function playVoice(url, btn) {
   if (VOICE_AUDIO) { VOICE_AUDIO.pause(); if (VOICE_AUDIO._btn) VOICE_AUDIO._btn.textContent = '▶ 试听'; if (VOICE_AUDIO._url === url) { VOICE_AUDIO = null; return; } }
   const a = new Audio(url); a._url = url; a._btn = btn; VOICE_AUDIO = a;
   if (btn) { btn.textContent = '⏹ 停'; a.onended = () => { btn.textContent = '▶ 试听'; VOICE_AUDIO = null; }; }
   a.play().catch(e => toast('❌ 播放失败：' + e.message));
 }
-function pickVoice(cid) { VOICE_CID = cid; $('voice-file').value = ''; $('voice-file').click(); }
+function pickVoice(cid, ep) { VOICE_CID = cid; VOICE_EP = ep || null; $('voice-file').value = ''; $('voice-file').click(); }
 function uploadVoice(inp) {
   const f = inp.files[0]; if (!f || !VOICE_CID) return;
   if (f.size > 20 * 1024 * 1024) { toast('❌ 文件太大（最多 20MB）'); return; }
   const r = new FileReader();
   r.onload = async () => {
     try {
-      const j = await api(`/api/series/${encodeURIComponent(SNAME)}/characters/${VOICE_CID}/voice`, { method: 'PUT', body: { data: r.result } });
-      toast(`✅ 参考音已保存（${j.duration}s），说话的镜头出视频时会挂上它`, 3500); renderSeries();
+      const j = await api(`${voiceBase()}/voice`, { method: 'PUT', body: { data: r.result } });
+      toast(`✅ 参考音已保存（${j.duration}s），说话的镜头出视频时会挂上它`, 3500); VOICE_EP ? loadExtras() : renderSeries();
     } catch (e) { toast('❌ ' + e.message, 5000); }
   };
   r.readAsDataURL(f);
 }
-async function deleteVoice(cid) {
+async function deleteVoice(cid, ep) {
+  VOICE_CID = cid; VOICE_EP = ep || null;
   if (!confirm('删掉这段参考音？（会备份到 voices/_history/）删了以后这个角色说话的镜头改回首尾帧模式，声音每镜随机。')) return;
-  try { await api(`/api/series/${encodeURIComponent(SNAME)}/characters/${cid}/voice`, { method: 'DELETE' }); renderSeries(); }
+  try { await api(`${voiceBase()}/voice`, { method: 'DELETE' }); VOICE_EP ? loadExtras() : renderSeries(); }
   catch (e) { toast('❌ ' + e.message); }
+}
+// 群演：每集各自的 X01…，参考音只属于这一集
+let EXTRAS_CACHE = {};
+async function loadExtras() {
+  const box = $('extras-box'); if (!box) return;
+  try {
+    const j = await api(`/api/series/${encodeURIComponent(SNAME)}/extras`);
+    EXTRAS_CACHE = {};
+    j.episodes.forEach(e => { EXTRAS_CACHE[e.ep] = {}; e.extras.forEach(x => EXTRAS_CACHE[e.ep][x.id] = x); });
+    box.className = '';
+    box.innerHTML = j.episodes.length ? j.episodes.map(e => `<div style="margin-bottom:12px"><b>第 ${e.ep} 集 ${esc(e.title || '')}</b>
+      ${e.extras.map(x => `<div class="card cc" style="margin-top:6px"><div class="row"><b>${esc(x.id)} ${esc(x.name)}</b><span class="chip">群演</span></div>
+        <div class="row ref-row">${x.voice_ref ? `<span>🎙 参考音 ${x.voice_ref.duration}s</span>
+          <button class="btn-secondary" style="padding:3px 10px" onclick="playVoice('${x.voice_ref.url}', this)">▶ 试听</button><span class="grow"></span>
+          <button class="btn-secondary" style="padding:3px 10px" onclick="openClip('${x.id}', ${e.ep})">✂️ 从镜头截取</button>
+          <button class="btn-secondary" style="padding:3px 10px" onclick="pickVoice('${x.id}', ${e.ep})">换</button>
+          <button class="btn-secondary" style="padding:3px 10px" onclick="deleteVoice('${x.id}', ${e.ep})">删</button>`
+        : `<span class="muted">🎙 没有参考音：出视频时声音每镜随机</span><span class="grow"></span>
+          <button class="btn-secondary" style="padding:3px 10px" onclick="openClip('${x.id}', ${e.ep})">✂️ 从镜头截取</button>
+          <button class="btn-secondary" style="padding:3px 10px" onclick="pickVoice('${x.id}', ${e.ep})">📎 上传</button>`}</div>
+        <div class="desc" onclick="this.classList.toggle('open')">音色：${esc(x.voice)}</div></div>`).join('')}</div>`).join('') : '<span class="muted">还没有转换成项目的集，或各集没有群演</span>';
+  } catch (e) { box.textContent = '❌ ' + e.message; }
 }
 // 从已出的镜头里截一段当参考音
 let CLIP_SHOTS = [];
-function openClip(cid) {
-  VOICE_CID = cid;
-  const c = DATA.characters.find(x => x.id === cid);
+function openClip(cid, ep) {
+  VOICE_CID = cid; VOICE_EP = ep || null;
+  const c = VOICE_EP ? (EXTRAS_CACHE[ep] || {})[cid] : DATA.characters.find(x => x.id === cid);
   $('c-name').textContent = c ? c.name : cid;
-  const eps = DATA.episodes.filter(e => e.project.exists && e.project.videos);
+  const eps = DATA.episodes.filter(e => e.project.exists && e.project.videos && (!VOICE_EP || e.ep === VOICE_EP));
   if (!eps.length) { toast('还没有出过视频的集'); return; }
   $('c-ep').innerHTML = eps.map(e => `<option value="${e.ep}">${e.ep}</option>`).join('');
   $('c-start').value = ''; $('c-end').value = ''; $('c-msg').textContent = '';
@@ -420,20 +448,20 @@ async function clipLoadShots() {
 function clipPickShot() {
   const s = CLIP_SHOTS.find(x => x.sid === $('c-sid').value); if (!s) return;
   $('c-video').src = s.video_url;
-  const nm = id => (DATA.characters.find(c => c.id === id) || {}).name || id;
+  const nm = id => (DATA.characters.find(c => c.id === id) || (EXTRAS_CACHE[VOICE_EP] || {})[id] || {}).name || id;
   $('c-lines').textContent = s.lines.map(l => `${nm(l.character)}：${l.text}`).join('　');
 }
 async function clipDo(save, btn) {
   const body = { ep: +$('c-ep').value, sid: $('c-sid').value, start: parseFloat($('c-start').value), end: parseFloat($('c-end').value), save };
   if (isNaN(body.start) || isNaN(body.end)) { $('c-msg').textContent = '先填开始、结束秒数'; return; }
   if (save) {
-    const c = DATA.characters.find(x => x.id === VOICE_CID);
+    const c = VOICE_EP ? (EXTRAS_CACHE[VOICE_EP] || {})[VOICE_CID] : DATA.characters.find(x => x.id === VOICE_CID);
     if (c && c.voice_ref && !confirm(`替换 ${c.name} 现在的参考音？旧的会备份到 voices/_history/。`)) return;
   }
   btn.disabled = true;
   try {
-    const j = await api(`/api/series/${encodeURIComponent(SNAME)}/characters/${VOICE_CID}/voice/clip`, { method: 'POST', body });
-    if (save) { toast(`✅ 已保存为参考音（${j.duration}s）`, 3000); closeClip(); renderSeries(); }
+    const j = await api(`${voiceBase()}/voice/clip`, { method: 'POST', body });
+    if (save) { toast(`✅ 已保存为参考音（${j.duration}s）`, 3000); closeClip(); VOICE_EP ? loadExtras() : renderSeries(); }
     else { $('c-video').pause(); $('c-msg').textContent = `截出 ${j.duration}s`; playVoice(j.url + '&t=' + Date.now(), null); }
   } catch (e) { $('c-msg').textContent = '❌ ' + e.message; }
   finally { btn.disabled = false; }
@@ -564,6 +592,7 @@ function convertCard(e, num) {
   const pj = e.project, L = e.lint;
   return `<div class="card step"><div class="card-title">${num} 转换成项目<span class="st chip ${pj.exists ? 'ok' : ''}">${pj.exists ? '已转换' : '未转换'}</span></div>
     <div class="muted" style="margin-bottom:8px">从圣经补全外观、音色、道具标记${isAnthEp() ? '和固定场景' : ''}，生成项目 <b>${esc(pj.id)}</b>。已有项目时旧剧本自动备份，并列出要重出的分镜和视频（不删文件）。</div>
+    <div style="margin-bottom:8px;color:#2563eb;font-weight:700">🚨建议过关后的镜头稿仍由本地Agent做最终的审核修改</div>
     <div class="row"><button class="btn-primary" onclick="convertEp()" ${e.expansion && L && !L.errors.length ? '' : 'disabled title="镜头稿检查通过后才能转换"'}>🔁 转换</button>
       ${pj.exists ? `<a class="btn-secondary" href="/?project=${encodeURIComponent(pj.id)}">打开项目（分镜 ${pj.storyboards}/${pj.scenes} · 视频 ${pj.videos}/${pj.scenes}）↗</a>
         <a class="btn-secondary" href="/editor.html?project=${encodeURIComponent(pj.id)}">✂️ 剪辑器 ↗</a>` : ''}</div>
