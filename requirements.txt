@@ -5,3 +5,6 @@ edge-tts>=6.1
 certifi
 supabase>=2.0
 markdown>=3.5  # scripts/series_outline.py --pdf（可选，打印 PDF 时才用）
+pillow>=10.0       # scripts/sb_refine.py 分镜清晰化
+opencv-python-headless>=4.8  # 同上：本地 YuNet 人脸检测（模型在 scripts/models/）
+numpy>=1.24

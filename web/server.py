@@ -1078,6 +1078,9 @@ def api_generate_storyboard_scene(project_id: str, sid: str):
                                     "sig": generator.output_sig(prompt, ref_images)}
                 (sb_dir / "manifest.json").write_text(json.dumps(sb_manifest, ensure_ascii=False, indent=2))
 
+                # 脸太小的自动清晰化（失败只打印，不影响出图；项目 meta.json 的 auto_refine=false 可关）
+                generator.auto_refine(client, rl, sb_dir, scene, script)
+
             jobs[job_id]["status"] = "done"
             log(f"✅ 场景 {sid} 分镜帧生成完成")
         except Exception as e:
@@ -1086,6 +1089,68 @@ def api_generate_storyboard_scene(project_id: str, sid: str):
 
     start_job_thread(job_id, _run)
     return jsonify({"job_id": job_id, "status": "pending"})
+
+
+@app.route("/api/projects/<project_id>/storyboard/<sid>/refine", methods=["POST"])
+def api_refine_storyboard_scene(project_id: str, sid: str):
+    """手动清晰化一镜（不看脸大小阈值）。body: {"mode": "body" 一遍（身体） | "face" 二遍（面部） | "both" 两遍}，默认 both。
+    原图备份在 storyboard/_orig/，处理结果直接换掉分镜图；视频首帧改发 base64（没有 Agnes url 了）。"""
+    p = validate_project(project_id)
+    if not p:
+        return jsonify({"error": "项目不存在"}), 404
+    script = load_script(p)
+    scene = next((s for s in (script or {}).get("scenes", []) if s["id"] == sid), None)
+    if not scene:
+        return jsonify({"error": "场景不存在"}), 404
+    if not (p / "storyboard" / f"{sid}.png").exists():
+        return jsonify({"error": "这一镜还没有分镜图"}), 400
+    mode = (request.get_json(force=True, silent=True) or {}).get("mode", "both")
+    if mode not in ("body", "face", "both"):
+        return jsonify({"error": "mode 只能是 body / face / both"}), 400
+
+    job_id = f"{project_id}_refine_{sid}_{uuid.uuid4().hex[:6]}"
+    jobs[job_id] = {"id": job_id, "project_id": project_id, "task_type": "storyboard", "status": "pending",
+                    "logs": [], "result": None, "created_at": time.time()}
+
+    def _run():
+        jobs[job_id]["status"] = "running"
+        def log(msg):
+            print(msg, flush=True)
+        try:
+            import sb_refine
+            lock = project_image_lock(project_id)
+            if lock.locked():
+                log("⏳ 本项目有其他生图任务在进行，排队等待...")
+            with lock:
+                log(f"✨ 清晰化 {sid}（{ {'body': '一遍·身体', 'face': '二遍·面部', 'both': '一遍加二遍'}[mode] }）...")
+                client, rl = get_client_and_rl()
+                sb_refine.refine_scene(client, rl, p / "storyboard", scene, script.get("characters", []),
+                                       load_char_manifest(p), mode=mode, log=log)
+            jobs[job_id]["status"] = "done"
+            log(f"✅ {sid} 清晰化完成")
+        except Exception as e:
+            jobs[job_id]["status"] = "failed"
+            log(f"❌ {sid} 清晰化失败：{e}")
+
+    start_job_thread(job_id, _run)
+    return jsonify({"job_id": job_id, "status": "pending"})
+
+
+@app.route("/api/projects/<project_id>/storyboard/<sid>/refine/restore", methods=["POST"])
+def api_restore_storyboard_scene(project_id: str, sid: str):
+    """把清晰化过的分镜图还原成处理前的原图（和原 url）。"""
+    p = validate_project(project_id)
+    if not p:
+        return jsonify({"error": "项目不存在"}), 404
+    if project_busy(project_id):
+        return jsonify({"error": "这个项目还有任务在跑，等它结束再还原"}), 409
+    import sb_refine
+    try:
+        with project_image_lock(project_id):
+            entry = sb_refine.restore(p / "storyboard", sid)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({"ok": True, "refine": entry.get("refine")})
 
 
 @app.route("/api/projects/<project_id>/videos/generate-all", methods=["POST"])

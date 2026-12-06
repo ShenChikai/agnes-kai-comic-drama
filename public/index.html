@@ -386,6 +386,16 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
   margin-top: 8px;
   white-space: pre-wrap;
 }
+/* 分镜与视频页的日志固定在窗口底部，滚到哪个镜头都能看到进度；点标题行收起/展开 */
+#prod-job {
+  position: sticky;
+  bottom: 0;
+  z-index: 40;
+  box-shadow: 0 -8px 24px rgba(0,0,0,.35);
+}
+#prod-job .job-status { cursor: pointer; }
+#prod-job .job-logs { height: 110px; font-size: 11px; line-height: 1.5; }
+#prod-job.collapsed .job-logs { display: none; }
 .job-status {
   display: flex;
   align-items: center;
@@ -1477,12 +1487,15 @@ async function refreshProduction() {
           ${sbImg ? `<img src="${sbImg}" alt="${s.id}" loading="lazy">` : '<div class="no-thumb">无分镜</div>'}
         </div>
         <div class="scene-content">
-          <h4>${s.id} · ${s.location} <span id="stale-${s.id}" style="font-size:12px; color:#e5534b; font-weight:normal"></span></h4>
+          <h4>${s.id} · ${s.location} <span id="stale-${s.id}" style="font-size:12px; color:#e5534b; font-weight:normal"></span>${refineTag(sbInfo.refine)}</h4>
           <div class="scene-meta">${s.time} · ${s.camera} · ${s.mood}</div>
           <div style="font-size:13px; margin-bottom:4px">${s.action}</div>
           ${dialogue ? `<div class="scene-dialogue">${dialogue}</div>` : ''}
           <div class="scene-actions">
             <button class="btn-secondary btn-small" onclick="generateStoryboardScene('${s.id}')">🖼️ 分镜</button>
+            <button class="btn-secondary btn-small" onclick="refineScene('${s.id}', 'body')" title="一遍：按脸推出身体框，放大后用角色设定图重画，补衣服、道具和轮廓，再羽化贴回。不看脸大小，点了就做；原图自动备份，可还原">✨ 一遍·身体</button>
+            <button class="btn-secondary btn-small" onclick="refineScene('${s.id}', 'face')" title="二遍：裁头部放大，用角色特写图重画，补五官和眼神，再羽化贴回。可以在一遍之后再点；原图自动备份，可还原">✨ 二遍·面部</button>
+            ${(sbInfo.refine && (sbInfo.refine.passes || []).length) ? `<button class="btn-secondary btn-small" onclick="restoreRefine('${s.id}')" title="还原成清晰化之前的原图">↩ 还原原图</button>` : ''}
             <button class="btn-secondary btn-small" onclick="generateVideoScene('${s.id}')">📹 视频</button>
             <button class="btn-secondary btn-small" onclick="previewPrompt('${s.id}', 'storyboard')" title="看这一镜出分镜图时实际发出去的提示词和参考图（不出图、不花钱）">🔍 分镜提示词</button>
             <button class="btn-secondary btn-small" onclick="previewPrompt('${s.id}', 'video')" title="看这一镜出视频时实际发出去的提示词、第一帧和参考音（不出片、不花钱）">🔍 视频提示词</button>
@@ -1500,8 +1513,8 @@ async function refreshProduction() {
     `;
   }).join('');
 
-  // Check videos
-  (script.scenes || []).forEach(s => checkVideo(s.id));
+  // 分镜和视频按文件修改时间带版本号：地址不变时浏览器会继续显示内存里的旧图
+  (script.scenes || []).forEach(s => { checkThumb(s.id); checkVideo(s.id); });
 
   // Check final
   checkFinal();
@@ -1610,16 +1623,41 @@ function playVoiceRef(url, btn) {
   a.play().catch(e => alert('播放失败：' + e.message));
 }
 
-function checkVideo(sid) {
+// 文件的版本号（修改时间 + 大小）；文件不存在返回 null
+async function fileVersion(url) {
+  try {
+    const r = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+    if (!r.ok) return null;
+    return encodeURIComponent(`${r.headers.get('Last-Modified')}-${r.headers.get('Content-Length')}`);
+  } catch (e) { return null; }
+}
+
+// 只在文件变了时换掉缩略图 / 视频，生成过程中反复调用不会闪、不打断正在看的内容
+async function checkThumb(sid) {
+  const base = `${API}/api/project-files/${currentProject}/storyboard/${sid}.png`;
+  const v = await fileVersion(base);
+  const el = document.querySelector(`.scene-row[data-sid="${sid}"] .scene-thumb`);
+  if (!el || !v) return;  // 重出途中旧图暂时不在时保留原样
+  const img = el.querySelector('img');
+  if (img && img.dataset.v === v) return;
+  el.innerHTML = `<img src="${base}?v=${v}" data-v="${v}" alt="${sid}" loading="lazy">`;
+}
+
+async function checkVideo(sid) {
+  const base = `${API}/api/project-files/${currentProject}/videos/${sid}.mp4`;
+  const v = await fileVersion(base);
   const el = document.getElementById(`vid-status-${sid}`);
-  if (!el) return;
-  fetch(`${API}/api/project-files/${currentProject}/videos/${sid}.mp4`, { method: 'HEAD' })
-    .then(r => {
-      if (r.ok) {
-        el.innerHTML = `<video src="${API}/api/project-files/${currentProject}/videos/${sid}.mp4" preload="metadata" onmouseenter="this.play()" onmouseleave="this.pause();this.currentTime=0"></video>`;
-      }
-    })
-    .catch(() => {});
+  if (!el || !v) return;
+  const vid = el.querySelector('video');
+  if (vid && vid.dataset.v === v) return;
+  el.innerHTML = `<video src="${base}?v=${v}" data-v="${v}" preload="metadata" onmouseenter="this.play()" onmouseleave="this.pause();this.currentTime=0"></video>`;
+}
+
+// 任务跑着的时候增量刷新：批量生成时出一张显示一张
+function refreshMedia() {
+  if (!currentProject || !script) return;
+  (script.scenes || []).forEach(s => { checkThumb(s.id); checkVideo(s.id); });
+  loadStale();
 }
 
 // ── 悬停放大预览：在分镜图 / 分镜视频上停留片刻，从缩略图位置弹到屏幕中央 ──
@@ -1785,6 +1823,35 @@ async function generateStoryboardScene(sid) {
   try {
     const data = await api(`/api/projects/${currentProject}/storyboard/${sid}/generate`, { method: 'POST' });
     pollJob(data.job_id, 'prod-job', () => refreshProduction());
+  } catch (e) { alert(e.message); }
+}
+
+// ---- 分镜清晰化：中远景脸太小的镜头，裁出来用角色设定图重画再贴回（出图后自动做；这里是手动按钮） ----
+function refineTag(r) {
+  if (!r) return '';
+  const done = (r.passes || []).length;
+  const text = done ? '✨ 已清晰化：' + r.passes.map(p => p === 'body' ? '一遍·身体' : '二遍·面部').join('+')
+                    : (r.note ? '清晰化：' + r.note : '');
+  if (!text) return '';
+  return ` <span style="font-size:12px; font-weight:normal; color:${done ? '#2ea043' : '#8b949e'}" title="${(r.note || '').replace(/"/g, '&quot;')}">${text}</span>`;
+}
+
+async function refineScene(sid, mode) {
+  if (!currentProject) return;
+  try {
+    const data = await api(`/api/projects/${currentProject}/storyboard/${sid}/refine`, {
+      method: 'POST', body: { mode } });
+    pollJob(data.job_id, 'prod-job', () => refreshProduction());
+  } catch (e) { alert(e.message); }
+}
+
+async function restoreRefine(sid) {
+  if (!currentProject) return;
+  if (!confirm(`把 ${sid} 的分镜图还原成清晰化之前的原图？
+（已用清晰化图出的视频会标为过期）`)) return;
+  try {
+    await api(`/api/projects/${currentProject}/storyboard/${sid}/refine/restore`, { method: 'POST' });
+    refreshProduction();
   } catch (e) { alert(e.message); }
 }
 
@@ -2070,11 +2137,19 @@ function pollJob(jobId, panelId, onComplete) {
     if (atBottom) logsEl.scrollTop = logsEl.scrollHeight;
   };
 
+  const isProd = panelId === 'prod-job';
+  if (isProd) {
+    panel.classList.remove('collapsed');
+    panel.querySelector('.job-status').onclick = () => panel.classList.toggle('collapsed');
+  }
+  let ticks = 0;
+
   const interval = setInterval(async () => {
     try {
       const job = await api(`/api/jobs/${jobId}`);
       const logs = job.logs || [];
       renderLogs(logs);
+      if (isProd && job.status !== 'done' && job.status !== 'failed' && ++ticks % 3 === 0) refreshMedia();
       if (statusEl) statusEl.textContent = `执行中... 已用 ${fmt(Date.now() - t0)}`;
 
       if (job.status === 'done' || job.status === 'failed') {
@@ -2084,7 +2159,9 @@ function pollJob(jobId, panelId, onComplete) {
         st.style.color = ok ? 'var(--success)' : 'var(--error)';
         st.textContent = `${ok ? '✅ 完成' : '❌ 失败'}（用时 ${fmt(Date.now() - t0)}）`;
         logsEl.scrollTop = logsEl.scrollHeight;
-        if (ok && onComplete) onComplete();
+        // 分镜与视频页失败也要刷新：批量任务里可能已经出了一部分。只做增量更新，页面不跳
+        if (isProd) { refreshMedia(); if (ok) checkFinal(); }
+        else if (ok && onComplete) onComplete();
       }
     } catch (e) {
       clearInterval(interval);
