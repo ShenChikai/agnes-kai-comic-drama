@@ -821,6 +821,82 @@ def lint_onscreen_names(e: Episode) -> None:
                     listed.add(c["id"])
 
 
+_NEG = re.compile(r"没有|没|不|别|无")
+_PAIN = re.compile(r"剧痛|重伤|痛得|疼得|中弹|中枪|倒飞|惨叫")
+_SMILE = re.compile(r"干笑|苦笑|冷笑|笑了一声|嘴角扯出|咧嘴笑|笑出声")
+_SPIN = re.compile(r"转了?一圈|旋身[^。；，]{0,4}一圈|转个圈|原地转圈|原地打转")
+_FAKE_VOICE = re.compile(r"说话声|人声|嘴唇动|张了张嘴|喃喃|嘟囔|低语|自言自语")
+_ENTRY = re.compile(r"刚[^。；，]{0,10}?(飞进|射进|冲进|闯进|钻进|穿过|破窗)")
+_ONGOING = re.compile(r"一寸一寸|继续往下|继续下落|越落越低|越来越低|不停地往下")
+_ONGOING_END = re.compile(r"没有(关上|落到|合上|关死)|落到[^。；，]{0,6}(高|处)|停在|为止|关上|落地|合拢|撑住|抵住|扛住|卡住")
+
+
+def lint_literal(e: Episode) -> None:
+    """视频模型逐字照做：人读得懂的说法，模型会原样演出来（《破禁修仙》第1集返工，用户 2026-12-07，规则 11j）。"""
+    shots = e.shots
+    for i, s in enumerate(shots):
+        w = s["id"]
+        mo, kf = s["motion"], s["keyframe"]
+        clauses = [c for c in re.split(r"[，,；;。：:]", mo) if c]
+        # 1. 受伤/剧痛的镜头写了笑：会真的笑出来（第1集 S15「干笑」「苦笑」）
+        if _PAIN.search(kf + mo + s.get("expression", "")):
+            for c in clauses:
+                m = _SMILE.search(c)
+                if m and not _NEG.search(c):
+                    e.warn(w, f"剧痛的镜头里写了「{m.group(0)}」：模型会让他真的笑出来；要表达看穿、自嘲，写眼神变化，并写「全程不笑」（规则 11j）")
+                    break
+        # 2. 转一圈：出来是原地转圈（第1集 S12「旋身腾起一圈」）
+        for c in clauses:
+            m = _SPIN.search(c)
+            if m and not _NEG.search(c):
+                e.warn(w, f"motion 里有「{m.group(0)}」：会拍成原地转圈；闪避写有方向的位移（扑、滚、撤步、侧仰）（规则 11j）")
+                break
+        # 3. 不开口的镜头写了说话声、嘴唇动：模型会替画面里的人配音（第1集 S36 铁头念自己名字）
+        if not any(l["type"] in ("dialogue", "shout") for l in s["lines"]) and (s["characters"] or s["extras"]):
+            for c in clauses:
+                m = _FAKE_VOICE.search(c)
+                if m and not _NEG.search(c):
+                    e.warn(w, f"这一镜没人开口，motion 却写了「{m.group(0)}」：模型会让画面里的人张嘴说话；"
+                              "写「一个字也不说、嘴一直闭着」，音效里不放人声（规则 11j）")
+                    break
+        # 4. 多人镜头 keyframe 里自己写了外貌：转换器还会在「画面中每个人的外观」里补一遍，写两遍会画出两个人（第2集 S07 两个钱五）
+        if len(s["characters"]) + len(s["extras"]) >= 2:
+            for cid in s["characters"]:
+                c = e.bible.chars.get(cid)
+                short = e.bible.short(c["name"]) if c else ""
+                segs = {x.strip() for x in re.split(r"[、，,；;。]", short or "") if len(x.strip()) >= 4}
+                hits = [x for x in segs if x in kf]
+                if len(hits) >= 2:
+                    e.warn(w, f"keyframe 里自己写了{c['name']}的外貌（{'、'.join(sorted(hits)[:3])}）："
+                              "多人镜头转换时还会再补一遍外观，写两遍容易画出两个他；keyframe 里只写站位、动作和表情（规则 11j）")
+        # 5. 持续变化的机关没写本镜停在哪：模型会一路演到底（第1集 S32 门直接关死，S34 还要从门下爬进去）
+        m = _ONGOING.search(mo)
+        if m and re.search(r"门|石板|闸|机关", mo) and not _ONGOING_END.search(mo):
+            e.warn(w, f"motion 写了「{m.group(0)}」，但没写本镜结束时停在哪一步：模型会一路演到底；写明「落到半人高，整镜都没有关上」这类终点（规则 11j）")
+        # 6. motion 写到门，第一帧却没有门：模型会凭空拍出门（第1集 S26「朝门口跑」）
+        if re.search(r"门口|门洞|出门|门外", mo) and "门" not in kf:
+            e.warn(w, "motion 写到了门，第一帧里却没有门：模型会凭空拍出一扇门；不想拍门就写「从画面右/左侧出画，看不到门洞」（规则 11j、20）")
+        # 8. 露脸的镜头首帧没写景别：出图默认全身远景、几个人朝镜头站一排（第4集 14 镜全是这样）
+        if s["faces"] and not re.search(r"特写|近景|中景|全景|远景|胸部以上|腰部以上|半身|画框(上|下)沿切在", kf):
+            e.warn(w, "keyframe 没写景别（近景/腰部以上/画框下沿切在哪）：出图会画成全身远景、人站成一排、脸很小（规则 11h、11j）")
+        # 9. 三人以上露脸：三视图参考会被复制，画出第二个同一个人（第7集 S01 两个铁头、第8集 S08 两个周拾）
+        n_people = len(s["characters"]) + len(s["extras"])
+        if n_people >= 3 and len(s["faces"]) >= 2:
+            e.warn(w, f"画面里 {n_people} 个人（{len(s['faces'])} 个露脸）：三视图参考会被复制，容易画出重复的人、脸也小；"
+                      "拆镜，或让一人背对/在画外（规则 9a、11j）")
+        # 10. 画外有人说话、画面里有人露脸：模型把画外的声音对到露脸的人嘴上（第3集 S06 赵泥鳅画外喊「别砸」，周拾全程对口型）
+        on_screen = set(s["characters"] + s["extras"])
+        off = [e.speaker_name(l["character"]) for l in s["lines"]
+               if l["type"] in ("dialogue", "shout") and l["character"] not in on_screen]
+        if off and s["faces"]:
+            e.warn(w, f"{'、'.join(dict.fromkeys(off))}在画外说话，画面里却有人露脸：模型会让露脸的人替他对口型；"
+                      "让画面里的人背对镜头、嘴不在画面里，或把说话的人拍进来（规则 11j）")
+        # 7. 上一镜已经演完的进场，这一镜首帧又写「刚……进来」：同一个动作会演两次（第1集 S09→S10 子弹飞进来两次）
+        m = _ENTRY.search(kf)
+        if m and i > 0 and re.search(r"穿过|穿进|破窗|飞进|射进|冲进|闯进|钻进|撞碎|碎裂", shots[i - 1]["motion"]):
+            e.warn(w, f"keyframe 写「{m.group(0)}」，上一镜 {shots[i - 1]['id']} 已经演过这个动作：首帧要接在上一镜的结果之后，不要再演一遍（规则 11j）")
+
+
 def _synopsis_hook(e: Episode) -> str:
     """本集梗概里的「结尾钩子」一段（连续剧的分集梗概、单元剧的点子.md，格式同 web/series_routes.parse_synopsis）。"""
     files = sorted(p for p in e.dir.glob("*分集梗概*.md") if ".bak" not in p.name)
@@ -871,6 +947,7 @@ def lint(e: Episode) -> None:
             e.err("标题", f"标题里有禁用词「{bad}」（圣经制作参数）")
     lint_onscreen_names(e)
     lint_hook_is_last(e)
+    lint_literal(e)
     shouts = {}
     for s in e.shots:
         w = s["id"]
