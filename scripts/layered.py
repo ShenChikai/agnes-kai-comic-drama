@@ -193,7 +193,7 @@ def rules_for(d: pathlib.Path, cfg: dict, layer: str, lean: bool, ep: int, model
     t = t.replace("【主角】", hero)
     for block in re.split(r"(?m)^(?=# )", t):
         if "镜头稿" in block.split("\n", 1)[0]:
-            return "【规则】\n" + PB.render_template(block, lean, layer, model or PB.video_model(cfg)).replace("【N】", str(ep)).strip()
+            return "【规则】\n" + PB.render_template(block, lean, layer, model or PB.video_model(cfg, None, ep)).replace("【N】", str(ep)).strip()
     return ""
 
 

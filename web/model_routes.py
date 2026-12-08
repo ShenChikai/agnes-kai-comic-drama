@@ -1,0 +1,215 @@
+# -*- coding: utf-8 -*-
+"""视频模型切换（第二轮任务 2，2026-12-09）：模型列表从注册表读（scripts/compilers/registry.py），前端不写死。
+
+- GET  /api/video-models                         注册表 + 每个模型的 Key 配没配、单价估算
+- GET  /api/projects/<pid>/video-models          项目级模型、每镜模型（跟随项目时为空）、已出视频是哪个模型出的
+- PUT  /api/projects/<pid>/video-model           body {model}：写 meta.video_model（立刻生效）；model 为空 = 恢复圣经的设置
+- PUT  /api/projects/<pid>/scenes/video-model    body {sids: [...], model}：写 script.json 的 video_model；model 为空 = 跟随项目
+- PUT  /api/series/<name>/video-model            body {model}：写回圣经制作参数「视频模型」（改之前备份到 _history/）
+- POST /api/projects/<pid>/video-estimate        body {sids?}：要出几条、总秒数、按注册表单价估算的费用（花钱保护，任务 3.4）
+
+切模型不让已出的视频过期（run.stale_report 的 switched），只影响之后出的视频；镜头板上标「模型已切换」。
+网页上选的模型记 video_model_web，重新转换时保留（scripts/series.py convert），写稿规则和 lint 也跟着它走。
+"""
+from __future__ import annotations
+
+import json
+import pathlib
+import shutil
+import time
+
+from flask import jsonify, request
+
+import compilers  # scripts/ 已在 sys.path 里
+import run as generator
+import safe_paths
+import series as S
+from compilers import registry
+
+
+def register(app, ctx: dict):
+    validate_project = ctx["validate_project"]
+    load_script = ctx["load_script"]
+    has_key = ctx["has_key"]  # has_key(provider) → Key 配没配（server.py：Agnes 看 get_env，Seedance 看 config.json / 环境变量）
+    base = ctx["SKILL_DIR"] / "output"
+
+    def series_dir(name: str) -> pathlib.Path | None:
+        """和 series_routes.series_dir 同样的校验：名字合法、在 output/ 下、有设定圣经。"""
+        import series_routes
+        if not series_routes.NAME_RE.match(name or ""):
+            return None
+        d = (base / name).resolve()
+        if d.parent != base.resolve() or not d.is_dir() or not any(".bak" not in x.name for x in d.glob("*设定圣经*.md")):
+            return None
+        return d
+    project_busy = ctx.get("project_busy")
+
+    def meta_path(p):
+        return p / "meta.json"
+
+    def read_json(path, default):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return default
+
+    def bible_model(meta: dict) -> str:
+        """这一集所属系列的圣经「视频模型」（不是系列项目就是 agnes）。"""
+        src = meta.get("source")
+        if meta.get("series") and src and pathlib.Path(src).parent.parent.is_dir():
+            try:
+                cfg, _ = S.load_series(pathlib.Path(src).parent.parent)
+                return registry.normalize(cfg.get("video_model")) or registry.DEFAULT
+            except (Exception, SystemExit):
+                pass
+        return registry.DEFAULT
+
+    def model_status(key: str) -> dict:
+        """出片前的检查：没接入、没配 Key 的给出明确提示。"""
+        spec = registry.MODELS[key]
+        prov = registry.PROVIDERS.get(spec["provider"], {})
+        if not spec["integrated"]:
+            return {"ok": False, "why": f"{spec['label']} 还没接入，只能预览提示词"}
+        if prov and not has_key(spec["provider"]):
+            return {"ok": False, "why": f"还没配 {prov['label']} 的 API Key（设置页填写）"}
+        return {"ok": True, "why": ""}
+
+    ctx_out = {"model_status": model_status}
+
+    @app.route("/api/video-models", methods=["GET"])
+    def video_models():
+        items = registry.public_list(has_key)
+        for it in items:
+            it["status"] = model_status(it["key"])
+        return jsonify({"models": items, "default": registry.DEFAULT, "usd_cny": registry.USD_CNY})
+
+    @app.route("/api/projects/<pid>/video-models", methods=["GET"])
+    def project_models(pid):
+        p = validate_project(pid)
+        if not p:
+            return jsonify({"error": "项目不存在"}), 404
+        meta = read_json(meta_path(p), {})
+        script = load_script(p) or {}
+        shots = []
+        for s in script.get("scenes", []):
+            used = generator.recorded_video_model(p, s["id"])
+            shots.append({"id": s["id"], "model": registry.normalize(s.get("video_model")) or "",
+                          "web": bool(s.get("video_model_web")), "effective": compilers.model_of(p, s),
+                          "video_by": used, "seconds": s.get("seconds")})
+        return jsonify({"project": compilers.project_model(p), "project_web": bool(meta.get("video_model_web")),
+                        "bible": bible_model(meta), "shots": shots})
+
+    @app.route("/api/projects/<pid>/video-model", methods=["PUT"])
+    def project_model_put(pid):
+        p = validate_project(pid)
+        if not p:
+            return jsonify({"error": "项目不存在"}), 404
+        raw = (request.get_json(force=True, silent=True) or {}).get("model") or ""
+        key = registry.normalize(raw)
+        if raw and not key:
+            return jsonify({"error": f"不认识的模型：{raw}"}), 400
+        meta = read_json(meta_path(p), {})
+        if key:
+            meta["video_model"], meta["video_model_web"] = key, True
+        else:  # 恢复圣经的设置
+            meta["video_model"] = bible_model(meta)
+            meta.pop("video_model_web", None)
+        meta_path(p).write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        return jsonify({"ok": True, "project": meta["video_model"], "status": model_status(meta["video_model"])})
+
+    @app.route("/api/projects/<pid>/scenes/video-model", methods=["PUT"])
+    def scenes_model_put(pid):
+        p = validate_project(pid)
+        if not p:
+            return jsonify({"error": "项目不存在"}), 404
+        body = request.get_json(force=True, silent=True) or {}
+        sids = body.get("sids") or []
+        if not isinstance(sids, list) or not sids or not all(safe_paths.valid_sid(x) for x in sids):
+            return jsonify({"error": "镜号列表不对（只能是 S01 这样）"}), 400
+        raw = body.get("model") or ""
+        key = registry.normalize(raw)
+        if raw and not key:
+            return jsonify({"error": f"不认识的模型：{raw}"}), 400
+        if project_busy and project_busy(pid):
+            return jsonify({"error": "项目正在出片，等这一批出完再改"}), 409
+        sp = p / "script.json"
+        script = read_json(sp, None)
+        if not script:
+            return jsonify({"error": "脚本不存在"}), 404
+        changed = []
+        for s in script.get("scenes", []):
+            if s["id"] not in sids:
+                continue
+            if key:
+                s["video_model"], s["video_model_web"] = key, True
+            else:  # 跟随项目
+                s.pop("video_model", None)
+                s.pop("video_model_web", None)
+            changed.append(s["id"])
+        sp.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+        return jsonify({"ok": True, "changed": changed})
+
+    @app.route("/api/series/<name>/video-model", methods=["PUT"])
+    def series_model_put(name):
+        d = series_dir(name)
+        if not d:
+            return jsonify({"error": "剧集不存在"}), 404
+        raw = (request.get_json(force=True, silent=True) or {}).get("model") or ""
+        key = registry.normalize(raw)
+        if not key or key not in registry.WRITABLE:
+            return jsonify({"error": f"不认识的模型：{raw}"}), 400
+        bp = S.find_bible(d)
+        text = bp.read_text(encoding="utf-8")
+        try:
+            new = S.set_param_text(text, "视频模型", key)
+        except ValueError as ex:
+            return jsonify({"error": str(ex)}), 400
+        if new != text:
+            h = bp.parent / "_history"  # 和系列页其他改圣经的地方一样：先备份
+            h.mkdir(exist_ok=True)
+            shutil.copy2(bp, h / f"{time.strftime('%Y%m%d_%H%M%S')}_{bp.name}")
+            bp.write_text(new, encoding="utf-8")
+        return jsonify({"ok": True, "model": key, "label": registry.label(key),
+                        "note": "已写回圣经；各集项目在重新转换时更新（网页上单独给项目选过的不变）"})
+
+    @app.route("/api/projects/<pid>/video-estimate", methods=["POST"])
+    def video_estimate(pid):
+        """花钱保护：要出几条、总秒数、估算费用。body {sids: 可选，不给 = 所有还没出视频或已过期的}。"""
+        p = validate_project(pid)
+        if not p:
+            return jsonify({"error": "项目不存在"}), 404
+        body = request.get_json(force=True, silent=True) or {}
+        script = load_script(p) or {}
+        sids = body.get("sids")
+        if sids is not None and (not isinstance(sids, list) or not all(safe_paths.valid_sid(x) for x in sids)):
+            return jsonify({"error": "镜号列表不对"}), 400
+        return jsonify(estimate_for(p, script, sids))
+
+    def estimate_for(p, script, sids=None) -> dict:
+        rows, by_model = [], {}
+        for s in script.get("scenes", []):
+            if sids is not None and s["id"] not in sids:
+                continue
+            if sids is None and (p / "videos" / f"{s['id']}.mp4").exists():
+                continue  # 批量只出没出过的（和批量出片的跳过规则一致）
+            key = compilers.model_of(p, s)
+            sec = int(s.get("seconds") or 5)
+            lo, hi = registry.seconds_range(key)
+            sec = min(hi, max(lo, sec))
+            est = registry.estimate(key, sec)
+            rows.append({"id": s["id"], "model": key, "label": registry.label(key), "seconds": sec,
+                         "cny": est["cny"] if est else None, "usd": est["usd"] if est else None})
+            m = by_model.setdefault(key, {"label": registry.label(key), "n": 0, "seconds": 0, "cny": 0.0, "usd": 0.0,
+                                          "priced": bool(est), "status": model_status(key)})
+            m["n"] += 1
+            m["seconds"] += sec
+            if est:
+                m["cny"] = round(m["cny"] + est["cny"], 2)
+                m["usd"] = round(m["usd"] + est["usd"], 3)
+        total = {"n": len(rows), "seconds": sum(r["seconds"] for r in rows),
+                 "cny": round(sum(r["cny"] or 0 for r in rows), 2), "usd": round(sum(r["usd"] or 0 for r in rows), 3)}
+        return {"rows": rows, "by_model": by_model, "total": total, "paid": any(m["priced"] for m in by_model.values()),
+                "note": "按注册表单价估算（token = 宽×高×24×秒÷1024，单价为第三方汇总，待核实），以控制台账单为准"}
+
+    ctx_out["estimate_for"] = estimate_for
+    return ctx_out

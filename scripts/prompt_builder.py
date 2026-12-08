@@ -19,6 +19,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
 import bible_context as BC  # noqa: E402
 import series as S  # noqa: E402
+from compilers import registry as VR  # noqa: E402  视频模型注册表
 import synopsis as SY  # noqa: E402
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -57,11 +58,13 @@ def select_layer(t: str, layer: str) -> str:
 
 
 MODEL_TAG = re.compile(r"〔模型[:：]([^〕]+)〕")
-VIDEO_MODELS = ("agnes", "seedance")
+VIDEO_MODELS = tuple(VR.MODELS)
 
 
 def select_model(t: str, model: str) -> str:
-    """行尾标了〔模型:agnes〕的行只在这个模型下保留（规则分级，任务阶段 3）。没标的行所有模型都要。"""
+    """行尾标了〔模型:agnes〕的行只在这个模型下保留（规则分级，任务阶段 3）。没标的行所有模型都要。
+    标记写的是规则族（agnes / seedance），Seedance 2.5 和 Flash 同属 seedance 族（第二轮任务 2）。"""
+    model = VR.family(model)
     out = []
     for ln in t.split("\n"):
         m = MODEL_TAG.search(ln)
@@ -71,9 +74,12 @@ def select_model(t: str, model: str) -> str:
     return "\n".join(out)
 
 
-def video_model(cfg: dict, body: dict | None = None) -> str:
-    m = ((body or {}).get("model") or cfg.get("video_model") or "agnes").lower()
-    return m if m in VIDEO_MODELS else "agnes"
+def video_model(cfg: dict, body: dict | None = None, ep: int | None = None) -> str:
+    """写稿用哪个模型的规则：请求里指定的 > 网页给这一集项目选的（第二轮任务 2.7）> 圣经「视频模型」> agnes。"""
+    m = VR.normalize((body or {}).get("model"))
+    if not m and ep is not None:
+        m = S.web_model_overrides(cfg, ep)[0]
+    return m or VR.normalize(cfg.get("video_model")) or "agnes"
 
 
 def render_template(t: str, lean: bool, layer: str = "全稿", model: str = "agnes") -> str:
@@ -152,7 +158,7 @@ def build(d: pathlib.Path, ep: int, body: dict | None = None) -> dict:
         warnings.append("这一集梗概没写声明字段（出场角色、道具、场景、专有名词），这次带了整本圣经；"
                         "在剧集页用「补字段提示词」补上以后就能裁剪")
     use_ctx = lean and decl is not None
-    model = video_model(cfg, body)
+    model = video_model(cfg, body, ep)
     draft = draft_section(d, cfg, lean, model)
     if draft is None:
         raise PromptError("提示词谱里找不到「镜头稿」提示词（一级标题要含「镜头稿」）")

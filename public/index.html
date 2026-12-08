@@ -1506,7 +1506,7 @@ async function refreshProduction() {
 
   const timeline = document.getElementById('timeline');
   const projUrl = `${API}/api/project-files/${currentProject}/`;
-  timeline.innerHTML = '<div id="cont-bar"></div><div id="stale-banner"></div>' + (script.scenes || []).map((s, i) => {
+  timeline.innerHTML = '<div id="model-bar"></div><div id="cont-bar"></div><div id="stale-banner"></div>' + (script.scenes || []).map((s, i) => {
     const sbInfo = sbManifest[s.id] || {};
     const sbImg = sbInfo.path ? `${projUrl}storyboard/${s.id}.png` : '';
     const vidUrl = `${projUrl}videos/${s.id}.mp4`;
@@ -1542,6 +1542,7 @@ async function refreshProduction() {
             <button class="btn-secondary btn-small" onclick="editSceneBySid('${s.id}')">✏️</button>
             <button class="btn-danger btn-small" onclick="deleteSceneBySid('${s.id}')">🗑</button>
           </div>
+          <div class="scene-vmodel" id="vmodel-${s.id}" style="margin-top:6px;font-size:12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap"></div>
           <div class="scene-vmode" id="vmode-${s.id}" style="margin-top:6px;font-size:12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap"></div>
         </div>
         <div class="scene-video">
@@ -1559,6 +1560,7 @@ async function refreshProduction() {
   // Check final
   checkFinal();
   loadVideoModes();
+  loadVideoModels();
   loadStale();
   loadContinuity();
 }
@@ -1706,8 +1708,10 @@ async function previewPrompt(sid, kind) {
   catch (e) { document.getElementById('pp-prompt').textContent = '预览失败：' + e.message; return; }
   const meta = [`画风预设：${d.style}`, `共 ${d.prompt.length} 字`];
   if (d.size) meta.push(`尺寸 ${d.size}`);
+  if (d.model_label) meta.push(`视频模型：${d.model_label}`);
   if (d.mode) meta.push(`模式：${d.mode}`);
   if (d.seconds) meta.push(`${d.seconds} 秒`);
+  if (d.estimate) meta.push(`估算约 ¥${d.estimate.cny}（${d.estimate.resolution}，待核实）`);
   if (d.audios && d.audios.length) meta.push(`参考音：${d.audios.join('、')}`);
   document.getElementById('pp-meta').textContent = meta.join(' · ');
   document.getElementById('pp-warn').textContent = (d.warnings || []).join('；');
@@ -1732,6 +1736,71 @@ function copyPrompt(btn) {
   navigator.clipboard.writeText(document.getElementById('pp-prompt').textContent).then(() => {
     btn.textContent = '✅ 已复制'; setTimeout(() => btn.textContent = '📋 复制提示词', 1500);
   });
+}
+
+
+// ---- 视频模型（第二轮任务 2）：项目级下拉 + 每镜下拉 + 选中几镜一起改。模型列表从 /api/video-models（注册表）读，不写死 ----
+let VM = { models: [], proj: null, picked: new Set() };
+function vmLabel(m) {  // 下拉里标出没接入、没配 Key 的模型
+  const st = m.status || {};
+  return m.label + (st.ok ? '' : (m.integrated ? '（未配 Key）' : '（未接入）')) + (m.price_per_sec_cny ? `（约 ¥${m.price_per_sec_cny}/秒）` : '');
+}
+async function loadVideoModels() {
+  try {
+    if (!VM.models.length) VM.models = (await api('/api/video-models')).models;
+    VM.proj = await api(`/api/projects/${currentProject}/video-models`);
+  } catch (e) { return; }
+  renderModelBar();
+  VM.proj.shots.forEach(s => renderShotModel(s.id));
+}
+function renderModelBar() {
+  const bar = document.getElementById('model-bar'); if (!bar || !VM.proj) return;
+  const opts = VM.models.map(m => `<option value="${m.key}" ${VM.proj.project === m.key ? 'selected' : ''}>${esc(vmLabel(m))}</option>`).join('');
+  const bible = (VM.models.find(m => m.key === VM.proj.bible) || {}).label || VM.proj.bible;
+  const cur = VM.models.find(m => m.key === VM.proj.project) || {};
+  bar.innerHTML = `<div style="font-size:13px;margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <span title="写进项目 meta.video_model，立刻生效：之后出的视频、视频提示词预览、写稿规则和 lint 都按它；已出的视频不算过期（镜头板标「模型已切换」）">🎞️ 视频模型：</span>
+    <select onchange="setProjectModel(this.value)">${opts}</select>
+    ${VM.proj.project_web ? `<button class="btn-secondary btn-small" onclick="setProjectModel('')" title="不再单独指定，跟随圣经制作参数「视频模型」（${esc(bible)}）">↩ 跟随圣经（${esc(bible)}）</button>` : `<span style="color:#8b949e">（跟随圣经）</span>`}
+    ${cur.status && !cur.status.ok ? `<span style="color:#d29922">⚠️ ${esc(cur.status.why)}：可以预览提示词，出片会被拦下</span>` : ''}
+    <span style="margin-left:12px">选中 <b id="vm-picked">${VM.picked.size}</b> 镜改成</span>
+    <select id="vm-bulk"><option value="">跟随项目</option>${VM.models.map(m => `<option value="${m.key}">${esc(m.label)}</option>`).join('')}</select>
+    <button class="btn-secondary btn-small" onclick="bulkShotModel()">应用</button>
+    <button class="btn-secondary btn-small" onclick="pickAllShots(true)">全选</button>
+    <button class="btn-secondary btn-small" onclick="pickAllShots(false)">清空</button></div>`;
+}
+function renderShotModel(sid) {
+  const el = document.getElementById(`vmodel-${sid}`); if (!el || !VM.proj) return;
+  const s = VM.proj.shots.find(x => x.id === sid); if (!s) return;
+  const eff = VM.models.find(m => m.key === s.effective) || { label: s.effective };
+  const opt = (val, txt) => `<option value="${val}" ${s.model === val ? 'selected' : ''}>${esc(txt)}</option>`;
+  const by = s.video_by && s.video_by !== s.effective
+    ? `<span style="color:#a371f7" title="切模型不让已出的视频过期，要不要重出你定">现有视频是 ${esc((VM.models.find(m => m.key === s.video_by) || {}).label || s.video_by)} 出的</span>` : '';
+  el.innerHTML = `<input type="checkbox" ${VM.picked.has(sid) ? 'checked' : ''} onchange="pickShot('${sid}', this.checked)" title="勾选后在顶部「选中 N 镜改成」里一起改">
+    <span style="color:var(--text-secondary)">🎞️ 视频模型</span>
+    <select style="font-size:12px;padding:2px 4px" onchange="setShotModel(['${sid}'], this.value)">
+      ${opt('', s.model ? '跟随项目' : `跟随项目（${eff.label}）`)}${VM.models.map(m => opt(m.key, vmLabel(m))).join('')}
+    </select>${by}`;
+}
+function pickShot(sid, on) { on ? VM.picked.add(sid) : VM.picked.delete(sid); const b = document.getElementById('vm-picked'); if (b) b.textContent = VM.picked.size; }
+function pickAllShots(on) { VM.picked = new Set(on ? VM.proj.shots.map(s => s.id) : []); renderModelBar(); VM.proj.shots.forEach(s => renderShotModel(s.id)); }
+async function setProjectModel(model) {
+  try { const r = await api(`/api/projects/${currentProject}/video-model`, { method: 'PUT', body: { model } });
+    showToast(`视频模型：${(VM.models.find(m => m.key === r.project) || {}).label || r.project}${r.status.ok ? '' : '（' + r.status.why + '）'}`);
+    loadVideoModels(); loadStale(); }
+  catch (e) { showToast('❌ ' + e.message); }
+}
+async function setShotModel(sids, model) {
+  try { await api(`/api/projects/${currentProject}/scenes/video-model`, { method: 'PUT', body: { sids, model } });
+    // 本地剧本同步，否则之后用「✏️」保存整镜时会把设置覆盖掉
+    (script.scenes || []).filter(s => sids.includes(s.id)).forEach(s => {
+      if (model) { s.video_model = model; s.video_model_web = true; } else { delete s.video_model; delete s.video_model_web; } });
+    loadVideoModels(); loadStale(); }
+  catch (e) { showToast('❌ ' + e.message); loadVideoModels(); }
+}
+function bulkShotModel() {
+  if (!VM.picked.size) return showToast('先在镜头上勾选要改的镜');
+  setShotModel([...VM.picked], document.getElementById('vm-bulk').value);
 }
 
 // ---- 视频模式：首尾帧 / reference（挂角色参考音，音色固定）。每镜可选，默认「自动」 ----

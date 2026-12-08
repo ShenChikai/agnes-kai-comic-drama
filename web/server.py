@@ -1277,13 +1277,29 @@ def api_prompt_preview(project_id: str, sid: str):
         image = req.get("first_frame") or (req.get("images") or [None])[0]
         sig_path = p / "videos" / ".sigs" / f"{sid}.json"
         used = json.loads(sig_path.read_text(encoding="utf-8")).get("prompt") if sig_path.exists() else None
+        # 按这一镜当前选的视频模型编译（第二轮任务 2.5）；编译器给了逐张参考图（preview_refs）就逐张列出用途
+        import compilers
+        from compilers import registry
+        mkey = compilers.model_of(p, scene)
+        status = MODEL_CTX["model_status"](mkey)
+        if req.get("preview_refs"):
+            refs = [{"label": r["label"], "url": r["path"] if str(r["path"]).startswith("http") else url_of(r["path"])}
+                    for r in req["preview_refs"]]
+        else:
+            refs = ([{"label": "第一帧（分镜图）", "url": image if str(image).startswith("http") else url_of(image)}]
+                    if image else [])
+        warnings = ([] if image or req.get("preview_refs") else ["这一镜还没有分镜图，出视频会失败"]) + list(req.get("warnings") or [])
+        if not status["ok"]:
+            warnings.insert(0, status["why"] + "：现在只能预览，出片会被拦下")
+        est = registry.estimate(mkey, req.get("duration") or generator.scene_seconds(scene, meta.get("scene_duration", 5)))
         return jsonify({
             "kind": "video", "style": style, "mode": label, "prompt": req["prompt"],
+            "model": mkey, "model_label": registry.label(mkey), "model_ok": status["ok"],
+            "estimate": est,
             "seconds": generator.scene_seconds(scene, meta.get("scene_duration", 5)),
-            "refs": ([{"label": "第一帧（分镜图）", "url": image if str(image).startswith("http") else url_of(image)}]
-                     if image else []),
+            "refs": refs,
             "audios": req.get("audios", []),
-            "warnings": [] if image else ["这一镜还没有分镜图，出视频会失败"],
+            "warnings": warnings,
             "used_prompt": used,
         })
     import continuity
@@ -2843,6 +2859,33 @@ series_routes.register(app, {"SKILL_DIR": SKILL_DIR, "PUBLIC_DIR": PUBLIC_DIR, "
                              "validate_project": validate_project, "load_script": load_script,
                              "reset_step": reset_step, "project_busy": project_busy,
                              "run_storyboard_all": run_storyboard_all, "run_videos_all": run_videos_all})
+
+# 视频模型切换（下拉框）、出片估价：接口在 web/model_routes.py（第二轮任务 2）
+import model_routes  # noqa: E402
+
+def has_provider_key(provider: str) -> bool:
+    """出片客户端的 Key 配没配：Agnes 走 get_env（config.json / 环境变量 / 旧配置），Seedance 看 config.json 的
+    SEEDANCE_API_KEY 或环境变量 SEEDANCE_API_KEY / ARK_API_KEY（第二轮任务 3.3）。"""
+    if provider == "agnes":
+        return bool(get_env()["AGNES_API_KEY"])
+    if provider == "seedance":
+        return bool(seedance_settings()["api_key"])
+    return False
+
+
+def seedance_settings() -> dict:
+    """Seedance 的 Key、接口地址、模型 ID（设置页填，只存本地 web/config.json；没填用默认值）。"""
+    from compilers import registry
+    cfg = load_config()
+    prov = registry.PROVIDERS["seedance"]
+    return {"api_key": cfg.get("SEEDANCE_API_KEY") or os.environ.get("SEEDANCE_API_KEY") or os.environ.get("ARK_API_KEY", ""),
+            "base_url": (cfg.get("SEEDANCE_BASE_URL") or prov["default_base"]).rstrip("/"),
+            "model_ids": {k: cfg.get(f) or registry.MODELS[k]["model_id"] for k, f in prov["model_fields"].items()}}
+
+
+MODEL_CTX = model_routes.register(app, {"SKILL_DIR": SKILL_DIR, "validate_project": validate_project,
+                                        "load_script": load_script, "has_key": has_provider_key,
+                                        "project_busy": project_busy})
 
 # 分镜的构图预览（宫格）、画面推演、锁定、顺推重出：接口在 web/storyboard_routes.py（任务阶段 4）
 import storyboard_routes  # noqa: E402

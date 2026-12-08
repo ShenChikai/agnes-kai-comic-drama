@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import pathlib
 
-from . import model_of
+from . import model_of, registry
 
 MERGE_LINKS = ("反应", "视线")
 MAX_UNIT_SECONDS = 15  # TODO 核实：2.5 单次最长 30 秒，第三方指南建议单段 ≤15 秒，先取保守值
@@ -38,7 +38,7 @@ def plan_units(project_dir: pathlib.Path, script: dict, merge: bool | None = Non
         m = model_of(project_dir, s)
         sec = int(s.get("seconds") or 5)
         link = (s.get("link") or "").split("|")[0].strip()
-        if (merge and prev is not None and units and units[-1]["model"] == "seedance" and m == "seedance"
+        if (merge and prev is not None and units and registry.family(m) == "seedance" and units[-1]["model"] == m
                 and _place(prev) == _place(s) and link in MERGE_LINKS
                 and units[-1]["seconds"] + sec <= MAX_UNIT_SECONDS and len(units[-1]["shots"]) < MAX_UNIT_SHOTS):
             units[-1]["shots"].append(s["id"])

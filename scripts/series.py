@@ -25,6 +25,7 @@ import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
+from compilers import registry as VR  # noqa: E402  视频模型注册表（第二轮任务 2）
 
 WORKSPACE_OUTPUT = pathlib.Path.home() / ".qclaw" / "workspace" / "output"
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -237,6 +238,30 @@ def find_bible(series_dir: pathlib.Path) -> pathlib.Path:
     return found[0]
 
 
+def set_param_text(text: str, name: str, value: str) -> str:
+    """制作参数表里改一项（「| 视频模型 | seedance |」）；没有这一行就加在表的最后一行后面。返回新文本（第二轮任务 2.3）。
+    只认表头是「参数 | 值」的那张表；找不到这张表时抛 ValueError。"""
+    lines = text.split("\n")
+    start = None
+    for i, ln in enumerate(lines):
+        cells = [c.strip() for c in ln.strip().strip("|").split("|")] if ln.strip().startswith("|") else []
+        if cells[:2] == ["参数", "值"]:
+            start = i
+            break
+    if start is None:
+        raise ValueError("圣经里找不到「| 参数 | 值 |」制作参数表")
+    end = start + 1
+    while end < len(lines) and lines[end].strip().startswith("|"):
+        end += 1
+    for i in range(start + 2, end):
+        cells = [c.strip() for c in lines[i].strip().strip("|").split("|")]
+        if cells and cells[0] == name:
+            lines[i] = f"| {name} | {value} |"
+            return "\n".join(lines)
+    lines.insert(end, f"| {name} | {value} |")
+    return "\n".join(lines)
+
+
 def parse_params(text: str) -> dict:
     """制作参数表 → 配置字典（只含表里写了的项）。"""
     cfg = {}
@@ -252,8 +277,8 @@ def parse_params(text: str) -> dict:
             cfg[key] = KINDS.get(val, "serial")
         elif key in ("profanity_per_volume", "episodes_per_volume"):
             cfg[key] = int(re.sub(r"\D", "", val) or 0)
-        elif key == "video_model":  # 视频模型（规则分级，任务阶段 3）：agnes / seedance
-            cfg[key] = "seedance" if "seedance" in val.lower() else "agnes"
+        elif key == "video_model":  # 视频模型（规则分级，任务阶段 3）：注册表里的键（scripts/compilers/registry.py）
+            cfg[key] = VR.normalize(val) or "agnes"
         elif key == "aspect":
             cfg[key] = "landscape" if ("横" in val or "16:9" in val) else "portrait"
         else:
@@ -533,11 +558,31 @@ def parse_episode(path: pathlib.Path) -> tuple[dict, list[dict], list[str]]:
 # 解析成结构化数据（lint 与 convert 共用）
 # ============================================================
 
-# 视频模型（规则分级，任务阶段 3）。每镜秒数范围：Agnes Video 2.5 接口 4–12；
-# Seedance 2.5 官方接口文档写 [4,30] 或 -1，单镜建议不超过 15 秒（第三方指南作者经验），先按 4–15 收（TODO：接入时按接口核实）
-VIDEO_MODELS = ("agnes", "seedance")
-SECONDS_RANGE = {"agnes": (4, 12), "seedance": (4, 15)}
+# 视频模型（规则分级，任务阶段 3；第二轮任务 2 起从注册表读，scripts/compilers/registry.py）。每镜秒数范围：
+# Agnes Video 2.5 接口 4–12；Seedance 2.5 接口 4–30，用户定单镜限 4–15（超过 15 秒一般该拆镜）
+VIDEO_MODELS = VR.WRITABLE
+SECONDS_RANGE = {k: tuple(v["seconds"]) for k, v in VR.MODELS.items()}
 AGNES_NOTE = "〔Agnes 专属规则，{m} 上待验证〕"
+
+
+def web_model_overrides(cfg: dict, ep: int) -> tuple[str | None, dict]:
+    """网页下拉框选的视频模型（第二轮任务 2.7：写稿规则和 lint 跟着同一个设置走）。
+    返回 (项目级：meta.video_model_web 为真时的 meta.video_model, 镜头级：{镜号: 模型}（script.json 里 video_model_web 为真的镜头）)。"""
+    p = WORKSPACE_OUTPUT / f"{cfg.get('project_prefix', 'series')}_ep{ep:02d}"
+    pm, sm = None, {}
+    try:
+        meta = json.loads((p / "meta.json").read_text(encoding="utf-8"))
+        if meta.get("video_model_web"):
+            pm = VR.normalize(meta.get("video_model"))
+    except Exception:
+        pass
+    try:
+        for s in json.loads((p / "script.json").read_text(encoding="utf-8")).get("scenes", []):
+            if s.get("video_model_web") and VR.normalize(s.get("video_model")):
+                sm[s["id"]] = VR.normalize(s["video_model"])
+    except Exception:
+        pass
+    return pm, sm
 
 
 # 分层写（任务阶段 2）：骨架只写这些字段，keyframe/motion 等画面字段下一步按场景补
@@ -626,9 +671,14 @@ class Episode:
         except ValueError:
             sec = 0
             self.err(w, f"seconds 不是整数：{sh.get('seconds')}")
-        model = (sh.get("model") or self.cfg.get("video_model") or "agnes").strip().lower()
-        if model not in VIDEO_MODELS:
-            self.err(w, f"model「{model}」不认识，只能是 {' / '.join(VIDEO_MODELS)}")
+        # 优先级：网页给这一镜选的 > 镜头稿 model: > 网页给项目选的 > 圣经「视频模型」（和出片时 compilers.model_of 一致）
+        if not hasattr(self, "_web_models"):
+            self._web_models = web_model_overrides(self.cfg, self.ep)
+        pm, sm = self._web_models
+        raw = (sh.get("model") or "").strip()
+        model = sm.get(sh.get("id")) or VR.normalize(raw) or pm or self.cfg.get("video_model") or "agnes"
+        if raw and not VR.normalize(raw):
+            self.err(w, f"model「{raw}」不认识，只能是 {' / '.join(VIDEO_MODELS)}")
             model = "agnes"
         lo, hi = SECONDS_RANGE[model]
         if sec and not lo <= sec <= hi:
@@ -987,13 +1037,13 @@ def lint(e: Episode) -> None:
 
         def agnes_err(where, msg, s=s):
             """Agnes 专属规则（规则分级索引里标 [模型:agnes] 的）：别的模型的镜头降成警告并注明待验证。"""
-            if s["model"] == "agnes":
+            if VR.family(s["model"]) == "agnes":
                 e.err(where, msg)
             else:
                 e.warn(where, msg + AGNES_NOTE.format(m=s["model"]))
 
         def agnes_warn(where, msg, s=s):
-            e.warn(where, msg + ("" if s["model"] == "agnes" else AGNES_NOTE.format(m=s["model"])))
+            e.warn(where, msg + ("" if VR.family(s["model"]) == "agnes" else AGNES_NOTE.format(m=s["model"])))
         on_screen = s["characters"] + s["extras"]
         hidden = [c for c in on_screen if c not in s["faces"]]
         chase = "追尾" in s["camera"]
@@ -1404,8 +1454,9 @@ def convert(e: Episode) -> pathlib.Path:
         "enable_tts": True, "enable_sfx": True, "scene_duration": 5, "email": ""}
     meta.update({"theme": script["title"], "style": e.cfg.get("style", "国风厚涂"), "genre": e.cfg.get("genre", "仙侠"),
                  "n_scenes": len(script["scenes"]), "duration": sum(s["seconds"] for s in script["scenes"]),
-                 "series": e.cfg["title"], "episode": e.ep, "source": str(e.path),
-                 "video_model": e.cfg.get("video_model", "agnes")})  # 视频模型（圣经制作参数，单镜可用 model: 覆盖；scripts/compilers/）
+                 "series": e.cfg["title"], "episode": e.ep, "source": str(e.path)})
+    if not meta.get("video_model_web"):  # 视频模型：圣经制作参数；网页上给项目选过的（video_model_web）重新转换时保留（第二轮任务 2）
+        meta["video_model"] = e.cfg.get("video_model", "agnes")
     mp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     # script：旧版先备份（不删），再写新的，并列出改动的镜头
     sp = p / "script.json"
@@ -1420,6 +1471,8 @@ def convert(e: Episode) -> pathlib.Path:
             o = old_by.get(s["id"])
             if o and o.get("video_mode"):  # 项目页手动选的视频模式（首尾帧 / reference）重新转换时保留
                 s["video_mode"] = o["video_mode"]
+            if o and o.get("video_model_web") and o.get("video_model"):  # 网页给这一镜选的视频模型也保留（第二轮任务 2）
+                s["video_model"], s["video_model_web"] = o["video_model"], True
             chars_changed = any(old_chars.get(c, {}).get("visual") != next(
                 x["visual"] for x in script["characters"] if x["id"] == c) for c in s["characters"])
             if not o or o.get("keyframe") != s["keyframe"] or o.get("items") != s["items"] \
