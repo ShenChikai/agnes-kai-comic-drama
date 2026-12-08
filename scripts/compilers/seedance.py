@@ -65,12 +65,50 @@ def _sec(x: float) -> str:
 
 
 def one_camera(camera: str) -> tuple[str, list[str]]:
-    """一个片段只用一种运镜：camera 里有多种时只留第一种，其余报给调用方（外部参考 C6）。"""
-    moves = S.CAMERA_MOVE_WORDS.findall(camera or "")
-    extra = list(dict.fromkeys(moves[1:])) if len(set(moves)) > 1 else []
-    for m in extra:
-        camera = camera.replace(m, "").replace("转", "")
-    return camera.strip("，,、 "), extra
+    """一个片段只用一种运镜：camera 里有多种时只留第一种，其余报给调用方（外部参考 C6）。
+
+    按分句处理（第二轮任务 1.1，2026-12-09；原来逐字 replace 会留下「推近后为」这种残句，还会把「转身」的「转」删掉）：
+    - 按标点切分句；只含多余运镜、不含第一种运镜的分句整句去掉；
+    - 和第一种运镜同在一个分句里的多余运镜，连同它前面的连接短语（后转为、然后、再……）、修饰词（缓慢、镜头……）
+      和它后面的宾语（「摇向门口」的「门口」）一起去掉，一直去到下一个运镜或分句结尾；
+    - 不含运镜的分句一字不动。
+    """
+    camera = camera or ""
+    moves = S.CAMERA_MOVE_WORDS.findall(camera)
+    if len(set(moves)) <= 1:
+        return camera.strip("，,、 "), []
+    first = moves[0]
+    extra = list(dict.fromkeys(m for m in moves if m != first))
+    out = []
+    for clause, delim in re.findall(r"([^，,、；;。]*)([，,、；;。]?)", camera):
+        if not clause and not delim:
+            continue
+        ms = list(S.CAMERA_MOVE_WORDS.finditer(clause))
+        if not any(m.group() != first for m in ms):
+            out.append(clause + delim)  # 没有多余运镜：原样
+            continue
+        if not any(m.group() == first for m in ms):
+            continue  # 整个分句只讲多余运镜：整句去掉（连标点）
+        keep, pos = [], 0
+        for i, m in enumerate(ms):
+            if m.group() == first:
+                continue
+            cut = m.start()
+            gap = clause[pos:m.start()]
+            g = re.search(rf"(?:{_CONN})\s*(?:{_MOD})\s*$", gap) or re.search(rf"(?:{_MOD})\s*$", gap)
+            if g:
+                cut = pos + g.start()
+            keep.append(clause[pos:cut])
+            nxt = next((x for x in ms[i + 1:] if x.group() == first), None)
+            pos = nxt.start() if nxt else len(clause)  # 多余运镜的宾语一起去掉，直到下一个第一种运镜
+        keep.append(clause[pos:])
+        out.append("".join(keep).rstrip() + delim)
+    return "".join(out).strip("，,、；; "), extra
+
+
+# one_camera 用：多余运镜前面的连接短语和修饰词
+_CONN = "后转为|后转成|后改为|转为|转成|改为|然后|随后|接着|之后|同时|再|后|并|且|时"
+_MOD = "(?:镜头|缓慢地?|缓缓地?|慢慢地?|快速地?|迅速地?|轻轻地?|稍稍|微微|一点点?|再|又|继续|开始|向)*"
 
 
 class SeedanceCompiler:
@@ -158,12 +196,14 @@ class SeedanceCompiler:
             warn.append(f"指令 {n_ins} 条（素材说明 + 阶段 + 台词），Seedance 指南说超过 8 条只命中一半，考虑拆镜（外部参考 C9，待验证）")
         return prompt, warn
 
-    def video_request(self, project_dir, scene, script, style_info, frame_info, voice_refs=None, preview=False):
+    def video_request(self, project_dir, scene, script, style_info, frame_info, voice_refs=None, preview=False,
+                      style_name=None):
         if voice_refs is None:
             voice_refs = R.project_voice_refs(project_dir)
         a = self.assets(project_dir, scene, script, frame_info, voice_refs)
         # 中文提示词不夹英文：画风只写预设的中文名，不带英文技术词（外部参考 C12）
-        style_name = next((k for k, v in R.STYLE_PRESETS.items() if v is style_info), "")
+        # 画风名显式传进来（第二轮任务 1.4）；没传按项目配置读，不再拿 style_info 对象去反查
+        style_name = R.style_key(style_name or R.project_style(project_dir))
         prompt, warn = self.video_prompt(scene, style_info, a["names"], a["audio_of"], a["notes"], style_name)
         if not preview:
             # TODO：接入火山方舟 Seedance 2.5 接口（参数名、上传方式待核实），现在只能预览

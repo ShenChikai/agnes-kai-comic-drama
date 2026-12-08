@@ -727,6 +727,33 @@ def pick_storyboard_ref(images: list[str]) -> str | None:
 MAX_STORYBOARD_REFS = 4  # agnes-image 参考图上限
 
 
+def project_style(project_dir: pathlib.Path, meta: dict | None = None) -> str:
+    """项目画风名。系列剧的项目每次都从圣经「画风」读：meta.json 里的只是转换那一刻抄的，圣经换了画风、
+    没重新转换的集会继续用旧画风出图（2026-12-06：第3集换画风后还是国风厚涂）。
+    原在 web/server.py，第二轮任务 1.4 挪到这里，给 Seedance 编译器按名字取画风（不再按对象身份反查）。"""
+    p = pathlib.Path(project_dir)
+    if meta is None:
+        try:
+            meta = json.loads((p / "meta.json").read_text(encoding="utf-8"))
+        except Exception:
+            meta = {}
+    src = meta.get("source")
+    if meta.get("series") and src and pathlib.Path(src).parent.parent.is_dir():
+        try:
+            import series as series_mod
+            cfg, _ = series_mod.load_series(pathlib.Path(src).parent.parent)
+            if cfg.get("style"):
+                return cfg["style"]
+        except (Exception, SystemExit) as e:  # 找不到圣经时 series.py 是 raise SystemExit
+            print(f"⚠️ {p.name} 读圣经画风失败，用 meta.json 里的：{e}")
+    return meta.get("style", "三渲二国风")
+
+
+def style_key(style: str) -> str:
+    """画风名 → STYLE_PRESETS 里实际用的那个键（不认识的画风按三渲二国风出，和 STYLE_PRESETS.get 的回退一致）。"""
+    return style if style in STYLE_PRESETS else "三渲二国风"
+
+
 def load_item_manifest(project_dir: pathlib.Path) -> dict:
     """道具卡 manifest（项目 items/manifest.json，系列剧由 scripts/series.py convert 复制进来）。"""
     mp = project_dir / "items" / "manifest.json"
@@ -1116,12 +1143,14 @@ def reference_prompt_prefix(names: list) -> str:
 
 
 def video_request(project_dir: pathlib.Path, scene: dict, script: dict, style_info: dict,
-                  frame_info: dict, voice_refs: dict | None = None, preview: bool = False) -> tuple[dict, str]:
+                  frame_info: dict, voice_refs: dict | None = None, preview: bool = False,
+                  style_name: str | None = None) -> tuple[dict, str]:
     """组装一镜视频请求（批量、单镜接口和网页提示词预览共用）：按这一镜的视频模型选 compiler（scripts/compilers/，任务阶段 5）。
+    style_name：画风名（Seedance 提示词里写中文画风名用）；不传就按项目配置读（project_style），不靠 style_info 反查。
     返回 (请求参数, 日志说明)。"""
     import compilers
     return compilers.for_scene(project_dir, scene).video_request(project_dir, scene, script, style_info, frame_info,
-                                                                  voice_refs, preview)
+                                                                  voice_refs, preview, style_name=style_name)
 
 
 def strip_material_notes(text: str) -> str:
@@ -1352,7 +1381,8 @@ def _generate_videos_workers(clients: list, script: dict, sb_manifest: dict,
             frame_info = sb_manifest.get(sid, {})
             rl.wait()
             try:
-                req, label = video_request(project_dir, scene, script, style_info, frame_info, voice_refs)
+                req, label = video_request(project_dir, scene, script, style_info, frame_info, voice_refs,
+                                           style_name=style_key(style))
                 print(f"  ▶ {sid} 开始（{label}；剩余 {len(todo)} 镜排队）")
                 client.generate_video_full(
                     out_path=out_path,
