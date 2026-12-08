@@ -82,7 +82,8 @@ def register(app, ctx: dict):
             import series as S
             import deps
             d = S.REPO / "output" / meta["series"]
-            e = S.Episode(d, int(meta["episode"]))
+            src = pathlib.Path(meta.get("source") or "")
+            e = S.Episode(d, int(meta["episode"]), path=src if ".v-" in src.name else None)  # 变体项目按变体稿比
             new = S.build_script(e)
         except BaseException as ex:  # 圣经体检不过、镜头稿解析不了时 Episode 会 SystemExit
             return {}, [f"镜头稿或圣经读不了：{ex}"]

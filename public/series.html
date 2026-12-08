@@ -614,9 +614,60 @@ async function renderEpisode() {
       </div>
       ${layerCard(e)}
       ${convertCard(e, '②')}
+      ${e.expansion ? `<div class="card step" id="variant-card"><div class="card-title">🔀 换模型变体（A/B，可选）</div><div class="muted">加载中…</div></div>` : ''}
     </div></div>`;
   $('app').innerHTML = h;
+  if (e.expansion) loadVariant();
   if (e.gen_job) api('/api/jobs/' + e.gen_job).then(j => { if (j && (j.status === 'running' || j.status === 'pending')) watchLayer(e.gen_job); }).catch(() => {});
+}
+
+// ===================== 换模型变体（第二轮任务 4.2）：同一集按另一个模型另存一份镜头稿，转成单独的项目做 A/B =====================
+let VAR_MODEL = 'seedance';
+async function loadVariant() {
+  const box = $('variant-card'); if (!box) return;
+  let ms = [];
+  try { ms = (await api('/api/video-models')).models.filter(m => m.family !== 'agnes'); } catch (e) {}
+  let v; try { v = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/variant?model=${VAR_MODEL}`); }
+  catch (e) { box.innerHTML = `<div class="card-title">🔀 换模型变体</div>❌ ${esc(e.message)}`; return; }
+  const chip = x => !x.exists ? '<span class="chip">还没有</span>' : (x.ok ? '<span class="chip ok">检查通过</span>' : `<span class="chip err">${x.errors.length} 个错误</span>`);
+  const tail = (x, kind) => `${x.exists ? `<button class="btn-primary" onclick="variantConvert('${kind}')" ${x.ok ? '' : 'disabled'}>➡️ 转换成变体项目</button>` : ''}
+      ${x.project ? `<a class="btn-secondary" href="/?project=${encodeURIComponent(x.project)}" target="_blank">打开 ${esc(x.project)} ↗</a>` : ''}`;
+  const c = v.copy, r = v.rewrite;
+  box.innerHTML = `<div class="card-title">🔀 换模型变体（A/B，可选）</div>
+    <div class="muted" style="margin-bottom:8px">原稿和原项目都不动。每种变体另存一份镜头稿、转成单独的项目；keyframe 没变的镜头直接用原项目的分镜图，A/B 只差视频写法。
+      <select onchange="VAR_MODEL=this.value;loadVariant()">${ms.map(m => `<option value="${m.key}" ${m.key === VAR_MODEL ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></div>
+    <div class="row" style="margin-bottom:6px"><b>对比组 2：原稿</b> ${chip(c)} <code>${esc(c.file)}</code>
+      <button class="btn-secondary" onclick="variantCopy(${c.exists})">📄 复制原稿${c.exists ? '（覆盖）' : ''}</button>${tail(c, 'copy')}</div>
+    ${c.exists ? report({ errors: c.errors || [], warnings: (c.warnings || []).filter(w => /Seedance|规则 2s|规则 12s/.test(w)) }) : ''}
+    <div class="row" style="margin:10px 0 6px"><b>对比组 3：按 ${esc(v.label)} 规则重写</b> ${chip(r)} <code>${esc(r.file)}</code>
+      <button class="btn-secondary" onclick="variantPrompt()">📋 复制重写提示词</button>
+      <button class="btn-secondary" onclick="$('var-edit').classList.toggle('hidden')">📥 粘贴重写稿</button>${tail(r, 'rewrite')}
+      <span class="muted" id="var-msg"></span></div>
+    <div id="var-edit" class="hidden"><textarea id="var-text" class="huge" placeholder="把 AI 按规则重写的镜头稿粘贴到这里（会备份旧的）">${esc(r.text || '')}</textarea>
+      <div class="row" style="margin-top:8px"><button class="btn-primary" onclick="variantSave()">保存并检查</button></div></div>
+    ${r.exists ? `<div class="muted">${r.shots || 0} 镜，${r.seconds || 0} 秒</div>${report({ errors: r.errors || [], warnings: r.warnings || [] })}` : ''}`;
+}
+async function variantCopy(exists) {
+  if (exists && !confirm('覆盖现有的原稿变体？旧的备份到 _history/。')) return;
+  try { await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/variant/copy`, { method: 'POST', body: { model: VAR_MODEL, overwrite: exists } }); loadVariant(); }
+  catch (e) { toast('❌ ' + e.message); }
+}
+async function variantPrompt() {
+  try { const r = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/variant/prompt`, { method: 'POST', body: { model: VAR_MODEL } });
+    await navigator.clipboard.writeText(r.prompt);
+    $('var-msg').textContent = `已复制（${r.chars} 字）` + ((r.warnings || []).length ? '；' + r.warnings.join('；') : '');
+  } catch (e) { toast('❌ ' + e.message); }
+}
+async function variantSave() {
+  try { const r = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/variant`, { method: 'PUT', body: { model: VAR_MODEL, text: $('var-text').value } });
+    toast(r.ok ? '已保存，检查通过' : `已保存，有 ${r.errors.length} 个错误`); loadVariant(); }
+  catch (e) { toast('❌ ' + e.message); }
+}
+async function variantConvert(kind) {
+  if (!confirm('转换成单独的变体项目（原项目不动）？keyframe 没变的镜头直接拷原项目的分镜图。')) return;
+  try { const r = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/variant/convert`, { method: 'POST', body: { model: VAR_MODEL, kind } });
+    toast(`已转换：${r.project}，拷了 ${r.copied_storyboards.length} 张分镜`); loadVariant(); }
+  catch (e) { toast('❌ ' + e.message); }
 }
 // ===================== 分层写：骨架 → 按场景填充（任务阶段 2） =====================
 function layerCard(e) {

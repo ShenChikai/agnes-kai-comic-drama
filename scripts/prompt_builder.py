@@ -84,7 +84,7 @@ def video_model(cfg: dict, body: dict | None = None, ep: int | None = None) -> s
 
 def render_template(t: str, lean: bool, layer: str = "全稿", model: str = "agnes") -> str:
     """处理〔模型:…〕〔层:…〕〔查:…〕标记。full：只删标记（和加标记之前逐字一致）；lean：〔查〕行删掉，短语汇总成一句放在原处第一行的位置。"""
-    t = select_layer(select_model(t, model), layer)
+    t = select_layer(select_model(t, model), layer).replace("〔待验证〕", "")  # 〔待验证〕只给人看（第二轮任务 4）
     if not lean:
         return CHECK_TAG.sub("", t)
     out, phrases, slot = [], [], None
@@ -179,6 +179,13 @@ def build(d: pathlib.Path, ep: int, body: dict | None = None) -> dict:
     add("输出要求", f"请根据第{ep}{'号点子' if anth else '集梗概'}，直接写出这一集{what}的完整字段。"
                     "角色和道具一律写圣经里的名字。把镜头稿放在一个 ```markdown 代码块里（方便复制原文，"
                     "不会丢掉 ### 和 - 这些符号），代码块外面不要写任何东西。")
+    if body.get("variant"):  # 同一集按另一个视频模型重写（第二轮任务 4.2，scripts/variants.py）
+        lab = VR.label(body["variant"])
+        add("改写要求", f"【这次的任务：把下面「当前的镜头稿」按 {lab} 的写法重写一份，用来和原稿做对比】\n"
+                        "- 剧情、镜头顺序、镜号、出场人物、地点、时间、承接（link）、道具、keyframe 都不变；\n"
+                        "- 台词按上面的规则改成每镜一两句短句，意思不丢；放不下的挪成画外音或删掉不影响看懂的；秒数按这一镜要发生的事重定；\n"
+                        "- motion 按上面的规则改成按阶段写，每段一两件事、写清结束状态；camera 只留一种运镜；\n"
+                        f"- 每镜都写 model: {body['variant']}。")
     add("分隔线", "=" * 20 + " 以下是参考资料 " + "=" * 20)
     if anth:
         add("本集点子", f"【本集点子：第{ep}号：{syn['title']}】\n" + syn["text"])
