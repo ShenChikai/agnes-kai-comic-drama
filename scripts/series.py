@@ -1404,7 +1404,8 @@ def convert(e: Episode) -> pathlib.Path:
         "enable_tts": True, "enable_sfx": True, "scene_duration": 5, "email": ""}
     meta.update({"theme": script["title"], "style": e.cfg.get("style", "国风厚涂"), "genre": e.cfg.get("genre", "仙侠"),
                  "n_scenes": len(script["scenes"]), "duration": sum(s["seconds"] for s in script["scenes"]),
-                 "series": e.cfg["title"], "episode": e.ep, "source": str(e.path)})
+                 "series": e.cfg["title"], "episode": e.ep, "source": str(e.path),
+                 "video_model": e.cfg.get("video_model", "agnes")})  # 视频模型（圣经制作参数，单镜可用 model: 覆盖；scripts/compilers/）
     mp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     # script：旧版先备份（不删），再写新的，并列出改动的镜头
     sp = p / "script.json"
