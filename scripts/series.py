@@ -40,6 +40,7 @@ STYLE_WORDS = re.compile(r"厚涂|插画|笔触|色块|水墨画风|水墨风格
 BANNED_MOTION = ["缓缓", "顺滑", "慢镜", "愣住", "一动不动", "屏息", "胡乱", "乱晃", "狂乱",
                  "缓慢", "定格", "慢动作余波"]  # 后三个：法术特效模板里的常见词（规则 20d）
 CAMERA_MOVES = re.compile(r"推|拉|摇|移|跟|升|降|环绕|转为特写|特写转")
+CAMERA_MOVE_WORDS = re.compile(r"推近|推进|推镜|拉远|拉开|横摇|摇镜|摇向|平移|横移|跟拍|跟随|升起|升镜|降下|降镜|环绕|环摇")
 BANNED_CAMERA_WORDS = ["TimeRamp", "Time Ramp", "变速", "升格", "3A", "动作游戏"]  # 规则 20f
 ONOMATOPOEIA = ["咔嚓", "咔嗒", "咔", "砰", "轰隆", "哗啦", "嗖", "叮当", "咚", "啪", "嘎吱", "吱呀", "噗", "嘭", "哐",
                 "呼呼", "沙沙", "滴答"]
@@ -526,14 +527,20 @@ def parse_episode(path: pathlib.Path) -> tuple[dict, list[dict], list[str]]:
 # 解析成结构化数据（lint 与 convert 共用）
 # ============================================================
 
+# 分层写（任务阶段 2）：骨架只写这些字段，keyframe/motion 等画面字段下一步按场景补
+SKELETON_FIELDS = ("seconds", "link", "camera", "location", "time", "characters", "faces", "silence", "lines")
+
+
 class Episode:
-    def __init__(self, series_dir: pathlib.Path, ep: int):
+    def __init__(self, series_dir: pathlib.Path, ep: int, path: pathlib.Path | None = None, layer: str = "full"):
+        """layer：full（完整镜头稿，默认）/ skeleton（骨架，epNN.skeleton.md，不查画面字段）。"""
         self.dir = series_dir
+        self.layer = layer
         rep = check_bible(series_dir)
         if not rep["ok"]:
             raise SystemExit("圣经体检没通过，先改圣经：\n" + "\n".join("  ❌ " + m for m in rep["errors"]))
         self.cfg, self.bible = load_series(series_dir)
-        self.path = series_dir / "episodes" / f"ep{ep:02d}.md"
+        self.path = path or (series_dir / "episodes" / (f"ep{ep:02d}.skeleton.md" if layer == "skeleton" else f"ep{ep:02d}.md"))
         if not self.path.exists():
             raise SystemExit(f"找不到镜头展开稿：{self.path}")
         self.ep = ep
@@ -591,9 +598,16 @@ class Episode:
 
     def _resolve_shot(self, sh: dict) -> dict:
         w = sh["id"]
-        for k in ("seconds", "camera", "location", "time", "characters", "faces", "keyframe", "motion"):
+        required = ("seconds", "camera", "location", "time", "characters", "faces")
+        if self.layer != "skeleton":
+            required += ("keyframe", "motion")
+        for k in required:
             if not sh.get(k):
                 self.err(w, f"缺字段 {k}")
+        if self.layer == "skeleton":
+            extra = [k for k in sh if k not in SKELETON_FIELDS and not k.startswith("_") and k != "id"]
+            if extra:
+                self.warn(w, f"骨架只写 {' / '.join(SKELETON_FIELDS)}，{'、'.join(extra)} 下一步填充时再写（这里写了会被填充结果覆盖）")
         try:
             sec = int(sh.get("seconds") or 0)
         except ValueError:
@@ -877,7 +891,7 @@ def lint_literal(e: Episode) -> None:
         if re.search(r"门口|门洞|出门|门外", mo) and "门" not in kf:
             e.warn(w, "motion 写到了门，第一帧里却没有门：模型会凭空拍出一扇门；不想拍门就写「从画面右/左侧出画，看不到门洞」（规则 11j、20）")
         # 8. 露脸的镜头首帧没写景别：出图默认全身远景、几个人朝镜头站一排（第4集 14 镜全是这样）
-        if s["faces"] and not re.search(r"特写|近景|中景|全景|远景|胸部以上|腰部以上|半身|画框(上|下)沿切在", kf):
+        if e.layer != "skeleton" and s["faces"] and not re.search(r"特写|近景|中景|全景|远景|胸部以上|腰部以上|半身|画框(上|下)沿切在", kf):
             e.warn(w, "keyframe 没写景别（近景/腰部以上/画框下沿切在哪）：出图会画成全身远景、人站成一排、脸很小（规则 11h、11j）")
         # 9. 三人以上露脸：三视图参考会被复制，画出第二个同一个人（第7集 S01 两个铁头、第8集 S08 两个周拾）
         n_people = len(s["characters"]) + len(s["extras"])
@@ -963,6 +977,9 @@ def lint(e: Episode) -> None:
         elif hidden and CAMERA_MOVES.search(s["camera"]):
             names = "、".join(e.speaker_name(c) for c in hidden)
             e.err(w, f"{names} 第一帧看不清脸，camera 只能写固定机位或主观视角（现在：{s['camera']}）")
+        moves = set(CAMERA_MOVE_WORDS.findall(s["camera"]))
+        if len(moves) >= 2:
+            e.warn(w, f"camera 里有 {len(moves)} 种运镜（{'、'.join(sorted(moves))}）：一镜只用一种，要换就拆镜（外部参考 C6，待验证）")
         for bad in BANNED_CAMERA_WORDS:
             for field in ("camera", "keyframe", "motion"):
                 if bad.lower() in s[field].lower():
@@ -990,7 +1007,7 @@ def lint(e: Episode) -> None:
         motion_body = s["motion"].replace(MOTION_TAIL, "").replace(SLOWMO_TAIL, "")
         # 门槛 25 → 18（用户 2026-12-07）：已出片的第 3 集每镜 17–22 字，25 从没达到过，满屏警告把真问题淹了；
         # 只抓真正空的镜头。显示保留一位小数，免得出现「每秒 25 字，少于 25」
-        if s["seconds"] and clean_len(motion_body) / s["seconds"] < 18:
+        if e.layer != "skeleton" and s["seconds"] and clean_len(motion_body) / s["seconds"] < 18:
             e.warn(w, f"motion 每秒 {clean_len(motion_body) / s['seconds']:.1f} 字，少于 18（动作写得太空，补动作细节，不要加台词）")
         if s["motion"] and not re.search(r"第\s*0\s*[–\-~到至]\s*\d", s["motion"]):
             e.warn(w, "motion 没有「第0–2秒」式节拍")
