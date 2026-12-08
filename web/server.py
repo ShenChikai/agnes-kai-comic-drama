@@ -499,8 +499,14 @@ def api_list_projects():
         for d in sorted(OUTPUT_BASE.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
             if d.is_dir():
                 script = load_script(d)
+                try:  # 系列转换出的项目带剧名和集号，分镜页顶部的「切换集」下拉框用
+                    pm = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    pm = {}
                 projects.append({
                     "id": d.name,
+                    "series": pm.get("series", ""),
+                    "episode": pm.get("episode"),
                     "title": script.get("title", "") if script else d.name,
                     "has_script": (d / "script.json").exists(),
                     "has_characters": (d / "characters" / "manifest.json").exists(),
