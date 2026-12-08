@@ -21,6 +21,8 @@ import uuid
 from flask import Response, jsonify, request, send_file
 
 import series as S  # scripts/ 已在 sys.path 里
+import prompt_builder as PB
+import synopsis as SY
 
 NAME_RE = re.compile(r"^[^\\/:*?\"<>|.\s][^\\/:*?\"<>|]{0,39}$")
 FILE_KINDS = {"bible": "设定圣经", "synopsis": "分集梗概", "prompts": "提示词谱"}
@@ -82,19 +84,8 @@ def register(app, ctx: dict):
         return f"/api/series-files/{name}/{rel}?v={int(path.stat().st_mtime)}"
 
     def parse_synopsis(d: pathlib.Path) -> list[dict]:
-        """分集梗概：每集以「### 第N集：标题」开头；第一个分集之前的内容是这一卷的概要。"""
-        eps = []
-        for f in kind_files(d, "synopsis"):
-            text = f.read_text(encoding="utf-8")
-            parts = re.split(r"(?m)^###\s*第\s*(\d+)\s*集\s*[:：]?\s*(.*)$", text)
-            intro = parts[0].strip()
-            for i in range(1, len(parts) - 2, 3):
-                body = parts[i + 2]
-                body = re.split(r"(?m)^(?:---\s*$|##\s)", body)[0].strip()  # 到分隔线或下一个大标题为止
-                eps.append({"ep": int(parts[i]), "title": parts[i + 1].strip(), "text": body,
-                            "volume_intro": intro, "file": f.name})
-        eps.sort(key=lambda x: x["ep"])
-        return eps
+        """分集梗概：每集以「### 第N集：标题」开头；第一个分集之前的内容是这一卷的概要（scripts/synopsis.py）。"""
+        return SY.parse(d)
 
     def ep_path(d: pathlib.Path, ep: int) -> pathlib.Path:
         """本集镜头稿（镜头展开稿）。连续剧和单元剧一样一步写成，没有单独的单集剧本（用户 2026-12-06）。"""
@@ -409,83 +400,11 @@ def register(app, ctx: dict):
                         "lint": lint_report(d, ep), "project": project_status(cfg, ep),
                         "prev": ep - 1 if find_ep(d, ep - 1) else None, "next": ep + 1 if find_ep(d, ep + 1) else None})
 
-    def prompt_sections(d: pathlib.Path, cfg: dict) -> dict:
-        files = kind_files(d, "prompts")
-        t = files[0].read_text(encoding="utf-8") if files else prompt_template(d).read_text(encoding="utf-8")
-        hero = (cfg.get("os_only") or ["主角"])[0]
-        t = t.replace("【主角】", hero)
-        secs = {}
-        for block in re.split(r"(?m)^(?=# )", t):
-            if "镜头稿" in block.split("\n", 1)[0]:  # 梗概/点子 → 镜头稿，一步出稿（连续剧和单元剧一样）
-                secs["draft"] = block
-        return secs
-
-    class PromptError(Exception):
-        pass
+    PromptError = PB.PromptError
 
     def build_prompt(d: pathlib.Path, ep: int, stage: str, body: dict) -> str:
-        """组装给 AI 的提示词：梗概（单元剧是点子）→ 镜头稿，一步写成（2026-12-06 起连续剧也不再有单集剧本这一步）。
-        body：from/to 只写这几镜（连续剧一集三十多镜，网页版 AI 一次写不完时分段）；revise 在当前稿上改。"""
-        cfg, bible = S.load_series(d)
-        anth = S.is_anthology(cfg)
-        syn = find_ep(d, ep)
-        if not syn:
-            raise PromptError(f"{'点子' if anth else '分集梗概'}里没有第 {ep} 集")
-        secs = prompt_sections(d, cfg)
-        if "draft" not in secs:
-            raise PromptError("提示词谱里找不到「镜头稿」提示词（一级标题要含「镜头稿」）")
-        xp = ep_path(d, ep)
-        a, b = body.get("from"), body.get("to")
-        part_only = bool(a and b)
-        parts = [secs["draft"].replace("【N】", str(ep)).strip()]
-        fmt = (DOCS / "镜头展开格式.md").read_text(encoding="utf-8")
-        parts.append("【输出格式——程序会直接解析，必须一字不差地遵守】\n" + fmt)
-        if part_only:
-            what = f"S{int(a):02d}–S{int(b):02d} 这几镜" + ("，连同集头（导演阐述、episode、title、extras、states）" if int(a) == 1 else "")
-        else:
-            what = "完整的镜头稿：集头（导演阐述、episode、title、extras、states）和每一镜"
-        parts.append(f"请根据第{ep}{'号点子' if anth else '集梗概'}，直接写出这一集{what}的完整字段。"
-                     "角色和道具一律写圣经里的名字。把镜头稿放在一个 ```markdown 代码块里（方便复制原文，"
-                     "不会丢掉 ### 和 - 这些符号），代码块外面不要写任何东西。")
-        parts.append("=" * 20 + " 以下是参考资料 " + "=" * 20)
-        if anth:
-            parts.append(f"【本集点子：第{ep}号：{syn['title']}】\n" + syn["text"])
-        else:
-            if syn.get("volume_intro"):
-                parts.append("【本卷概要与通用约定】\n" + syn["volume_intro"])
-            prev = find_ep(d, ep - 1)
-            if prev:
-                parts.append(f"【上一集（第{ep - 1}集：{prev['title']}）梗概】\n" + prev["text"])
-                final = []
-                if ep_path(d, ep - 1).exists():
-                    try:
-                        pe = S.Episode(d, ep - 1)
-                        for s in pe.shots:
-                            who = "、".join(pe.speaker_name(c) for c in s["characters"] + s["extras"]) or "无人"
-                            said = "；".join(f"{'OS ' if l['type'] == 'os' else ''}{l['name']}：{l['text']}" for l in s["lines"])
-                            final.append(f"{s['id']}｜{s['location']}｜画面里：{who}｜{said or '（无台词）'}")
-                    except SystemExit:
-                        final = []
-                if final:
-                    parts.append("【上一集定稿（镜头稿里的场景、出场和台词，衔接以它为准）】\n" + "\n".join(final))
-            parts.append(f"【本集梗概：第{ep}集：{syn['title']}】\n" + syn["text"])
-            nxt = find_ep(d, ep + 1)
-            if nxt:  # 规则 22：写的 AI 要知道后面有什么，才能避免提前写出来
-                parts.append(f"【下一集（第{ep + 1}集：{nxt['title']}）梗概——只用来知道哪些信息、现象、反转属于后面，"
-                             f"不能提前写进本集，不要写进本集】\n" + nxt["text"])
-        if xp.exists() and part_only:
-            parts.append("【本集已经写好的部分（保持一致，不要重复输出）】\n" + xp.read_text(encoding="utf-8"))
-        elif xp.exists() and body.get("revise"):
-            parts.append("【当前的镜头稿（在它的基础上修改）】\n" + xp.read_text(encoding="utf-8"))
-        # 圣经放最后：最长（破禁修仙 6 万字），网页版 AI 粘贴截断时丢的是圣经末尾，不丢本集梗概（2026-12-07）。
-        # 全剧总纲不进提示词：本集梗概已经够用，放进去还会让 AI 把后面的剧情提前写进本集（规则 22）。
-        btxt = re.sub(r"(?ms)^## 10\. 全剧总纲.*?(?=^## |\Z)", "", bible.text)
-        # 4.3 定妆描述也不进：外观由转换补（单人挂角色卡，多人按 8a 短描述写进 keyframe，series.py Episode 转换）。
-        # 第 4 集对照（2026-12-07）：删了它 AI 没有自己编服装，留着反而把圣经角色写进 extras 编外观。
-        btxt = re.sub(r"(?ms)^### 4\.3 定妆描述.*?(?=^#{2,3} |\Z)", "", btxt)
-        parts.append("【设定圣经（已省略「全剧总纲」和「4.3 定妆描述」：后面的剧情以各集梗概为准；"
-                     "人物外观由程序按名字自动补，keyframe 里写朝向、姿态和持握，不用写服装长相）】\n" + btxt)
-        return "\n\n".join(parts)
+        """组装给 AI 的镜头稿提示词（scripts/prompt_builder.py）。body.mode：lean（默认，按梗概声明裁剪圣经）/ full（旧方式）。"""
+        return PB.build(d, ep, body)["prompt"]
 
     @app.route("/api/series/<name>/episodes/<int:ep>/prompt", methods=["POST"])
     def episode_prompt(name, ep):
@@ -494,10 +413,44 @@ def register(app, ctx: dict):
             return jsonify({"error": "剧集不存在"}), 404
         body = request.get_json(force=True, silent=True) or {}
         try:
-            prompt = build_prompt(d, ep, body.get("stage"), body)
+            r = PB.build(d, ep, body)
         except PromptError as ex:
             return jsonify({"error": str(ex)}), 400
-        return jsonify({"prompt": prompt, "chars": len(prompt)})
+        return jsonify(r)
+
+    # ---------------- 梗概声明字段：检查、补字段（scripts/synopsis.py） ----------------
+    @app.route("/api/series/<name>/synopsis/check", methods=["GET"])
+    def synopsis_check(name):
+        d = series_dir(name)
+        if not d:
+            return jsonify({"error": "剧集不存在"}), 404
+        cfg, bible = S.load_series(d)
+        return jsonify(SY.lint_all(d, bible, S.is_anthology(cfg)))
+
+    @app.route("/api/series/<name>/synopsis/backfill-prompt", methods=["POST"])
+    def synopsis_backfill_prompt(name):
+        """旧梗概一次性补字段的提示词：贴给网页 AI，补完人审，再用 backfill-apply 合并（程序不自己猜）。"""
+        d = series_dir(name)
+        if not d:
+            return jsonify({"error": "剧集不存在"}), 404
+        _, bible = S.load_series(d)
+        eps = [int(x) for x in ((request.get_json(force=True, silent=True) or {}).get("episodes") or []) if str(x).isdigit()]
+        p = SY.backfill_prompt(d, bible, eps or None)
+        return jsonify({"prompt": p, "chars": len(p)})
+
+    @app.route("/api/series/<name>/synopsis/backfill-apply", methods=["POST"])
+    def synopsis_backfill_apply(name):
+        """body: {text: AI 的回复, dry_run}。dry_run 只返回会改哪些集；合并前梗概备份到 _history/。"""
+        d = series_dir(name)
+        if not d:
+            return jsonify({"error": "剧集不存在"}), 404
+        body = request.get_json(force=True, silent=True) or {}
+        r = SY.apply_backfill(d, body.get("text") or "", bool(body.get("dry_run")))
+        if not r["fields"]:
+            return jsonify({"error": "没找到「### 第N集」和声明字段，检查粘贴的内容"}), 400
+        cfg, bible = S.load_series(d)
+        r["check"] = SY.lint_all(d, bible, S.is_anthology(cfg))
+        return jsonify(r)
 
     # ---------------- 单元剧：新短片、一键生成镜头稿 ----------------
     @app.route("/api/series/<name>/ideas", methods=["POST"])
@@ -583,6 +536,14 @@ def register(app, ctx: dict):
                 reply = client.chat(msgs, max_tokens=32000)
                 rep = save(extract_markdown(reply))
                 print(f"📋 初稿：{rep.get('stats', '')}；{len(rep['errors'])} 个错误，{len(rep['warnings'])} 条警告")
+                # 闭环（任务阶段 1 第 4 条）：用了没带进上下文的圣经条目 → 记进 include，带上它们重写一次
+                added = PB.check_missing(d, ep, "一键生成")
+                if added:
+                    print(f"🧩 镜头稿用了提示词里没带的圣经条目：{'、'.join(added)}；补进上下文重写一次…")
+                    msgs = [{"role": "user", "content": build_prompt(d, ep, "draft", {})}]
+                    reply = client.chat(msgs, max_tokens=32000)
+                    rep = save(extract_markdown(reply))
+                    print(f"📋 重写后：{rep.get('stats', '')}；{len(rep['errors'])} 个错误，{len(rep['warnings'])} 条警告")
                 # 错误和关键警告发回去改，最多两轮。模型写的台词普遍偏少、motion 偏短，要给出每镜的具体字数
                 for rnd in (1, 2):
                     key_warn = [m for m in rep["warnings"] if any(k in m for k in KEY_WARNINGS)]
@@ -897,7 +858,10 @@ def register(app, ctx: dict):
             text = head + "\n\n" + "\n".join(old_blocks[k] for k in sorted(old_blocks, key=lambda s: int(s[1:])))
         backup(xp)
         xp.write_text(text.strip() + "\n", encoding="utf-8")
-        return jsonify({"ok": True, "lint": lint_report(d, ep), "text": xp.read_text(encoding="utf-8")})
+        # 镜头稿用了这次没带进提示词的圣经条目：记下来，下次「复制提示词」自动带上（任务阶段 1 第 4 条）
+        added = PB.check_missing(d, ep, "粘贴保存")
+        return jsonify({"ok": True, "lint": lint_report(d, ep), "text": xp.read_text(encoding="utf-8"),
+                        "context_added": added})
 
     @app.route("/api/series/<name>/episodes/<int:ep>/convert", methods=["POST"])
     def episode_convert(name, ep):

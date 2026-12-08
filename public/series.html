@@ -240,7 +240,15 @@ function renderTab() {
           <button class="btn-secondary" onclick="editFile('bible')">📖 设定圣经</button>
           <button class="btn-secondary" onclick="editFile('synopsis')">${isAnth() ? '💡 点子' : '🗂 分集梗概'}${DATA.files.synopsis.length ? '' : '（还没有）'}</button>
           <button class="btn-secondary" onclick="editFile('prompts')">🧩 提示词谱${DATA.files.prompts.length ? '' : '（用通用模板）'}</button>
-        </div></div>`;
+        </div></div>
+      <div class="card"><div class="card-title">${isAnth() ? '点子' : '分集梗概'}的声明字段
+        <span class="grow"></span><button class="btn-secondary" onclick="synCheck()">检查</button></div>
+        <div class="muted" style="margin-bottom:8px">每集写「开场状态 / 出场角色 / 道具 / 场景 / 专有名词」，写镜头稿时程序只带这些名字对应的圣经条目。旧梗概没写的：复制补字段提示词给网页 AI，把它的回复粘贴回来，先「预览」看改哪几集，再「合并」（梗概先备份到 _history/）。</div>
+        <div id="syn-check" class="muted">点「检查」</div>
+        <div class="row" style="margin-top:8px"><button class="btn-secondary" onclick="copyBackfill()">📋 复制补字段提示词</button></div>
+        <textarea id="bf-text" class="big" style="min-height:80px;margin-top:8px" placeholder="把 AI 的回复粘贴到这里"></textarea>
+        <div class="row" style="margin-top:6px"><button class="btn-secondary" onclick="applyBackfill(true)">预览</button>
+          <button class="btn-primary" onclick="applyBackfill(false)">合并进梗概</button><span class="muted" id="bf-msg"></span></div></div>`;
   } else if (TAB === 'cards') {
     const scenes = DATA.scenes || [];
     const missing = [...DATA.characters, ...DATA.items, ...scenes].filter(x => !x.images.length).length;
@@ -316,6 +324,29 @@ function renderTab() {
         <td>${e.project.exists ? `<a href="/?project=${encodeURIComponent(e.project.id)}" onclick="event.stopPropagation()">打开项目 ↗</a>` : ''}</td></tr>`).join('')}
       </table></div>`;
   }
+}
+async function synCheck() {
+  try {
+    const r = await api(`/api/series/${encodeURIComponent(SNAME)}/synopsis/check`);
+    $('syn-check').innerHTML = report({ errors: r.errors, warnings: r.warnings, tips: [] })
+      + `<div class="muted">缺声明字段的集：${r.missing_decl.length ? r.missing_decl.join('、') : '无'}</div>`;
+  } catch (e) { $('syn-check').textContent = '❌ ' + e.message; }
+}
+async function copyBackfill() {
+  try {
+    const r = await api(`/api/series/${encodeURIComponent(SNAME)}/synopsis/backfill-prompt`, { method: 'POST', body: {} });
+    if (!r.prompt) return toast('所有集都写了声明字段');
+    await navigator.clipboard.writeText(r.prompt); toast(`📋 已复制补字段提示词（${r.chars} 字）`, 3000);
+  } catch (e) { toast('❌ ' + e.message); }
+}
+async function applyBackfill(dry) {
+  $('bf-msg').textContent = dry ? '预览中…' : '合并中…';
+  try {
+    const r = await api(`/api/series/${encodeURIComponent(SNAME)}/synopsis/backfill-apply`, { method: 'POST', body: { text: $('bf-text').value, dry_run: dry } });
+    const ch = Object.entries(r.changed).map(([f, eps]) => `${f}：第 ${eps.join('、')} 集`).join('；') || '没有要改的集';
+    $('bf-msg').textContent = (dry ? '会改：' : '✅ 已合并：') + ch;
+    if (!dry) synCheck();
+  } catch (e) { $('bf-msg').textContent = '❌ ' + e.message; }
 }
 async function editFile(kind) {
   fileKind = kind;
@@ -533,12 +564,13 @@ async function renderEpisode() {
     <div class="wb"><div class="side card"><div class="card-title">本集梗概</div><div class="syn">${esc(e.synopsis || '分集梗概里没有这一集')}</div></div>
     <div>
       <div class="card step"><div class="card-title">① 镜头稿<span class="st chip ${e.expansion ? 'ok' : ''}">${e.expansion ? '已保存' : '未写'}</span></div>
-        <div class="muted" style="margin-bottom:8px">点「复制提示词」贴给任意网页版 AI（已带上格式要求、整本圣经、本卷概要、上一集定稿、本集和下一集梗概），它直接写出这一集的镜头稿；把代码块粘贴回来保存，自动检查。
+        <div class="muted" style="margin-bottom:8px">点「复制提示词」贴给任意网页版 AI（已带上格式要求、按本集梗概声明裁剪的圣经、本卷概要、上一集梗概和状态账本、上一集最后 3 镜、本集和下一集梗概），它直接写出这一集的镜头稿；把代码块粘贴回来保存，自动检查。
           两个框留空就是一次写全集。AI 一次写不完时可以分段：填镜号范围，复制，结果用「按镜号合并」保存。</div>
         <div class="row" style="margin-bottom:8px">
           <span class="muted">镜号</span><input id="ex-from" type="number" min="1" style="width:70px" placeholder="从"><span class="muted">–</span><input id="ex-to" type="number" min="1" style="width:70px" placeholder="到">
           <button class="btn-primary" onclick="copyPrompt('draft')">📋 复制提示词</button>
           <button class="btn-secondary" onclick="$('ex-edit').classList.toggle('hidden')">${e.expansion ? '✏️ 修改 / 重新粘贴' : '📥 粘贴镜头稿'}</button><span class="muted" id="ex-msg"></span></div>
+        ${ctxBox()}
         <div id="ex-edit" class="${e.expansion ? 'hidden' : ''}"><textarea id="ex-text" class="huge" placeholder="把 AI 写的镜头稿粘贴到这里">${esc(e.expansion)}</textarea>
           <div class="row" style="margin-top:8px"><button class="btn-primary" onclick="saveExpansion('replace')">保存并检查（整份替换）</button>
             <button class="btn-secondary" onclick="saveExpansion('merge')">按镜号合并（分段写时用）</button></div></div>
@@ -577,6 +609,7 @@ function renderAnthEpisode() {
           <button class="btn-secondary" onclick="generateDraft()">⚡ 一键生成（Agnes）</button>
           <button class="btn-secondary" onclick="$('ex-edit').classList.toggle('hidden')">${e.expansion ? '✏️ 修改 / 重新粘贴' : '📥 粘贴镜头稿'}</button>
           <span class="muted" id="ex-msg"></span></div>
+        ${ctxBox()}
         <div id="gen-log"></div>
         <div id="ex-edit" class="${e.expansion ? 'hidden' : ''}"><textarea id="ex-text" class="huge" placeholder="把 AI 写的镜头稿粘贴到这里">${esc(e.expansion)}</textarea>
           <div class="row" style="margin-top:8px"><button class="btn-primary" onclick="saveExpansion('replace')">保存并检查</button></div></div>
@@ -608,19 +641,59 @@ async function generateDraft() {
 }
 function watchDraft(id) { pollJob(id, $('gen-log'), () => renderEpisode()); }
 
+// ===================== 提示词上下文：带了哪些圣经条目、各多少字，可以手动勾选增删（任务阶段 1） =====================
+let CTX = { mode: 'lean', include: new Set(), exclude: new Set(), last: null };
+function ctxBox() {
+  return `<details id="ctx-box" style="margin:6px 0 8px" ontoggle="if(this.open) loadCtx()"><summary class="muted">🧩 提示词带了哪些圣经条目（可勾选增删）</summary>
+    <div class="row" style="margin:6px 0"><span class="muted">组装方式</span>
+      <select id="ctx-mode" onchange="CTX.mode=this.value; loadCtx()">
+        <option value="lean" ${CTX.mode === 'lean' ? 'selected' : ''}>按梗概声明裁剪（默认）</option>
+        <option value="full" ${CTX.mode === 'full' ? 'selected' : ''}>整本圣经（旧方式，A/B 用）</option></select>
+      <span class="grow"></span><button class="btn-secondary" style="padding:3px 10px" onclick="CTX.include.clear(); CTX.exclude.clear(); loadCtx()">恢复默认</button></div>
+    <div id="ctx-body" class="muted">加载中…</div></details>`;
+}
+function ctxBody(extra) {
+  const body = { mode: CTX.mode, include: [...CTX.include], exclude: [...CTX.exclude], ...(extra || {}) };
+  return body;
+}
+async function loadCtx() {
+  const box = $('ctx-body'); if (!box) return;
+  try {
+    const r = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/prompt`, { method: 'POST', body: ctxBody({ stage: 'draft' }) });
+    CTX.last = r;
+    const segs = r.segments.map(s => `${esc(s.name)} ${s.chars}`).join(' · ');
+    const warn = (r.warnings || []).map(w => `<div style="color:#b45309">⚠️ ${esc(w)}</div>`).join('');
+    if (!r.context) { box.innerHTML = `<div>共 <b>${r.chars}</b> 字：${segs}</div>${warn}`; return; }
+    const auto = new Set(r.context.auto_include || []);
+    const groups = {};
+    r.context.entries.forEach(e => (groups[e.layer_name] = groups[e.layer_name] || []).push(e));
+    const row = e => `<label style="display:inline-flex;gap:4px;margin:2px 10px 2px 0;white-space:nowrap" title="${esc(e.where.join('；'))}">
+        <input type="checkbox" ${e.kept ? 'checked' : ''} onchange="ctxToggle('${esc(e.key).replace(/'/g, "\\'")}', this.checked, ${e.default})">
+        ${esc(e.key)} <span class="muted">${e.chars}</span>${auto.has(e.key) ? ' <span class="chip warn" title="上次镜头稿用到了它，自动补带">补</span>' : ''}</label>`;
+    box.innerHTML = `<div>共 <b>${r.chars}</b> 字：${segs}</div>${warn}
+      ${Object.entries(groups).map(([k, es]) => `<div style="margin-top:6px"><b>${esc(k)}</b>（带 ${es.filter(e => e.kept).length}/${es.length}）<div>${es.map(row).join('')}</div></div>`).join('')}
+      ${(r.context.log || []).length ? `<div class="muted" style="margin-top:6px">自动补带记录：${r.context.log.map(l => `${esc(l.at)} ${esc(l.source)} +${esc(l.added.join('、'))}`).join('；')}</div>` : ''}`;
+  } catch (e) { box.textContent = '❌ ' + e.message; }
+}
+function ctxToggle(key, on, dflt) {
+  CTX.include.delete(key); CTX.exclude.delete(key);
+  if (on && !dflt) CTX.include.add(key);
+  if (!on && dflt) CTX.exclude.add(key);
+  loadCtx();
+}
 async function copyPrompt(stage) {
-  const body = { stage };
+  const body = ctxBody({ stage });
   if ($('ex-from') && $('ex-from').value && $('ex-to').value) { body.from = +$('ex-from').value; body.to = +$('ex-to').value; }
   try {
     const r = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/prompt`, { method: 'POST', body });
     await navigator.clipboard.writeText(r.prompt);
-    toast(`📋 已复制提示词（${r.chars} 字），贴给网页版 AI`, 3000);
+    toast(`📋 已复制提示词（${r.chars} 字${r.mode === 'full' ? '，整本圣经' : ''}），贴给网页版 AI` + ((r.warnings || []).length ? '\n⚠️ ' + r.warnings.join('\n⚠️ ') : ''), 4000);
   } catch (e) { toast('❌ ' + e.message, 4000); }
 }
 async function saveExpansion(mode) {
   $('ex-msg').textContent = '保存并检查中…';
-  try { await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/expansion`, { method: 'PUT', body: { text: $('ex-text').value, mode } });
-    toast('✅ 已保存并检查'); renderEpisode(); } catch (e) { $('ex-msg').textContent = '❌ ' + e.message; }
+  try { const r = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/expansion`, { method: 'PUT', body: { text: $('ex-text').value, mode } });
+    toast('✅ 已保存并检查' + ((r.context_added || []).length ? `\n🧩 镜头稿用了提示词里没带的圣经条目：${r.context_added.join('、')}，下次复制提示词会自动带上` : ''), 5000); renderEpisode(); } catch (e) { $('ex-msg').textContent = '❌ ' + e.message; }
 }
 async function convertEp() {
   $('cv-log').innerHTML = '<div class="log">转换中…</div>';
