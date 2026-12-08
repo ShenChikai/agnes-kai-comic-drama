@@ -187,13 +187,13 @@ def layer_section(d: pathlib.Path, cfg: dict, name: str, ep: int) -> str:
     raise PB.PromptError(f"提示词谱里找不到「{name}」（一级标题要含「{name}」）")
 
 
-def rules_for(d: pathlib.Path, cfg: dict, layer: str, lean: bool, ep: int) -> str:
+def rules_for(d: pathlib.Path, cfg: dict, layer: str, lean: bool, ep: int, model: str = "") -> str:
     t = PB.template_path(d, S.is_anthology(cfg)).read_text(encoding="utf-8")
     hero = (cfg.get("os_only") or ["主角"])[0]
     t = t.replace("【主角】", hero)
     for block in re.split(r"(?m)^(?=# )", t):
         if "镜头稿" in block.split("\n", 1)[0]:
-            return "【规则】\n" + PB.render_template(block, lean, layer).replace("【N】", str(ep)).strip()
+            return "【规则】\n" + PB.render_template(block, lean, layer, model or PB.video_model(cfg)).replace("【N】", str(ep)).strip()
     return ""
 
 
