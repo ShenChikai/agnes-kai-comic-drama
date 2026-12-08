@@ -60,6 +60,109 @@ def register(app, ctx: dict):
                 print(f"❌ {ex}", flush=True)
         start_job_thread(job_id, _run)
 
+    # ---------------- 镜头板（任务阶段 7）：每镜一行，镜头稿 / 构图预览 / 分镜图 / 视频 的状态和过期原因 ----------------
+    PUBLIC_DIR = ctx["PUBLIC_DIR"]
+
+    @app.route("/board.html")
+    def board_page():
+        from flask import Response
+        resp = Response((PUBLIC_DIR / "board.html").read_bytes(), mimetype="text/html; charset=utf-8")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    def script_drift(p: pathlib.Path) -> tuple[dict, list]:
+        """系列项目：按现在的镜头稿和圣经重新 build_script（不写盘），和项目里的 script.json 逐镜比；返回 ({镜号: 变了的字段}, 整集原因)。"""
+        meta = C.meta_of(p)
+        if not meta.get("series") or not meta.get("episode"):
+            return {}, []
+        try:
+            import series as S
+            import deps
+            d = S.REPO / "output" / meta["series"]
+            e = S.Episode(d, int(meta["episode"]))
+            new = S.build_script(e)
+        except BaseException as ex:  # 圣经体检不过、镜头稿解析不了时 Episode 会 SystemExit
+            return {}, [f"镜头稿或圣经读不了：{ex}"]
+        old = {s["id"]: s for s in (load_script(p) or {}).get("scenes", [])}
+        keys = {"keyframe": "keyframe", "motion": "motion", "lines": "台词", "camera": "机位", "seconds": "秒数",
+                "visual": "视觉", "characters": "出场", "items": "道具", "expression": "表情", "link": "承接"}
+        out = {}
+        for s in new["scenes"]:
+            o = old.get(s["id"])
+            # 旧 script.json 没有的字段（比如 2026-12-09 才加的 link）不算改动，免得整集都标待转换
+            ch = ["新镜头"] if not o else [v for k, v in keys.items() if (k in o or s.get(k)) and k != "link" and o.get(k) != s.get(k)]
+            if o and "link" in o and o.get("link") != s.get("link"):
+                ch.append("承接")
+            if ch:
+                out[s["id"]] = ch
+        whole = (deps.series_report(d).get(int(meta["episode"])) or {}).get("reasons", [])
+        return out, whole
+
+    @app.route("/api/projects/<pid>/board", methods=["GET"])
+    def board(pid):
+        p = validate_project(pid)
+        if not p:
+            return jsonify({"error": "项目不存在"}), 404
+        script = load_script(p) or {}
+        meta, si = style_info_of(p)
+        st = generator.stale_report(p, script, si)
+        sb_man = C.load_json(p / "storyboard" / "manifest.json")
+        drift, whole = script_drift(p)
+        running = [j["id"] for j in jobs.values() if j.get("status") in ("pending", "running")
+                   and (j.get("project_id") == pid or j.get("current_project") == pid)]
+
+        def busy(sid, kinds):
+            return any(f"_{k}_{sid}_" in j or j.endswith(f"_{k}_{sid}") or f"_{k}{sid}_" in j for j in running for k in kinds)
+
+        def batch(kind):
+            return any(f"_{kind}_all_" in j for j in running) or any(j.endswith("_batch") for j in running)
+
+        rows = []
+        for s in script.get("scenes", []):
+            sid = s["id"]
+            ent = sb_man.get(sid) or {}
+            has_sb = (p / "storyboard" / f"{sid}.png").exists()
+            has_vid = (p / "videos" / f"{sid}.mp4").exists()
+
+            def state(kind, has, hard, soft, err=""):
+                if busy(sid, ["sb", "chain", "grid"] if kind == "sb" else ["vid"]) or (not has and batch("sb" if kind == "sb" else "vid")):
+                    return {"state": "生成中"}
+                if kind == "sb" and sid in st["locked"]:
+                    return {"state": "锁定"}
+                if not has:
+                    return {"state": "失败", "reason": err} if err else {"state": "无"}
+                if sid in hard:
+                    return {"state": "过期", "reason": hard[sid]}
+                if sid in soft:
+                    return {"state": "软过期", "reason": soft[sid]}
+                return {"state": "最新"}
+            g = C.grid_state(p, sid)
+            ch = g.get("chosen") or {}
+            rows.append({
+                "id": sid, "location": s.get("location", ""), "link": s.get("link", ""), "seconds": s.get("seconds"),
+                "model": s.get("video_model") or meta.get("video_model") or "agnes",
+                "script": {"state": "待转换", "reason": "、".join(drift[sid]) + " 改了"} if sid in drift else {"state": "最新"},
+                "grid": {"state": "已选" if ch else ("有宫格" if g.get("grids") else "无"),
+                         "reason": f"{ch.get('grid', '')} 第 {ch.get('cell')} 格（{'自动' if ch.get('source') == 'auto' else '手动'}）" if ch else ""},
+                "storyboard": state("sb", has_sb, st["storyboard"], st["soft"]["storyboard"], ent.get("error", "")),
+                "video": state("vid", has_vid, st["video"], st["soft"]["video"]),
+                "thumb": f"/api/project-files/{pid}/storyboard/{sid}.png?v={int((p / 'storyboard' / f'{sid}.png').stat().st_mtime)}" if has_sb else "",
+            })
+        return jsonify({"rows": rows, "episode_reasons": whole, "series": meta.get("series"), "episode": meta.get("episode"),
+                        "title": meta.get("theme", pid)})
+
+    @app.route("/api/projects/<pid>/stale/adopt", methods=["POST"])
+    def stale_adopt(pid):
+        """body.accept=false（默认）：给现在没过期的旧记录补分项指纹（不重出）；accept=true：把软过期的按现在的输入接受（批量忽略）。"""
+        p = validate_project(pid)
+        if not p:
+            return jsonify({"error": "项目不存在"}), 404
+        body = request.get_json(force=True, silent=True) or {}
+        _, si = style_info_of(p)
+        with project_image_lock(pid):
+            done = generator.adopt_parts(p, load_script(p) or {}, si, body.get("sids") or None, bool(body.get("accept")))
+        return jsonify(done)
+
     # ---------------- 画面推演开关、锁定 ----------------
     @app.route("/api/projects/<pid>/continuity", methods=["GET", "PUT"])
     def continuity_mode(pid):

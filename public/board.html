@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>镜头板</title>
+<link rel="stylesheet" href="/theme.css">
+<style>
+  /* 镜头板（任务阶段 7）：每镜一行，镜头稿 / 构图预览 / 分镜图 / 视频 的状态和过期原因，点格子单独重出。不做自由拖拽的节点画布。 */
+  body { margin: 0; padding: 16px 20px; font-size: 14px; }
+  h1 { font-size: 18px; margin: 0 0 6px; }
+  .bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0 12px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid rgba(128,128,128,.25); padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { font-weight: 600; font-size: 13px; }
+  td.cell { cursor: pointer; min-width: 150px; }
+  td.cell:hover { background: rgba(128,128,128,.12); }
+  .st { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; border: 1px solid; }
+  .s-最新 { color: #3fb950; border-color: #3fb950; } .s-软过期 { color: #8b949e; border-color: #8b949e; }
+  .s-过期, .s-待转换, .s-失败 { color: #e5534b; border-color: #e5534b; } .s-生成中 { color: #d29922; border-color: #d29922; }
+  .s-无 { color: #8b949e; border-color: transparent; } .s-锁定, .s-已选, .s-有宫格 { color: #58a6ff; border-color: #58a6ff; }
+  .why { font-size: 12px; color: #8b949e; margin-top: 2px; max-width: 280px; }
+  img.th { width: 96px; border-radius: 4px; }
+  .note { font-size: 13px; color: #8b949e; }
+  .warn { color: #e5534b; font-size: 13px; margin: 4px 0; }
+</style>
+</head>
+<body>
+<h1 id="title">镜头板</h1>
+<div class="note">每镜一行。<b>过期</b>（红）= 内容变了要重出；<b>软过期</b>（灰）= 只是上一镜画面变了、或只是提示词模板措辞变了，默认不催；<b>锁定</b> = 接受当前画面。点状态格子单独重出这一项（出图约 10 秒，视频要排队）。</div>
+<div id="ep-warn"></div>
+<div class="bar">
+  <a class="btn-secondary" id="back" href="/">← 回项目页</a>
+  <button class="btn-secondary" onclick="load()">刷新</button>
+  <button class="btn-secondary" onclick="adopt(false)" title="旧的分镜和视频记录没有分项指纹，过期时说不出原因。给现在没过期的记录补上（不重出、不花钱），以后过期就能报出是哪一项变了，模板措辞改了也只算软过期">📝 给旧记录补分项指纹</button>
+  <button class="btn-secondary" onclick="adopt(true)" title="把所有软过期（模板措辞、衔接）按现在的输入接受下来，不重出">🙈 忽略全部软过期</button>
+  <button class="btn-secondary" onclick="redoSoft()">🔁 重出全部软过期的分镜</button>
+</div>
+<table id="t"></table>
+<script>
+const PID = new URLSearchParams(location.search).get('project');
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let DATA = null;
+async function api(path, opts = {}) {
+  const r = await fetch(path, { method: opts.method || 'GET', headers: { 'Content-Type': 'application/json' }, body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+const chip = x => `<span class="st s-${esc(x.state)}">${esc(x.state)}</span>${x.reason ? `<div class="why">${esc(x.reason)}</div>` : ''}`;
+async function load() {
+  if (!PID) { $('t').innerHTML = '<tr><td>地址里要带 ?project=项目ID</td></tr>'; return; }
+  $('back').href = '/?project=' + encodeURIComponent(PID);
+  try { DATA = await api(`/api/projects/${encodeURIComponent(PID)}/board`); } catch (e) { $('t').innerHTML = `<tr><td>❌ ${esc(e.message)}</td></tr>`; return; }
+  $('title').textContent = '镜头板 · ' + (DATA.title || PID);
+  document.title = '镜头板 · ' + (DATA.title || PID);
+  $('ep-warn').innerHTML = (DATA.episode_reasons || []).length
+    ? `<div class="warn">⚠️ 这一集要重新转换（剧集页「转换」）：${esc(DATA.episode_reasons.join('；'))}</div>` : '';
+  $('t').innerHTML = `<tr><th>镜</th><th>分镜</th><th>镜头稿</th><th>构图预览</th><th>分镜图</th><th>视频</th></tr>` +
+    DATA.rows.map(r => `<tr>
+      <td><b>${esc(r.id)}</b><div class="why">${esc(r.location)}<br>${esc((r.link || '').split('|')[0])} · ${esc(r.seconds)} 秒 · ${esc(r.model)}</div></td>
+      <td>${r.thumb ? `<img class="th" src="${r.thumb}">` : ''}</td>
+      <td class="cell" onclick="toScript()">${chip(r.script)}</td>
+      <td class="cell" onclick="grid('${r.id}')">${chip(r.grid)}</td>
+      <td class="cell" onclick="redo('${r.id}','storyboard')">${chip(r.storyboard)}</td>
+      <td class="cell" onclick="redo('${r.id}','videos')">${chip(r.video)}</td></tr>`).join('');
+  if (DATA.rows.some(r => r.storyboard.state === '生成中' || r.video.state === '生成中')) setTimeout(load, 5000);
+}
+function toScript() {
+  if (DATA.series) location.href = `/series.html?s=${encodeURIComponent(DATA.series)}&ep=${DATA.episode}`;
+}
+async function grid(sid) {
+  if (!confirm(`给 ${sid} 出一张 2×2 构图预览？一次出图（约 10 秒），出完自动打分选格子；挑格子到项目页「🔲 构图预览」。`)) return;
+  try { await api(`/api/projects/${encodeURIComponent(PID)}/storyboard/${sid}/grid`, { method: 'POST', body: { n: 4 } }); setTimeout(load, 800); }
+  catch (e) { alert('❌ ' + e.message); }
+}
+async function redo(sid, kind) {
+  const what = kind === 'storyboard' ? '分镜图（约 10 秒，旧图会被替换）' : '视频（要排队，旧视频成功后才替换）';
+  if (!confirm(`重出 ${sid} 的${what}？`)) return;
+  try { await api(`/api/projects/${encodeURIComponent(PID)}/${kind}/${sid}/generate`, { method: 'POST' }); setTimeout(load, 800); }
+  catch (e) { alert('❌ ' + e.message); }
+}
+async function adopt(accept) {
+  if (accept && !confirm('把所有软过期按现在的输入接受下来（不重出）？')) return;
+  try { const r = await api(`/api/projects/${encodeURIComponent(PID)}/stale/adopt`, { method: 'POST', body: { accept } });
+    alert(`已处理：分镜 ${r.storyboard.length} 张、视频 ${r.video.length} 条`); load(); }
+  catch (e) { alert('❌ ' + e.message); }
+}
+async function redoSoft() {
+  const ids = DATA.rows.filter(r => r.storyboard.state === '软过期').map(r => r.id);
+  if (!ids.length) return alert('没有软过期的分镜');
+  if (!confirm(`逐镜重出 ${ids.join('、')} 的分镜（${ids.length} 张，每张约 10 秒）？`)) return;
+  for (const sid of ids) {
+    try { await api(`/api/projects/${encodeURIComponent(PID)}/storyboard/${sid}/generate`, { method: 'POST' }); } catch (e) { alert(`❌ ${sid}：${e.message}`); break; }
+  }
+  setTimeout(load, 800);
+}
+load();
+</script>
+</body>
+</html>
