@@ -1506,7 +1506,7 @@ async function refreshProduction() {
 
   const timeline = document.getElementById('timeline');
   const projUrl = `${API}/api/project-files/${currentProject}/`;
-  timeline.innerHTML = '<div id="stale-banner"></div>' + (script.scenes || []).map((s, i) => {
+  timeline.innerHTML = '<div id="cont-bar"></div><div id="stale-banner"></div>' + (script.scenes || []).map((s, i) => {
     const sbInfo = sbManifest[s.id] || {};
     const sbImg = sbInfo.path ? `${projUrl}storyboard/${s.id}.png` : '';
     const vidUrl = `${projUrl}videos/${s.id}.mp4`;
@@ -1532,6 +1532,10 @@ async function refreshProduction() {
             <button class="btn-secondary btn-small" onclick="refineScene('${s.id}', 'body')" title="一遍：按脸推出身体框，放大后用角色设定图重画，补衣服、道具和轮廓，再羽化贴回。不看脸大小，点了就做；原图自动备份，可还原">✨ 一遍·身体</button>
             <button class="btn-secondary btn-small" onclick="refineScene('${s.id}', 'face')" title="二遍：裁头部放大，用角色特写图重画，补五官和眼神，再羽化贴回。可以在一遍之后再点；原图自动备份，可还原">✨ 二遍·面部</button>
             ${(sbInfo.refine && (sbInfo.refine.passes || []).length) ? `<button class="btn-secondary btn-small" onclick="restoreRefine('${s.id}')" title="还原成清晰化之前的原图">↩ 还原原图</button>` : ''}
+            <button class="btn-secondary btn-small" onclick="openGrid('${s.id}')" title="一次出图画成 2×2 或 3×3 宫格，每格一种机位/构图方案；挑一格当正式分镜的构图参考">🔲 构图预览${sbInfo.grid ? '·已选' : ''}</button>
+            <button class="btn-secondary btn-small" onclick="openDerive('${s.id}')" title="拿这一镜的分镜图当参考，写「N 秒后/前、换到什么机位」，推演出一张新图，可以设为某一镜的分镜">🔮 推演</button>
+            <button class="btn-secondary btn-small" onclick="toggleLock('${s.id}', ${sbInfo.locked ? 'false' : 'true'})" title="锁定：接受当前画面，上游变了也不提示过期">${sbInfo.locked ? '🔓 解锁' : '🔒 锁定'}</button>
+            <button class="btn-secondary btn-small" id="chain-${s.id}" style="display:none" onclick="chainFrom('${s.id}')" title="从这一镜往后顺推重出到场景结束：一镜出完再出下一镜，下一镜挂上一镜的新图">⏩ 顺推</button>
             <button class="btn-secondary btn-small" onclick="generateVideoScene('${s.id}')">📹 视频</button>
             <button class="btn-secondary btn-small" onclick="previewPrompt('${s.id}', 'storyboard')" title="看这一镜出分镜图时实际发出去的提示词和参考图（不出图、不花钱）">🔍 分镜提示词</button>
             <button class="btn-secondary btn-small" onclick="previewPrompt('${s.id}', 'video')" title="看这一镜出视频时实际发出去的提示词、第一帧和参考音（不出片、不花钱）">🔍 视频提示词</button>
@@ -1556,20 +1560,23 @@ async function refreshProduction() {
   checkFinal();
   loadVideoModes();
   loadStale();
+  loadContinuity();
 }
 
 // ---- 过期检查：已出的分镜/视频和现在的提示词、参考图对不上（圣经、画风、卡片、展开稿改过） ----
 async function loadStale() {
   let st;
   try { st = await api(`/api/projects/${currentProject}/stale`); } catch (e) { return; }
-  const sb = st.storyboard || {}, vid = st.video || {};
+  const sb = st.storyboard || {}, vid = st.video || {}, soft = (st.soft || {}).storyboard || {}, locked = new Set(st.locked || []);
   (script.scenes || []).forEach(s => {
     const el = document.getElementById(`stale-${s.id}`);
     if (!el) return;
     const tags = [];
-    if (sb[s.id]) tags.push(`⚠️ 分镜已过期：${sb[s.id]}`);
-    if (vid[s.id]) tags.push(`⚠️ 视频已过期：${vid[s.id]}`);
-    el.textContent = tags.join('　');
+    if (sb[s.id]) tags.push(`⚠️ 分镜已过期：${esc(sb[s.id])}`);
+    if (soft[s.id]) tags.push(`<span style="color:#8b949e">🔗 ${esc(soft[s.id])}</span>`);
+    if (locked.has(s.id)) tags.push(`<span style="color:#8b949e">🔒 已锁定</span>`);
+    if (vid[s.id]) tags.push(`⚠️ 视频已过期：${esc(vid[s.id])}`);
+    el.innerHTML = tags.join('　');
   });
   const nSb = Object.keys(sb).length, nVid = Object.keys(vid).length;
   const banner = document.getElementById('stale-banner');
@@ -1578,6 +1585,103 @@ async function loadStale() {
          ⚠️ ${nSb} 张分镜、${nVid} 条视频和现在的提示词或参考图对不上（圣经、画风、角色卡或展开稿改过），要重出：
          ${[...new Set([...Object.keys(sb), ...Object.keys(vid)])].sort().join('、')}。点镜头的「🔍」按钮可以对比新旧提示词。</div>`
     : '';
+}
+
+// ---- 画面推演（任务阶段 4）：挂上一镜画面、宫格构图预览、推演、锁定、顺推 ----
+function showToast(msg) {  // 页面没有通用提示条：右下角短暂显示
+  let el = document.getElementById('mini-toast');
+  if (!el) { el = document.createElement('div'); el.id = 'mini-toast';
+    el.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:1000;background:#21262d;color:#e6edf3;padding:8px 14px;border-radius:6px;font-size:13px;max-width:420px';
+    document.body.appendChild(el); }
+  el.textContent = msg; el.style.display = ''; clearTimeout(el._t); el._t = setTimeout(() => el.style.display = 'none', 4000);
+}
+async function loadContinuity() {
+  const bar = document.getElementById('cont-bar'); if (!bar) return;
+  let c; try { c = await api(`/api/projects/${currentProject}/continuity`); } catch (e) { return; }
+  bar.innerHTML = `<div style="font-size:13px;margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <span>🔗 画面推演：</span>
+    <select onchange="setContinuity(this.value)">
+      <option value="off" ${c.mode === 'off' ? 'selected' : ''}>关（每镜独立出图）</option>
+      <option value="storyboard" ${c.mode === 'storyboard' ? 'selected' : ''}>挂上一镜分镜图</option>
+      <option value="video" ${c.mode === 'video' ? 'selected' : ''}>上一镜视频出了就挂它的最后一帧</option></select>
+    <span style="color:#8b949e">只对 link 是动作/反应/视线、和上一镜同一地点的镜头生效${c.has_link ? '' : '（这个项目的剧本里没有 link，重新转换一次才有）'}；上一镜重出了，下一镜标「衔接过期」，不催重出。</span></div>`;
+  (script.scenes || []).forEach((s, i) => {
+    const b = document.getElementById(`chain-${s.id}`);
+    const nx = (script.scenes || [])[i + 1];
+    if (b) b.style.display = (c.mode !== 'off' && nx && /^(动作|反应|视线)/.test(nx.link || '')) ? '' : 'none';
+  });
+}
+async function setContinuity(mode) {
+  try { await api(`/api/projects/${currentProject}/continuity`, { method: 'PUT', body: ({ mode }) }); loadContinuity(); loadStale(); }
+  catch (e) { showToast('❌ ' + e.message); }
+}
+async function toggleLock(sid, locked) {
+  try { await api(`/api/projects/${currentProject}/storyboard/${sid}/lock`, { method: 'POST', body: ({ locked }) }); refreshProduction(); }
+  catch (e) { showToast('❌ ' + e.message); }
+}
+async function chainFrom(sid) {
+  if (!confirm(`从 ${sid} 往后顺推重出到这个场景结束？每镜出一张分镜图（一张约 10 秒），旧图会被替换。`)) return;
+  try { const r = await api(`/api/projects/${currentProject}/storyboard/${sid}/chain`, { method: 'POST', body: ({ mode: 'scene' }) });
+    showToast(`⏩ 顺推：${r.ids.join(' → ')}`); pollJobThen(r.job_id, refreshProduction); } catch (e) { showToast('❌ ' + e.message); }
+}
+async function pollJobThen(id, done) {
+  const tick = async () => {
+    const j = await api('/api/jobs/' + id).catch(() => null); if (!j) return;
+    if (j.status === 'running' || j.status === 'pending') return setTimeout(tick, 3000);
+    showToast(j.status === 'done' ? '✅ 完成' : '❌ 失败：' + ((j.logs || []).slice(-1)[0] || '')); done && done();
+  };
+  tick();
+}
+function dynModal(html) {
+  let m = document.getElementById('dyn-modal');
+  if (!m) { m = document.createElement('div'); m.id = 'dyn-modal';
+    m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:999;display:flex;align-items:center;justify-content:center';
+    m.onclick = e => { if (e.target === m) m.remove(); }; document.body.appendChild(m); }
+  m.innerHTML = `<div style="background:var(--bg-card,#161b22);color:inherit;max-width:1100px;width:92%;max-height:88vh;overflow:auto;padding:16px;border-radius:8px">${html}</div>`;
+}
+async function openGrid(sid) {
+  let g; try { g = await api(`/api/projects/${currentProject}/storyboard/${sid}/grid`); } catch (e) { return showToast('❌ ' + e.message); }
+  const ch = g.chosen || {};
+  dynModal(`<h3 style="margin:0 0 8px">${sid} · 构图预览</h3>
+    <div style="font-size:13px;color:#8b949e;margin-bottom:8px">一次出图（约 10 秒）画成宫格，每格是同一瞬间的不同机位/景别/构图。点一格选中，再点「🖼️ 分镜」出正式图：选中的格子作为构图参考挂上（只参考机位、构图、站位和朝向）。选中的格子换了，正式分镜算过期。</div>
+    <div style="display:flex;gap:8px;margin-bottom:10px"><button class="btn-primary btn-small" onclick="makeGrid('${sid}',4)">出 2×2（比方案）</button>
+      <button class="btn-secondary btn-small" onclick="makeGrid('${sid}',9)">出 3×3（新场景比机位）</button>
+      ${ch.grid ? `<button class="btn-secondary btn-small" onclick="chooseCell('${sid}',null,null)">不用构图格子</button>` : ''}<span id="grid-msg" style="font-size:13px"></span></div>
+    ${(g.grids || []).map(x => `<div style="margin-bottom:12px"><div style="font-size:12px;color:#8b949e">${esc(x.at)} · ${x.n === 4 ? '2×2' : '3×3'} · ${x.split === 'lines' ? '按分隔线切' : '均分'}</div>
+      <div style="display:grid;grid-template-columns:repeat(${x.n === 4 ? 2 : 3},1fr);gap:6px;max-width:${x.n === 4 ? 640 : 900}px">
+      ${x.cells.map((u, k) => `<img src="${u}" onclick="chooseCell('${sid}','${x.name}',${k + 1})" style="width:100%;cursor:pointer;border:3px solid ${ch.grid === x.name && ch.cell === k + 1 ? '#3fb950' : 'transparent'}">`).join('')}</div></div>`).join('') || '<div style="color:#8b949e">还没出过</div>'}`);
+}
+async function makeGrid(sid, n) {
+  try { const r = await api(`/api/projects/${currentProject}/storyboard/${sid}/grid`, { method: 'POST', body: ({ n }) });
+    document.getElementById('grid-msg').textContent = '出图中…'; pollJobThen(r.job_id, () => openGrid(sid)); } catch (e) { showToast('❌ ' + e.message); }
+}
+async function chooseCell(sid, grid, cell) {
+  try { await api(`/api/projects/${currentProject}/storyboard/${sid}/grid/choose`, { method: 'POST', body: ({ grid, cell }) });
+    openGrid(sid); loadStale(); } catch (e) { showToast('❌ ' + e.message); }
+}
+async function openDerive(sid) {
+  let d; try { d = await api(`/api/projects/${currentProject}/storyboard/derive`); } catch (e) { d = { items: [] }; }
+  const opts = (script.scenes || []).map(s => `<option value="${s.id}">${s.id}</option>`).join('');
+  dynModal(`<h3 style="margin:0 0 8px">🔮 推演：从 ${sid} 的分镜图出发</h3>
+    <div style="font-size:13px;color:#8b949e;margin-bottom:8px">写「几秒后/前、换到什么机位、发生了什么」，例如「3 秒后，切到周拾身后的过肩机位，铁头在画面右侧扑过来」。新图保持场景、光线、服装和站位连续，机位按你写的换。一次出图约 10 秒。</div>
+    <textarea id="dv-text" style="width:100%;min-height:60px"></textarea>
+    <div style="display:flex;gap:8px;align-items:center;margin:6px 0 12px;font-size:13px">画成哪一镜（可选，挂这一镜的角色卡、按它的文字画）：
+      <select id="dv-target"><option value="">不指定</option>${opts}</select>
+      <button class="btn-primary btn-small" onclick="makeDerive('${sid}')">推演</button><span id="dv-msg"></span></div>
+    ${(d.items || []).map(x => `<div style="display:inline-block;width:240px;margin:0 8px 8px 0;vertical-align:top;font-size:12px">
+      <img src="${x.url}" style="width:100%"><div>${esc(x.src)} → ${esc(x.text)}</div>
+      <div>设为 <select id="ap-${x.file}">${opts}</select> <button class="btn-secondary btn-small" onclick="applyDerive('${x.file}')">设为分镜</button></div></div>`).join('')}`);
+}
+async function makeDerive(sid) {
+  const text = document.getElementById('dv-text').value.trim(); if (!text) return showToast('先写推演说明');
+  try { const r = await api(`/api/projects/${currentProject}/storyboard/derive`, { method: 'POST', body: ({ src: sid, text, target: document.getElementById('dv-target').value || null }) });
+    document.getElementById('dv-msg').textContent = '出图中…'; pollJobThen(r.job_id, () => openDerive(sid)); } catch (e) { showToast('❌ ' + e.message); }
+}
+async function applyDerive(file) {
+  const sid = document.getElementById('ap-' + file).value;
+  if (!confirm(`把这张推演图设为 ${sid} 的分镜？旧图备份到 storyboard/_old/，${sid} 标成锁定。`)) return;
+  try { await api(`/api/projects/${currentProject}/storyboard/derive/apply`, { method: 'POST', body: ({ file, sid }) });
+    showToast(`✅ 已设为 ${sid} 的分镜`); document.getElementById('dyn-modal')?.remove(); refreshProduction(); } catch (e) { showToast('❌ ' + e.message); }
 }
 
 // ---- 提示词预览：后端用真正出图/出片的同一套函数拼，不调生成接口 ----

@@ -1004,6 +1004,67 @@ def api_generate_all_storyboard(project_id: str):
     return jsonify({"job_id": job_id, "status": "pending"})
 
 
+def storyboard_one(project_id: str, p: pathlib.Path, script: dict, scene: dict, log) -> dict:
+    """出一镜分镜（单镜接口、顺推重出共用）：等本项目的生图锁，出图、下载、写 manifest、构图相似度检查、自动清晰化。"""
+    sid = scene["id"]
+    sb_dir = p / "storyboard"
+    old_frame = sb_dir / f"{sid}.png"
+    lock = project_image_lock(project_id)
+    if lock.locked():
+        log(f"⏳ 本项目有其他生图任务在进行，排队等待...")
+    with lock:
+        log(f"🖼️ 生成场景 {sid} 的分镜帧...")
+        client, rl = get_client_and_rl()
+        meta_path = p / "meta.json"
+        meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
+        style = project_style(p, meta)
+        style_info = generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"])
+        char_manifest = load_char_manifest(p)
+
+        # 与批量生成共用：角色优先三视图（规则 7c），开了画面推演再挂上一镜画面，选过构图格子挂格子，
+        # 再挂场景卡、道具卡，合计不超过 4 张（scripts/continuity.py）
+        import continuity
+        req = continuity.storyboard_request(p, scene, style_info, script, char_manifest)
+        ref_images, missing, dropped = req["refs"], req["missing"], req["dropped"]
+        if missing:
+            # 缺参考图时直接失败，不再静默退化为文生图（否则会画出错误的角色）
+            raise RuntimeError(f"出场角色 {missing} 缺少全身立绘参考图，请先生成角色卡")
+        if dropped:
+            log(f"⚠️ 参考图超过 {generator.MAX_STORYBOARD_REFS} 张，没挂上：{dropped}")
+        if req["prev"]:
+            log(f"🔗 挂上一镜 {req['prev']['sid']} 的画面（{req['prev']['source']}）")
+
+        # 与批量生成共用同一套提示词（含 visual/blocking/负面词/角色一致性约束）
+        prompt = req["prompt"]
+
+        rl.wait()
+        img_url = client.generate_image(
+            prompt=prompt,
+            size=generator.image_size_for(project_aspect(meta)),
+            reference_images=ref_images if ref_images else None,
+            response_format="url",
+        )
+
+        # 下载：临时文件 + 校验 + 原子替换（成功后才覆盖旧分镜，失败时旧图保留）
+        sb_dir.mkdir(parents=True, exist_ok=True)
+        generator.download_image(img_url, old_frame)
+
+        # 更新 manifest（锁内重新读取，避免覆盖其他任务刚写入的记录）
+        sb_manifest = load_sb_manifest(p)
+        sb_manifest[sid] = {"path": str(old_frame), "url": img_url, "prompt": prompt,
+                            "sig": req["sig"], **continuity.manifest_extra(req)}
+        corr = continuity.layout_check(p, sid, req)
+        if corr is not None:
+            sb_manifest[sid]["layout_corr"] = corr
+            if corr < continuity.GRID_LAYOUT_MIN_CORR:
+                log(f"⚠️ 正式图和选中的构图格子对不上（相似度 {corr}），可能被参考图拽成了正面站桩，看一眼")
+        (sb_dir / "manifest.json").write_text(json.dumps(sb_manifest, ensure_ascii=False, indent=2))
+
+        # 脸太小的自动清晰化（失败只打印，不影响出图；项目 meta.json 的 auto_refine=false 可关）
+        generator.auto_refine(client, rl, sb_dir, scene, script)
+        return sb_manifest[sid]
+
+
 @app.route("/api/projects/<project_id>/storyboard/<sid>/generate", methods=["POST"])
 def api_generate_storyboard_scene(project_id: str, sid: str):
     """为某个场景生成分镜帧"""
@@ -1042,51 +1103,7 @@ def api_generate_storyboard_scene(project_id: str, sid: str):
         def log(msg):
             print(msg, flush=True)  # 经 _JobStdout 带时间戳写入 jobs[job_id]["logs"]
         try:
-            lock = project_image_lock(project_id)
-            if lock.locked():
-                log(f"⏳ 本项目有其他生图任务在进行，排队等待...")
-            with lock:
-                log(f"🖼️ 生成场景 {sid} 的分镜帧...")
-                client, rl = get_client_and_rl()
-                meta_path = p / "meta.json"
-                meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-                style = project_style(p, meta)
-                style_info = generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"])
-                char_manifest = load_char_manifest(p)
-
-                # 与批量生成共用：角色优先三视图（规则 7c），再挂本镜道具卡，合计不超过 4 张
-                ref_images, missing, n_item_refs, dropped = generator.collect_storyboard_refs(
-                    scene, char_manifest, generator.load_item_manifest(p), generator.load_scene_manifest(p))
-                if missing:
-                    # 缺参考图时直接失败，不再静默退化为文生图（否则会画出错误的角色）
-                    raise RuntimeError(f"出场角色 {missing} 缺少全身立绘参考图，请先生成角色卡")
-                if dropped:
-                    log(f"⚠️ 参考图超过 {generator.MAX_STORYBOARD_REFS} 张，没挂上：{dropped}")
-
-                # 与批量生成共用同一套提示词（含 visual/blocking/负面词/角色一致性约束）
-                prompt = generator.build_storyboard_prompt(scene, style_info, bool(ref_images), n_item_refs)
-
-                rl.wait()
-                img_url = client.generate_image(
-                    prompt=prompt,
-                    size=generator.image_size_for(project_aspect(meta)),
-                    reference_images=ref_images if ref_images else None,
-                    response_format="url",
-                )
-
-                # 下载：临时文件 + 校验 + 原子替换（成功后才覆盖旧分镜，失败时旧图保留）
-                sb_dir.mkdir(parents=True, exist_ok=True)
-                generator.download_image(img_url, old_frame)
-
-                # 更新 manifest（锁内重新读取，避免覆盖其他任务刚写入的记录）
-                sb_manifest = load_sb_manifest(p)
-                sb_manifest[sid] = {"path": str(old_frame), "url": img_url, "prompt": prompt,
-                                    "sig": generator.output_sig(prompt, ref_images)}
-                (sb_dir / "manifest.json").write_text(json.dumps(sb_manifest, ensure_ascii=False, indent=2))
-
-                # 脸太小的自动清晰化（失败只打印，不影响出图；项目 meta.json 的 auto_refine=false 可关）
-                generator.auto_refine(client, rl, sb_dir, scene, script)
-
+            storyboard_one(project_id, p, script, scene, log)
             jobs[job_id]["status"] = "done"
             log(f"✅ 场景 {sid} 分镜帧生成完成")
         except Exception as e:
@@ -1271,18 +1288,18 @@ def api_prompt_preview(project_id: str, sid: str):
             "warnings": [] if image else ["这一镜还没有分镜图，出视频会失败"],
             "used_prompt": used,
         })
-    ref_images, missing, n_item_refs, dropped = generator.collect_storyboard_refs(
-        scene, load_char_manifest(p), generator.load_item_manifest(p), generator.load_scene_manifest(p))
+    import continuity
+    req = continuity.storyboard_request(p, scene, style_info, script, load_char_manifest(p))
+    ref_images, missing, dropped = req["refs"], req["missing"], req["dropped"]
     warnings = []
     if missing:
         warnings.append(f"出场角色 {missing} 缺少角色卡，出分镜会失败")
     if dropped:
         warnings.append(f"参考图超过 {generator.MAX_STORYBOARD_REFS} 张，没挂上：{dropped}")
     return jsonify({
-        "kind": "storyboard", "style": style, "prompt": generator.build_storyboard_prompt(
-            scene, style_info, bool(ref_images), n_item_refs),
+        "kind": "storyboard", "style": style, "prompt": req["prompt"],
         "size": generator.image_size_for(project_aspect(meta)),
-        "refs": [{"label": pathlib.Path(r).stem, "url": url_of(r)} for r in ref_images],
+        "refs": [{"label": f"{role}·{pathlib.Path(r).stem}", "url": url_of(r)} for r, role in zip(ref_images, req["roles"])],
         "warnings": warnings,
         "used_prompt": (load_sb_manifest(p).get(sid) or {}).get("prompt") or None,
     })
@@ -2828,6 +2845,15 @@ series_routes.register(app, {"SKILL_DIR": SKILL_DIR, "PUBLIC_DIR": PUBLIC_DIR, "
                              "validate_project": validate_project, "load_script": load_script,
                              "reset_step": reset_step, "project_busy": project_busy,
                              "run_storyboard_all": run_storyboard_all, "run_videos_all": run_videos_all})
+
+# 分镜的构图预览（宫格）、画面推演、锁定、顺推重出：接口在 web/storyboard_routes.py（任务阶段 4）
+import storyboard_routes  # noqa: E402
+
+storyboard_routes.register(app, {"jobs": jobs, "start_job_thread": start_job_thread,
+                                 "validate_project": validate_project, "load_script": load_script,
+                                 "get_client_and_rl": get_client_and_rl, "project_image_lock": project_image_lock,
+                                 "project_style": project_style, "project_aspect": project_aspect,
+                                 "storyboard_one": storyboard_one})
 
 
 # ============================================================

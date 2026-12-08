@@ -1351,6 +1351,7 @@ def build_script(e: Episode) -> dict:
             "sb_visual": s["visual"].rstrip("。"),  # 分镜用：只有本镜写的光线细节，道具和场景已在 keyframe 里
             "blocking": "", "camera": s["camera"], "mood": s["mood"], "lines": lines,
             "caption": s["caption"],  # 剪辑时叠的镜头字幕（规则 20h），不进生成提示词
+            "link": s["link"],  # 承接（规则 28），画面推演按它决定挂不挂上一镜画面（scripts/continuity.py），不进生成提示词
             "intros": s["intros"],  # 人物出场竖排字幕（圣经 4.4），剪辑时叠，不进生成提示词
             # 兼容旧字段：字幕 / TTS / 剪辑器读 dialogue；OS 也进字幕
             "dialogue": [{"character": l["character"], "text": l["text"], "type": l["type"], "intent": l["emotion"]}
