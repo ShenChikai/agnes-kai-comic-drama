@@ -592,7 +592,7 @@ function convertCard(e, num) {
   const pj = e.project, L = e.lint;
   return `<div class="card step"><div class="card-title">${num} 转换成项目<span class="st chip ${pj.exists ? 'ok' : ''}">${pj.exists ? '已转换' : '未转换'}</span></div>
     <div class="muted" style="margin-bottom:8px">从圣经补全外观、音色、道具标记${isAnthEp() ? '和固定场景' : ''}，生成项目 <b>${esc(pj.id)}</b>。已有项目时旧剧本自动备份，并列出要重出的分镜和视频（不删文件）。</div>
-    <div style="margin-bottom:8px;color:#2563eb;font-weight:700">🚨建议过关后的镜头稿仍由本地Agent做最终的审核修改</div>
+    <div style="margin-bottom:8px;color:#2563eb;font-weight:700">🚨建议过关后的镜头稿仍由本地Agent做最终的审核修改：逐镜问「把这段话一字不差交给只会照做的模型，会拍出什么？」</div>
     <div class="row"><button class="btn-primary" onclick="convertEp()" ${e.expansion && L && !L.errors.length ? '' : 'disabled title="镜头稿检查通过后才能转换"'}>🔁 转换</button>
       ${pj.exists ? `<a class="btn-secondary" href="/?project=${encodeURIComponent(pj.id)}">打开项目（分镜 ${pj.storyboards}/${pj.scenes} · 视频 ${pj.videos}/${pj.scenes}）↗</a>
         <a class="btn-secondary" href="/editor.html?project=${encodeURIComponent(pj.id)}">✂️ 剪辑器 ↗</a>` : ''}</div>
