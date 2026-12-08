@@ -62,6 +62,20 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
   transition: all var(--transition-base);
 }
 .step-tab:hover { color: var(--text-primary); background: var(--surface-2); }
+/* 系列项目：最左边切换到同一部剧的其他集 */
+.ep-jump {
+  flex: 0 0 auto;
+  width: auto;          /* theme.css 给所有 select 设了 width:100%，这里要盖掉 */
+  max-width: 200px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
 .step-tab.active {
   background: var(--accent-gradient);
   color: #fff;
@@ -541,6 +555,7 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
 
   <!-- Step Tabs -->
   <div class="step-tabs">
+    <select id="ep-jump" class="ep-jump" style="display:none" title="切换到同一部剧的其他集" onchange="jumpEpisode(this.value)"></select>
     <button class="step-tab active" onclick="switchTab(0)">
       <span class="step-num">1</span> 脚本管理
     </button>
@@ -985,6 +1000,26 @@ async function api(path, opts = {}) {
 }
 
 // ===== Tab switching =====
+// 系列项目（meta 里有 series/episode）：顶栏最左边列出同一部剧已转换的各集，切过去时停在同一个标签页
+async function renderEpJump() {
+  const sel = document.getElementById('ep-jump');
+  sel.style.display = 'none';
+  if (!meta.series) return;
+  try {
+    const ps = ((await api('/api/projects')).projects || [])
+      .filter(p => p.series === meta.series && p.episode != null)
+      .sort((a, b) => a.episode - b.episode);
+    if (ps.length < 2) return;
+    sel.innerHTML = ps.map(p => `<option value="${esc(p.id)}" ${p.id === currentProject ? 'selected' : ''}>`
+      + `${esc(meta.series)} 第${p.episode}集</option>`).join('');
+    sel.style.display = '';
+  } catch (e) { /* 拿不到列表就不显示，不影响页面 */ }
+}
+function jumpEpisode(pid) {
+  if (!pid || pid === currentProject) return;
+  const tab = [...document.querySelectorAll('.step-tab')].findIndex(t => t.classList.contains('active'));
+  location.href = '/?project=' + encodeURIComponent(pid) + '#tab' + Math.max(tab, 0);
+}
 function switchTab(idx) {
   document.querySelectorAll('.step-tab').forEach((t, i) => t.classList.toggle('active', i === idx));
   document.querySelectorAll('.panel').forEach((p, i) => p.classList.toggle('active', i === idx));
@@ -1135,6 +1170,7 @@ async function loadProject(projectId) {
     currentProject = projectId;
     meta = data.meta || {};
     script = data.script || null;
+    renderEpJump();
     charManifest = {};
     sbManifest = {};
 
@@ -2233,7 +2269,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const ps=data.projects||[];
     const h=location.hash.replace('#','');
     const hasHash=h==='tab0'||h==='tab1'||h==='tab2'||h==='auto'||h==='projects'||h==='settings';
-    if(wantP && ps.some(p=>p.id===wantP)){ loadProject(wantP); if(hasHash) handleHash(); }
+    // 先等指定项目加载完再处理 #tab：不然 handleHash → enterWorkspace 看到 currentProject 还是空，会去加载列表第一个项目把它盖掉
+    if(wantP && ps.some(p=>p.id===wantP)){ loadProject(wantP).then(()=>{ if(hasHash) handleHash(); }); }
     else if(hasHash){ enterWorkspace(); handleHash(); }
     else showLanding();
   }).catch(() => { showLanding(); });
