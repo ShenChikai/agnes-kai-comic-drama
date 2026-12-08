@@ -209,6 +209,21 @@ async function createSeries() {
   } catch (e) { $('n-msg').textContent = '❌ ' + e.message; }
 }
 
+
+// 系列默认视频模型（第二轮任务 2.3）：模型列表从注册表读
+async function fillSeriesModel(cur) {
+  const sel = $('series-vmodel'); if (!sel) return;
+  try { const r = await api('/api/video-models');
+    sel.innerHTML = r.models.map(m => `<option value="${m.key}" ${m.key === cur ? 'selected' : ''}>${esc(m.label)}${m.status.ok ? '' : (m.integrated ? '（未配 Key）' : '（未接入）')}</option>`).join('');
+  } catch (e) { /* 拿不到列表就只显示当前值 */ }
+}
+async function setSeriesModel(model) {
+  if (!confirm(`把系列默认视频模型改成「${model}」？会写回圣经（先备份到 _history/），各集重新转换时更新。`)) { renderSeries(); return; }
+  try { const r = await api(`/api/series/${encodeURIComponent(SNAME)}/video-model`, { method: 'PUT', body: { model } });
+    alert(`已改成 ${r.label}。${r.note}`); renderSeries(); }
+  catch (e) { alert('❌ ' + e.message); renderSeries(); }
+}
+
 // ===================== 系列主页 =====================
 let TAB = Q.get('tab') || 'bible';
 async function renderSeries() {
@@ -219,11 +234,13 @@ async function renderSeries() {
       <span class="chip">${KIND_LABEL[p.kind] || '连续剧'}</span>
       <span class="chip ${c.ok ? 'ok' : 'err'}">${c.ok ? '圣经体检通过' : '圣经有错误'}</span>
       ${p.style ? `<span class="chip">${esc(p.style)}</span>` : ''}${p.aspect ? `<span class="chip">${p.aspect === 'landscape' ? '横屏' : '竖屏'}</span>` : ''}
-      ${(p.os_only || []).length ? `<span class="chip">OS：${esc(p.os_only.join('、'))}</span>` : ''}</h1>
+      ${(p.os_only || []).length ? `<span class="chip">OS：${esc(p.os_only.join('、'))}</span>` : ''}
+      <span class="chip" title="系列的默认视频模型：写回圣经制作参数「视频模型」（改之前备份到 _history/）。各集项目重新转换时更新；项目页上单独选过的不变。写稿规则和 lint 也按它取">🎞️ <select id="series-vmodel" style="font-size:12px" onchange="setSeriesModel(this.value)"><option>${esc(p.video_model || 'agnes')}</option></select></span></h1>
     <div class="tabs">
       ${[['bible', '📖 圣经体检'], ['cards', '🎨 角色与道具'], ['eps', isAnth() ? '🎬 短片' : '🎬 分集']].map(([k, t]) => `<button class="${TAB === k ? 'active' : ''}" onclick="setTab('${k}')">${t}</button>`).join('')}
     </div><div id="tab-body"></div>`;
   $('app').innerHTML = h;
+  fillSeriesModel(p.video_model || 'agnes');
   renderTab();
   if (TAB === 'eps') resumeBatch();
 }

@@ -881,21 +881,41 @@ def video_sig(project_dir: pathlib.Path, scene: dict, script: dict, style_info: 
 
 
 def record_video_sig(project_dir: pathlib.Path, scene: dict, script: dict, style_info: dict,
-                     frame_info: dict, voice_refs: dict | None = None) -> None:
-    """出片后记下总指纹、当时的提示词和分项指纹（parts，任务阶段 7：过期时报出具体是哪一项变了）。"""
+                     frame_info: dict, voice_refs: dict | None = None, extra: dict | None = None) -> None:
+    """出片后记下总指纹、当时的提示词和分项指纹（parts，任务阶段 7：过期时报出具体是哪一项变了）。
+    第二轮任务 2/3：另记用的哪个模型（video_model、model_id），extra 里放实际时长、任务 ID、token 用量等出片信息。
+    旧记录没有 video_model 的，一律当作 Agnes 出的（2026-12-09 之前只有 Agnes 能出片）。"""
+    import compilers
     import deps
+    from compilers import registry
     sig, prompt = video_sig(project_dir, scene, script, style_info, frame_info, voice_refs)
     req, label = video_request(project_dir, scene, script, style_info, frame_info, voice_refs, preview=True)
+    m = compilers.model_of(project_dir, scene)
     d = project_dir / "videos" / ".sigs"
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{scene['id']}.json").write_text(json.dumps(
-        {"sig": sig, "prompt": prompt, "parts": deps.video_parts(project_dir, scene, script, style_info, req, label)},
+        {"sig": sig, "prompt": prompt, "parts": deps.video_parts(project_dir, scene, script, style_info, req, label),
+         "video_model": m, "model_id": registry.MODELS[m]["model_id"], "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+         **(extra or {})},
         ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def recorded_video_model(project_dir: pathlib.Path, sid: str) -> str | None:
+    """已出视频是哪个模型出的（视频指纹记录里的 video_model；旧记录没写 = agnes）；没有视频返回 None。"""
+    if not (project_dir / "videos" / f"{sid}.mp4").exists():
+        return None
+    sp = project_dir / "videos" / ".sigs" / f"{sid}.json"
+    try:
+        rec = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {}
+    except Exception:
+        rec = {}
+    return rec.get("video_model") or "agnes"
 
 
 def stale_report(project_dir: pathlib.Path, script: dict, style_info: dict) -> dict:
     """哪些已出的分镜/视频和现在会发出去的对不上（上游改过），并说出是哪一项变了（任务阶段 7，scripts/deps.py）。
-    返回 {"storyboard": {sid: 原因}, "video": {sid: 原因}, "soft": {"storyboard": {…}, "video": {…}}, "locked": [sid]}：
+    返回 {"storyboard": {sid: 原因}, "video": {sid: 原因}, "soft": {"storyboard": {…}, "video": {…}}, "locked": [sid],
+          "switched": {sid: 原因}}（switched：切了视频模型、现有视频是别的模型出的，不算过期，第二轮任务 2.6）：
     storyboard/video 是硬过期（内容变了，要重出）；soft 是软过期（只是上一镜画面变了、刚开画面推演、
     或只是提示词模板措辞变了，默认不催重出）；locked 是人接受了当前画面、忽略上游变化的镜头。没出的不算。"""
     import continuity
@@ -908,7 +928,9 @@ def stale_report(project_dir: pathlib.Path, script: dict, style_info: dict) -> d
         except Exception:
             pass
     voice_refs = project_voice_refs(project_dir)
-    out = {"storyboard": {}, "video": {}, "soft": {"storyboard": {}, "video": {}}, "locked": []}
+    import compilers
+    from compilers import registry
+    out = {"storyboard": {}, "video": {}, "soft": {"storyboard": {}, "video": {}}, "locked": [], "switched": {}}
     for scene in script.get("scenes", []):
         sid = scene["id"]
         info = sb_man.get(sid) or {}
@@ -938,6 +960,11 @@ def stale_report(project_dir: pathlib.Path, script: dict, style_info: dict) -> d
         if (project_dir / "videos" / f"{sid}.mp4").exists():
             sp = project_dir / "videos" / ".sigs" / f"{sid}.json"
             rec = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {}
+            used, now = rec.get("video_model") or "agnes", compilers.model_of(project_dir, scene)
+            if used != now:
+                # 切了模型：现有视频本身没坏，不算过期（第二轮任务 2.6），镜头板上标出来，由人决定要不要重出
+                out["switched"][sid] = f"模型已切换：现有视频是 {registry.label(used)} 出的，现在选的是 {registry.label(now)}"
+                continue
             if sid in out["storyboard"]:
                 out["video"][sid] = "分镜过期了"
             elif not rec:
@@ -982,10 +1009,12 @@ def adopt_parts(project_dir: pathlib.Path, script: dict, style_info: dict, sids:
             man[sid] = info
             done["storyboard"].append(sid)
         sp = project_dir / "videos" / ".sigs" / f"{sid}.json"
-        if sp.exists() and sid not in rep["video"] and (sid not in soft_vid or accept):
+        # 切了模型的（switched）不补：补了就会记成现在的模型，「现有视频是哪个模型出的」就丢了
+        if sp.exists() and sid not in rep["video"] and sid not in rep["switched"] and (sid not in soft_vid or accept):
             rec = json.loads(sp.read_text(encoding="utf-8"))
             if not rec.get("parts") or (accept and sid in soft_vid):
-                record_video_sig(project_dir, scene, script, style_info, info)
+                keep = {k: v for k, v in rec.items() if k not in ("sig", "prompt", "parts")}  # 出片信息（时长、任务 ID…）留着
+                record_video_sig(project_dir, scene, script, style_info, info, extra=keep)
                 done["video"].append(sid)
     if done["storyboard"]:
         mp.write_text(json.dumps(man, ensure_ascii=False, indent=2), encoding="utf-8")

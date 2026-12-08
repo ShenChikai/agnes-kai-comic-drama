@@ -19,6 +19,7 @@
   .s-最新 { color: #3fb950; border-color: #3fb950; } .s-软过期 { color: #8b949e; border-color: #8b949e; }
   .s-过期, .s-待转换, .s-失败 { color: #e5534b; border-color: #e5534b; } .s-生成中 { color: #d29922; border-color: #d29922; }
   .s-无 { color: #8b949e; border-color: transparent; } .s-锁定, .s-已选, .s-有宫格 { color: #58a6ff; border-color: #58a6ff; }
+  .s-模型已切换 { color: #a371f7; border-color: #a371f7; }
   .why { font-size: 12px; color: #8b949e; margin-top: 2px; max-width: 280px; }
   img.th { width: 96px; border-radius: 4px; }
   .note { font-size: 13px; color: #8b949e; }
@@ -27,7 +28,7 @@
 </head>
 <body>
 <h1 id="title">镜头板</h1>
-<div class="note">每镜一行。<b>过期</b>（红）= 内容变了要重出；<b>软过期</b>（灰）= 只是上一镜画面变了、或只是提示词模板措辞变了，默认不催；<b>锁定</b> = 接受当前画面。点状态格子单独重出这一项（出图约 10 秒，视频要排队）。</div>
+<div class="note">每镜一行。<b>过期</b>（红）= 内容变了要重出；<b>软过期</b>（灰）= 只是上一镜画面变了、或只是提示词模板措辞变了，默认不催；<b>锁定</b> = 接受当前画面；<b>模型已切换</b>（紫）= 现有视频是另一个模型出的，视频本身没坏，要不要重出你定。点状态格子单独重出这一项（出图约 10 秒，视频要排队）。</div>
 <div id="ep-warn"></div>
 <div class="bar">
   <a class="btn-secondary" id="back" href="/">← 回项目页</a>

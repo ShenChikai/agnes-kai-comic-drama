@@ -16,6 +16,8 @@ import continuity as C  # scripts/ 已在 sys.path 里
 import grid_pick
 import run as generator
 import safe_paths  # web/ 已在 sys.path 里（server.py 装的），第二轮任务 1.5
+import compilers
+from compilers import registry
 
 
 def register(app, ctx: dict):
@@ -132,6 +134,8 @@ def register(app, ctx: dict):
                     return {"state": "锁定"}
                 if not has:
                     return {"state": "失败", "reason": err} if err else {"state": "无"}
+                if kind == "vid" and sid in st.get("switched", {}):  # 切了模型：不算过期，由人决定重不重出（第二轮任务 2.6）
+                    return {"state": "模型已切换", "reason": st["switched"][sid]}
                 if sid in hard:
                     return {"state": "过期", "reason": hard[sid]}
                 if sid in soft:
@@ -141,7 +145,8 @@ def register(app, ctx: dict):
             ch = g.get("chosen") or {}
             rows.append({
                 "id": sid, "location": s.get("location", ""), "link": s.get("link", ""), "seconds": s.get("seconds"),
-                "model": s.get("video_model") or meta.get("video_model") or "agnes",
+                "model": registry.label(compilers.model_of(p, s)),  # 这一镜用哪个视频模型（注册表的显示名）
+                "model_key": compilers.model_of(p, s), "model_web": bool(s.get("video_model_web")),
                 "script": {"state": "待转换", "reason": "、".join(drift[sid]) + " 改了"} if sid in drift else {"state": "最新"},
                 "grid": {"state": "已选" if ch else ("有宫格" if g.get("grids") else "无"),
                          "reason": f"{ch.get('grid', '')} 第 {ch.get('cell')} 格（{'自动' if ch.get('source') == 'auto' else '手动'}）" if ch else ""},

@@ -112,8 +112,14 @@ _MOD = "(?:镜头|缓慢地?|缓缓地?|慢慢地?|快速地?|迅速地?|轻轻�
 
 
 class SeedanceCompiler:
+    """Seedance 2.5 / 2.5 Flash 共用一个编译器，区别（模型 ID、参考素材上限）从注册表读（第二轮任务 2.4）。"""
     name = "seedance"
-    seconds_range = S.SECONDS_RANGE["seedance"]
+
+    def __init__(self, model: str = "seedance"):
+        from . import registry
+        self.model = registry.normalize(model) or "seedance"
+        self.spec = registry.MODELS[self.model]
+        self.seconds_range = tuple(self.spec["seconds"])
 
     # ---- 素材：首帧（分镜图）+ 角色卡 + 场景卡 + 道具卡 + 参考音，每份一句用途 ----
     def assets(self, project_dir, scene: dict, script: dict, frame_info: dict, voice_refs: dict) -> dict:

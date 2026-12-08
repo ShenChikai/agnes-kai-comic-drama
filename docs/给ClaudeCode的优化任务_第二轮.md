@@ -80,3 +80,23 @@
 - **自查**：test_units.py 全过；compare_agnes 3 822/3 822 逐字一致；selfcheck 所有剧集 parse/lint/convert 和之前一样（破禁修仙第 1 集那 6 镜是第一轮记录过的临时目录造成的假差异），提示词快照 24/24 一致（整本模式不受影响）；pojin_ep01–09 过期报告和第一轮基线一样。
 - **遗留问题**：主线精简只在「裁剪模式」（梗概写了声明字段）下生效；你的梗概还没补字段，现在复制提示词仍带整本圣经（整本模式本来就带主线全文和暗线，第一轮就是这样，不动）。
 - **待我出片验证**：无（不涉及生成）。
+
+### 任务 2：视频模型切换（下拉框）（2026-12-09，完成）
+- **完成**：
+  1. **注册表** scripts/compilers/registry.py：每个模型声明显示名、规则族（agnes / seedance）、编译器、出片客户端、模型 ID、单镜秒数范围、生成单元秒数上限、支不支持参考音、参考图和参考音上限、接没接入、单价（估价用）。现在有 Agnes、Seedance 2.5、Seedance 2.5 Flash 三项；以后加 MiniMax H3 只加一项 + 一个 compiler。compilers.get / model_of、series.py 的秒数范围和 lint 规则集、prompt_builder 的写稿规则、units.py 的合并条件全部改成查注册表，不再写死 "seedance"。
+  2. **项目页**：顶部「🎞️ 视频模型」下拉（写 meta.video_model + video_model_web，立刻生效；「↩ 跟随圣经」恢复）；每镜一个小下拉（跟随项目 / Agnes / Seedance 2.5 / Flash，写 script.json 的 video_model + video_model_web）；每镜一个勾选框，顶部「选中 N 镜改成 … 应用」批量改。没接入、没配 Key 的模型在下拉里标「（未配 Key）」「（未接入）」，标出约多少钱一秒；项目选了没配 Key 的模型，顶栏黄字提示「可以预览提示词，出片会被拦下」。
+  3. **剧集页**：标题旁「🎞️」下拉改系列默认模型，写回圣经制作参数「视频模型」（先备份到 _history/；表里没有这一行就加在表末）。
+  4. **显示**：「🔍 视频提示词」按这一镜当前选的模型编译，弹窗里显示视频模型、估算费用；模型不能出片时第一条警告写明原因。镜头板每镜显示模型名。
+  5. **切模型和过期**：视频指纹记录新增 video_model、model_id、出片时间（旧记录没有 = Agnes 出的）。stale_report 新增 switched：现有视频的模型和现在选的不一样 → 不算硬过期也不算软过期，镜头板视频格标紫色「模型已切换：现有视频是 Agnes 出的，现在选的是 Seedance 2.5」，项目页该镜也标出来。「给旧记录补分项指纹」跳过这些镜头（补了就丢了「是哪个模型出的」）。
+  6. **写稿规则跟着同一个设置走**：优先级 网页给这一镜选的 > 镜头稿 `model:` > 网页给这一集选的 > 圣经「视频模型」，出片（compilers.model_of）、lint（series.Episode）、写稿提示词（prompt_builder.video_model，带集号读项目设置）三处一致。重新转换时网页选的项目级、镜头级模型都保留（和已有的 video_mode 保留做法一样）。
+  7. 新接口集中在 web/model_routes.py：GET /api/video-models、GET /api/projects/<pid>/video-models、PUT …/video-model、PUT …/scenes/video-model、PUT /api/series/<name>/video-model、POST …/video-estimate（任务 3 的花钱保护用）。
+- **改了哪些文件**：新增 scripts/compilers/registry.py、web/model_routes.py；改 scripts/compilers/{__init__,seedance,units}.py、scripts/series.py（注册表、web_model_overrides、set_param_text、convert 保留网页选择）、scripts/prompt_builder.py、scripts/layered.py、scripts/run.py（record_video_sig 记模型、recorded_video_model、stale_report 的 switched、adopt_parts 跳过切换过的）、web/server.py（has_provider_key、seedance_settings、预览带模型信息、注册模型路由）、web/storyboard_routes.py、public/index.html、public/series.html、public/board.html、docs/设定圣经模板.md、docs/镜头展开格式.md、docs/漫剧剧本规则.md。
+- **决定及理由**：
+  - 网页上选的模型单独记一个 `video_model_web` 标记：convert 会用圣经重写 meta.video_model、用镜头稿重写 script.json，不打标记的话网页选择一转换就没了。
+  - 镜头级网页选择优先于镜头稿 `model:`：网页是最后的操作，而且 convert 本来就保留网页选择，两处说法一致。要以镜头稿为准，在下拉里选「跟随项目」即可。
+  - 有视频在出的项目不让改镜头级模型（409），避免批量出片正读 script.json 时被改写。
+  - 「模型已切换」不进红色横幅、也不算软过期：视频本身没坏，只是换了模型；要不要重出由你在镜头板上点。
+  - 估价公式和单价见任务 3 的记录（标待核实）；Agnes 不估价（按现有套餐）。
+- **自查**：test_units 全过；compare_agnes 3 822/3 822 逐字一致；selfcheck 所有剧集 parse/lint/convert 不变、提示词快照 24/24；pojin_ep01–09 过期报告和基线一样。在 pojin_ep05 的临时副本上：项目切到 Seedance 2.5 → 有视频的 S02、S04 等标「模型已切换」、没变红；S02/S03 单镜改回 Agnes → S02 回到「最新」；写稿模型变 seedance、整本提示词不再含 Agnes 专属行（4.5–5.0 字/秒）；lint 每镜模型按优先级取；重新转换后网页选择都保留；「跟随圣经」恢复 agnes；非法镜号 400。
+- **遗留问题**：项目页的下拉框和勾选是新加的界面，只用测试客户端测了接口，界面本身要你在浏览器里点一遍看顺不顺手。
+- **待我出片验证**：无（不花钱）。
