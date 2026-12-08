@@ -593,6 +593,10 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
         # 四足动物（定妆描述里写了「四足」，比如宠物狗）：模板里的「站姿」会让模型把它画成用后腿站起来的人形
         quadruped = "四足" in char["visual"]
         pose = "四条腿着地的自然姿态（四足动物，不用后腿站起来）" if quadruped else "自然站姿"
+        # 无五官的角色（傀儡、假人这类，定妆里写了「没有五官」）：侧面模板里「一只眼睛、一只耳朵」会逼模型给它画脸（2026-12-07 傀儡侧视图长出人脸）
+        faceless = "没有五官" in char["visual"]
+        side_face = ("头部在侧面看也和正面一样：没有眼睛、鼻子、嘴、耳朵，只有头部本身的轮廓和表面材质，侧面看不到任何脸部凹凸"
+                     if faceless else "只看得见一只眼睛、一只耳朵和侧脸轮廓")
         follow_ref = ("严格按参考图里的角色来画：外形、体型、配色、五官、发型、服装都和参考图一致，"
                       f"只把姿势改成{pose}、背景换成纯净渐变背景，") if user_ref else ""
         prompts = {
@@ -616,7 +620,7 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
             "sideback": (
                 # 只写「左侧面全身」时模型照抄参考图的正面（2026-12-06 首试 3 张全是正面），要把侧面的样子写死
                 f"{style_prefix}，角色设定图，同一个人物的两个视角，参考图是正面，这张图不画正面：左边是 90 度正侧面全身（profile view），"
-                f"身体和脸都转向画面左侧，鼻尖朝左，只看得见一只眼睛、一只耳朵和侧脸轮廓；右边是背面全身（back view），完全看不到脸，"
+                f"{'身体和头都转向画面左侧' if faceless else '身体和脸都转向画面左侧，鼻尖朝左'}，{side_face}；右边是背面全身（back view），完全看不到脸，"
                 f"{'两个四条腿着地的姿态并排（四足动物，不用后腿站起来；侧面视角能看到四条腿都踩在地上，身体是横向的）' if quadruped else '两个站姿并排，人物占满画面高度'}，"
                 f"纯浅灰色背景，没有任何场景、地面纹理和光效，均匀柔和的棚拍光，{style_info['lighting']}；人物：{char['visual']}；"
                 f"两个视角的发型、服装、配色、随身物品和参考图完全一致，精致服装纹理，背面能清楚看到后脑勺和后背的服装细节；"
