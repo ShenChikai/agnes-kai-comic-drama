@@ -269,5 +269,6 @@ class AgnesCompiler:
     def video_prompt(self, scene, style_info, characters=None):
         return build_video_prompt(scene, style_info, characters)
 
-    def video_request(self, project_dir, scene, script, style_info, frame_info, voice_refs=None, preview=False):
+    def video_request(self, project_dir, scene, script, style_info, frame_info, voice_refs=None, preview=False,
+                      style_name=None):  # style_name：Agnes 用 style_info 里的英文画风词，不用名字
         return video_request(project_dir, scene, script, style_info, frame_info, voice_refs, preview)

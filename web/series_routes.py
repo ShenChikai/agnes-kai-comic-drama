@@ -24,6 +24,7 @@ import series as S  # scripts/ 已在 sys.path 里
 import layered as L
 import prompt_builder as PB
 import synopsis as SY
+import safe_paths  # 第二轮任务 1.5：路径参数校验
 
 NAME_RE = re.compile(r"^[^\\/:*?\"<>|.\s][^\\/:*?\"<>|]{0,39}$")
 FILE_KINDS = {"bible": "设定圣经", "synopsis": "分集梗概", "prompts": "提示词谱"}
@@ -151,7 +152,7 @@ def register(app, ctx: dict):
         if not d:
             return jsonify({"error": "剧集不存在"}), 404
         target = (d / fp).resolve()
-        if not str(target).startswith(str(d)) or not target.is_file():
+        if not safe_paths.inside(d, target) or not target.is_file():
             return jsonify({"error": "文件不存在"}), 404
         return send_file(target)
 

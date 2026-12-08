@@ -742,7 +742,7 @@ async function loadCtx() {
     const auto = new Set(r.context.auto_include || []);
     const groups = {};
     r.context.entries.forEach(e => (groups[e.layer_name] = groups[e.layer_name] || []).push(e));
-    const row = e => `<label style="display:inline-flex;gap:4px;margin:2px 10px 2px 0;white-space:nowrap" title="${esc(e.where.join('；'))}">
+    const row = e => `<label style="display:inline-flex;gap:4px;margin:2px 10px 2px 0;white-space:nowrap" title="${esc(e.where.join('；') + (e.how ? '；' + e.how : ''))}">
         <input type="checkbox" ${e.kept ? 'checked' : ''} onchange="ctxToggle('${esc(e.key).replace(/'/g, "\\'")}', this.checked, ${e.default})">
         ${esc(e.key)} <span class="muted">${e.chars}</span>${auto.has(e.key) ? ' <span class="chip warn" title="上次镜头稿用到了它，自动补带">补</span>' : ''}</label>`;
     box.innerHTML = `<div>共 <b>${r.chars}</b> 字：${segs}</div>${warn}

@@ -228,6 +228,7 @@ def build(d: pathlib.Path, ep: int, body: dict | None = None) -> dict:
         add("设定圣经（按本集声明裁剪）",
             "【设定圣经（按本集梗概声明的出场角色、道具、场景、专有名词裁剪；没出场的主要角色只有速查一行；"
             "后面的剧情和外观描述不在这里，外观由程序按名字自动补，keyframe 里写朝向、姿态和持握，不用写服装长相）】\n" + text)
+        warnings += ctx.warnings
         unknown = [f"{k}「{'、'.join(v)}」" for k, v in resolved["unknown"].items()]
         if unknown:
             warnings.append("梗概声明里有圣经查不到的名字：" + "；".join(unknown))

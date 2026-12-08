@@ -1,0 +1,152 @@
+# -*- coding: utf-8 -*-
+"""小函数的测试用例（第二轮任务，2026-12-09 起）。不用 pytest，直接跑：
+
+    .venv\\Scripts\\python.exe -X utf8 scripts\\checks\\test_units.py
+
+全部通过打印「全部通过」，有失败的列出来并以退出码 1 结束。
+"""
+from __future__ import annotations
+
+import pathlib
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+FAILS: list[str] = []
+CASES: list = []
+
+
+def case(fn):
+    CASES.append(fn)
+    return fn
+
+
+def eq(name, got, want):
+    if got != want:
+        FAILS.append(f"{name}\n    得到：{got!r}\n    应为：{want!r}")
+
+
+# ---------------- 任务 1.1：Seedance 一镜一种运镜 ----------------
+@case
+def t_one_camera():
+    from compilers.seedance import one_camera
+    for cam, want, extra in [
+        ("中景，镜头缓慢推近后转为摇镜，焦点在周拾脸上", "中景，镜头缓慢推近，焦点在周拾脸上", ["摇镜"]),
+        ("镜头缓慢推近后转为摇镜", "镜头缓慢推近", ["摇镜"]),
+        ("近景，推近后摇向门口", "近景，推近", ["摇向"]),
+        ("固定机位，周拾转身", "固定机位，周拾转身", []),              # 没有多余运镜：「转身」一字不动
+        ("镜头推近后转为特写", "镜头推近后转为特写", []),            # 特写不是运镜
+        ("镜头推近，周拾转身后摇镜跟随", "镜头推近", ["摇镜", "跟随"]),  # 只讲多余运镜的分句整句去掉
+        ("跟拍周拾转身，然后横摇到门口，最后推近", "跟拍周拾转身", ["横摇", "推近"]),
+        ("镜头跟拍周拾，转身时摇向门口", "镜头跟拍周拾", ["摇向"]),
+        ("近景，镜头推近同时环绕，周拾转身", "近景，镜头推近，周拾转身", ["环绕"]),
+        ("", "", []),
+    ]:
+        got, ex = one_camera(cam)
+        eq(f"one_camera({cam})", (got, ex), (want, extra))
+
+
+# ---------------- 任务 1.2 / 1.3：圣经裁剪 ----------------
+BIBLE = """# 《测试》设定圣经
+
+## 0. 制作参数
+
+| 参数 | 值 |
+|---|---|
+| 剧名 | 测试 |
+
+## 2. 世界观
+
+### 2.1 基本
+
+天下分九州。
+
+### 2.8 主线：玉佩
+
+- **表面**：主角得到一块玉佩，想靠它救娘。
+- **真相（第20集）**：玉佩是师父留下的。
+- **对手**：首徒出师后自立门户，第3卷和主角结仇，最后在第90集了断。
+
+### 2.8a 暗线：身世
+
+主角是大能之后。
+
+### 2.9 人物暗线速查
+
+不该被悄悄排除的内容。
+
+### 3.5 分卷表
+
+| 卷 | 卷名 | 集数 |
+|---|---|---|
+| 卷一 | 开端 | 1–15 |
+| 卷二 | 出山 | 16–30 |
+| 卷三 | 入城 | 31–45 |
+"""
+
+
+class _B:
+    def __init__(self, text):
+        self.text, self.chars, self.items, self.intros, self.terms = text, {}, {}, {}, []
+
+    def char(self, n):
+        return None
+
+    def item(self, n):
+        return None
+
+
+@case
+def t_mainline():
+    import bible_context as BC
+    eq("cn_int", [BC.cn_int(x) for x in ("四十五", "一百一十二", "十", "12", "七十三", "甲")], [45, 112, 10, 12, 73, None])
+    eq("volume_starts", BC.volume_starts(BIBLE), {1: 1, 2: 16, 3: 31})
+    eq("refs", sorted(BC._refs("第65、71卷，第24—25卷，第3集，卷二", {65: 961, 71: 1051, 24: 346, 25: 361, 2: 16})),
+       [3, 16, 346, 361, 961, 1051])
+    r = {"chars": [], "temps": [], "items": [], "scenes": [], "terms": []}
+    for ep, has, lacks in [
+        (5, ["主角得到一块玉佩", "**真相（第20集）**", "首徒出师后自立门户", "后面的剧情略"], ["玉佩是师父留下的", "第90集"]),
+        (25, ["玉佩是师父留下的"], ["第90集"]),
+        (95, ["最后在第90集了断"], ["略"]),
+    ]:
+        c = BC.Context(_B(BIBLE), {}, ep, r, [])
+        txt = c.build()
+        sec = txt[txt.find("### 2.8 主线"):]
+        sec = sec[:sec.find("\n###", 5)] if "\n###" in sec[5:] else sec
+        for h in has:
+            if ep == 5 and h == "**真相（第20集）**":
+                continue  # 小标题带集数：没到就整条不带
+            eq(f"主线 ep{ep} 含「{h}」", h in sec, True)
+        for h in lacks:
+            eq(f"主线 ep{ep} 不含「{h}」", h in sec, False)
+        eq(f"主线 ep{ep} 在常驻层", c.entries.get("主线:主线：玉佩", {}).get("layer"), "resident")
+        eq(f"暗线 ep{ep} 照旧排除", "主角是大能之后" in txt, False)
+        eq(f"分卷表 ep{ep} 照旧排除", "入城" in txt, False)
+        eq(f"非标准标题提醒 ep{ep}", len(c.warnings) == 1 and "2.9 人物暗线速查" in c.warnings[0], True)
+    # 勾掉主线
+    c = BC.Context(_B(BIBLE), {}, 5, r, [], exclude={"主线:主线：玉佩"})
+    eq("主线可以勾掉", "主角得到一块玉佩" in c.build(), False)
+    # 标准标题不提醒
+    eq("标准标题", [BC.is_standard_excluded(t) for t in ("2.8a 暗线：周拾的身世", "3.5 分卷表（炼气篇）", "7.1b 道具出图补充",
+                                                     "4.3 定妆描述（出图用）", "10. 全剧总纲", "2.9 人物暗线速查")],
+       [True, True, True, True, True, False])
+
+
+def main():
+    for fn in CASES:
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001
+            import traceback
+            FAILS.append(f"{fn.__name__} 出错：{e}\n{traceback.format_exc()}")
+    if FAILS:
+        print(f"失败 {len(FAILS)} 项：")
+        for f in FAILS:
+            print(" -", f)
+        sys.exit(1)
+    print(f"全部通过（{len(CASES)} 组）")
+
+
+if __name__ == "__main__":
+    main()

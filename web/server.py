@@ -40,6 +40,12 @@ app = Flask(__name__, static_folder="static", static_url_path="/static")
 PUBLIC_DIR = SKILL_DIR / "public"
 CORS(app)
 
+# 拼进文件路径的 URL 参数（镜号、项目 ID、角色 ID）统一校验（第二轮任务 1.5，web/safe_paths.py）
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import safe_paths  # noqa: E402
+
+safe_paths.install(app)
+
 # ============================================================
 # 导入 run.py 的函数
 # ============================================================
@@ -371,18 +377,8 @@ def project_image_lock(project_id: str) -> threading.Lock:
 
 
 def project_style(p: pathlib.Path, meta: dict) -> str:
-    """项目画风。系列剧的项目每次都从圣经「画风」读：meta.json 里的只是转换那一刻抄的，圣经换了画风、
-    没重新转换的集会继续用旧画风出图（2026-12-06：第3集换画风后还是国风厚涂）。"""
-    src = meta.get("source")
-    if meta.get("series") and src and pathlib.Path(src).parent.parent.is_dir():
-        try:
-            import series as series_mod
-            cfg, _ = series_mod.load_series(pathlib.Path(src).parent.parent)
-            if cfg.get("style"):
-                return cfg["style"]
-        except (Exception, SystemExit) as e:  # 找不到圣经时 series.py 是 raise SystemExit
-            print(f"⚠️ {p.name} 读圣经画风失败，用 meta.json 里的：{e}")
-    return meta.get("style", "三渲二国风")
+    """项目画风（逻辑在 scripts/run.py project_style，第二轮任务 1.4 挪过去给编译器共用）。"""
+    return generator.project_style(p, meta)
 
 
 def project_aspect(meta: dict) -> str:
@@ -1277,7 +1273,7 @@ def api_prompt_preview(project_id: str, sid: str):
 
     if request.args.get("kind") == "video":
         frame_info = load_sb_manifest(p).get(sid, {})
-        req, label = generator.video_request(p, scene, script, style_info, frame_info, preview=True)
+        req, label = generator.video_request(p, scene, script, style_info, frame_info, preview=True, style_name=style)
         image = req.get("first_frame") or (req.get("images") or [None])[0]
         sig_path = p / "videos" / ".sigs" / f"{sid}.json"
         used = json.loads(sig_path.read_text(encoding="utf-8")).get("prompt") if sig_path.exists() else None
@@ -1350,7 +1346,7 @@ def start_video_scene_job(project_id: str, p: pathlib.Path, script: dict, scene:
             style = project_style(p, meta)
             style_info = generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"])
             # 与批量生成共用：首尾帧 / reference（挂角色参考音）按镜头选，提示词同一套
-            req, label = generator.video_request(p, scene, script, style_info, frame_info)
+            req, label = generator.video_request(p, scene, script, style_info, frame_info, style_name=style)
             log(f"🎬 视频模式：{label}")
 
             vid_dir.mkdir(parents=True, exist_ok=True)
@@ -1685,7 +1681,7 @@ def serve_example_video(filename: str):
     线上由 Vercel 静态目录优先命中，不会走到此路由。"""
     vid_dir = (PUBLIC_DIR / "videos").resolve()
     target = (vid_dir / filename).resolve()
-    if not str(target).startswith(str(vid_dir)):
+    if not safe_paths.inside(vid_dir, target):
         return jsonify({"error": "非法路径"}), 403
     if not target.exists():
         return jsonify({"error": "文件不存在"}), 404
@@ -1697,7 +1693,7 @@ def serve_builtin_music(filename: str):
     """内置音乐（public/music/）。"""
     music_dir = (PUBLIC_DIR / "music").resolve()
     target = (music_dir / filename).resolve()
-    if not str(target).startswith(str(music_dir)):
+    if not safe_paths.inside(music_dir, target):
         return jsonify({"error": "非法路径"}), 403
     if not target.exists():
         return jsonify({"error": "文件不存在"}), 404
@@ -1977,7 +1973,7 @@ def api_edit_intro_position(project_id: str):
         return jsonify({"error": "项目不存在"}), 404
     body = request.get_json(force=True, silent=True) or {}
     sid, name = str(body.get("sid") or ""), str(body.get("name") or "")
-    if not sid or not name:
+    if not safe_paths.valid_sid(sid) or not name:
         return jsonify({"error": "参数不完整"}), 400
     try:
         generator.save_intro_position(p, sid, name, body.get("x"), body.get("y"))
@@ -2312,7 +2308,7 @@ def api_serve_project_file(project_id: str, filepath: str):
         return jsonify({"error": "项目不存在"}), 404
 
     target = (p / filepath).resolve()
-    if not str(target).startswith(str(p.resolve())):
+    if not safe_paths.inside(p, target):
         return jsonify({"error": "非法路径"}), 403
     if not target.exists():
         return jsonify({"error": "文件不存在"}), 404
@@ -2334,7 +2330,7 @@ def api_serve_file(job_id: str, filepath: str):
         return jsonify({"error": "目录不存在"}), 404
 
     target = (out / filepath).resolve()
-    if not str(target).startswith(str(out.resolve())):
+    if not safe_paths.inside(out, target):
         return jsonify({"error": "非法路径"}), 403
     if not target.exists():
         return jsonify({"error": "文件不存在"}), 404

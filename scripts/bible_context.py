@@ -7,7 +7,8 @@
 - 本集：声明到的角色完整条目（4.1 段落 / 4.2 表行、音色卡、出场字幕、持握规则）、道具（7.1 形制和标记）、
   场景（固定场景表）、本集梗概引用到的伏笔、法术特效表里已解锁的行，以及标题或正文命中声明名字的设定小节。
 - 不进：没声明的角色/道具/场景详情、后面才解锁的专有名词和法术、全剧总纲、4.3 定妆描述、7.1b 出图补充、
-  8a 分镜短描述（这三样给出图和程序用）、风格参考、主线/暗线/分卷表（后面的剧情，给了会提前写，规则 22）。
+  8a 分镜短描述（这三样给出图和程序用）、风格参考、暗线/分卷表（后面的剧情，给了会提前写，规则 22）。
+- 主线：常驻层只带精简版（截到本集为止，见 mainline_digest；第二轮任务 1.2，2026-12-09）。
 
 每个条目有一个键（「角色:周拾」「道具:火折子」「设定:修为境界」……），网页上可以手动勾选增删（include/exclude），
 镜头稿 lint 发现用了没带进去的条目时自动加进 include（episodes/.context/epNN.json）。
@@ -20,8 +21,19 @@ import re
 import time
 
 # 标题关键词 → 类别（先匹配先得）。标题去掉编号后比对
-EXCLUDE_WORDS = ("全剧总纲", "定妆描述", "出图补充", "分镜短描述", "风格参考", "暗线", "主线", "分卷表")
+EXCLUDE_WORDS = ("全剧总纲", "定妆描述", "出图补充", "分镜短描述", "风格参考", "暗线", "分卷表")
 EXCLUDE_WHY = "后面的剧情、出图和程序用的内容不进写稿提示词（规则 22；外观由转换器补）"
+# 标准模板（docs/设定圣经模板.md、现有圣经）里会被排除的章节标题：去掉编号、括号和「：」后面的说明后，
+# 以这些开头的算标准标题，照旧安静地排除；关键词命中、但不是标准标题的（比如以后新加的「人物暗线速查」），
+# 照样排除，但在组装结果里醒目提醒（第二轮任务 1.3，2026-12-09）
+STANDARD_EXCLUDED = ("全剧总纲", "定妆描述", "角色定妆描述", "出图补充", "道具出图补充", "分镜短描述",
+                     "风格参考", "暗线", "分卷表")
+# 「主线」不再整节排除（第二轮任务 1.2）：里面有主角的长期目标和动机。放常驻层，只带精简版：
+# 按条目逐句截到「本集之后」的剧情之前（第N集 / 第N卷 / 卷N 换算成集数，超过本集就截断）；
+# 条目里写着「到……才揭」「真相」之类的整条只留加粗小标题；整节一个集数卷数都没写的，取第一段；最后限 MAINLINE_MAX 字
+MAINLINE_MAX = 800
+MAINLINE_FIRST_N = 300
+REVEAL_WORDS = ("才揭", "揭一半", "揭开", "揭穿", "才知道", "真相", "才说破")
 FILTERED = (  # (关键词, 类别)
     ("出场字幕", "intro"), ("音色", "voice"), ("持握", "holding"), ("固定场景", "scene"),
     ("伏笔", "foreshadow"), ("主要角色", "chars"), ("功能角色", "chars"), ("配角", "chars"),
@@ -64,12 +76,24 @@ def _sections(text: str) -> list[dict]:
     return out
 
 
+def _standard_head(t: str) -> str:
+    """「暗线：周拾的身世（…）」→「暗线」：去掉括号说明和冒号后面的副标题。"""
+    return re.split(r"[（(：:]", t, 1)[0].strip()
+
+
+def is_standard_excluded(title: str) -> bool:
+    h = _standard_head(_clean_title(title))
+    return any(h.startswith(w) for w in STANDARD_EXCLUDED)
+
+
 def _classify(sec: dict, first_child: bool) -> str:
     t = _clean_title(sec["title"])
     par = sec.get("parent")
     pt = _clean_title(par["title"]) if par else ""
     if any(w in t for w in EXCLUDE_WORDS) or any(w in pt for w in ("全剧总纲",)):
         return "excluded"
+    if "主线" in t:
+        return "mainline"
     for w, cat in FILTERED:
         if w in t:
             return cat
@@ -108,6 +132,122 @@ def _first_ep(v: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+_CN = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+
+
+def cn_int(s: str) -> int | None:
+    """「四十五」「一百一十二」「12」→ 整数；认不出返回 None。"""
+    s = (s or "").strip()
+    if s.isdigit():
+        return int(s)
+    if not s or any(c not in _CN and c not in "十百千" for c in s):
+        return None
+    total, num = 0, 0
+    for c in s:
+        if c in _CN:
+            num = _CN[c]
+        else:
+            unit = {"十": 10, "百": 100, "千": 1000}[c]
+            total += (num or 1) * unit
+            num = 0
+    return total + num
+
+
+def volume_starts(text: str) -> dict[int, int]:
+    """分卷表（表头有「卷」和「集数」）→ {卷号: 起始集}。没有分卷表返回空。"""
+    out: dict[int, int] = {}
+    head = None
+    for ln in text.split("\n"):
+        if not ln.strip().startswith("|"):
+            head = None
+            continue
+        cells = _cells(ln)
+        if head is None:
+            head = cells
+            continue
+        if set("".join(cells)) <= set("-: "):
+            continue
+        rec = dict(zip(head, cells))
+        if "卷" not in rec or "集数" not in rec:
+            continue
+        m = re.search(r"卷\s*([\d一二三四五六七八九十百千零〇两]+)", rec["卷"])
+        e = re.match(r"\s*(\d+)", rec["集数"])
+        n = cn_int(m.group(1)) if m else None
+        if n and e:
+            out.setdefault(n, int(e.group(1)))
+    return out
+
+
+def _refs(text: str, vols: dict[int, int]) -> list[int]:
+    """一段文字里提到的集数：第N集、第N–M集（取 N）、第N卷 / 卷N（换算成该卷第一集，换不了就跳过）。"""
+    eps = [int(m.group(1)) for m in re.finditer(r"第\s*(\d+)\s*(?:[–\-—~至到]\s*\d+\s*)?集", text)]
+    # 括号里的裸数字（「丹纹，32」）含义不定，不算
+    num = r"[\d一二三四五六七八九十百千零〇两]+"
+    # 第14卷、第24—25卷、第65、71卷（每个数都算）、卷四十五
+    for m in re.finditer(rf"第\s*({num}(?:\s*[、—–\-]\s*{num})*)\s*卷|卷\s*([一二三四五六七八九十百千零〇两]+)", text):
+        for x in re.findall(num, m.group(1) or m.group(2)):
+            n = cn_int(x)
+            if n and n in vols:
+                eps.append(vols[n])
+    return eps
+
+
+def mainline_digest(lines: list[str], ep: int, vols: dict[int, int]) -> tuple[str, str]:
+    """主线一节的精简版 → (文字, 取法说明)。见 MAINLINE_MAX 上面的说明。"""
+    body = "\n".join(lines).strip()
+    if not body:
+        return "", "空"
+    if not _refs(body, vols) and not any(w in body for w in REVEAL_WORDS):
+        paras = [p for p in re.split(r"\n\s*\n", body) if p.strip()]
+        first = paras[0].strip() if paras else ""
+        if len(first) > MAINLINE_FIRST_N:
+            first = first[:MAINLINE_FIRST_N].rstrip() + "……"
+        return first, "这一节没写集数卷数，取第一段" + ("（前 %d 字）" % MAINLINE_FIRST_N if len(paras[0].strip()) > MAINLINE_FIRST_N else "")
+    out, cut = [], 0
+    # 条目：列表项（- / 1.）或段落
+    items, buf = [], []
+    for ln in lines:
+        if re.match(r"^\s*(?:[-*]|\d+[.、])\s+", ln) or not ln.strip():
+            if buf:
+                items.append("\n".join(buf))
+            buf = [ln] if ln.strip() else []
+        else:
+            buf.append(ln)
+    if buf:
+        items.append("\n".join(buf))
+    for it in items:
+        m = re.match(r"^(\s*(?:[-*]|\d+[.、])?\s*\*\*[^*]+\*\*)", it)
+        head = m.group(1) if m else ""
+        head_ok = bool(head) and not _refs(head, vols) and not any(w in head for w in REVEAL_WORDS) \
+            and not any(x > ep for x in _refs(head, vols))
+        refs = _refs(it, vols)
+        if any(w in it for w in REVEAL_WORDS) and not (refs and max(refs) <= ep):
+            cut += 1  # 写着「才揭」「真相」、又没写明揭晓集数（或还没到）的整条不带
+            if head_ok:
+                out.append(head + "：……（后面才揭开，略）")
+            continue
+        sents = re.split(r"(?<=[。；;，,])", it)  # 按分句截：「到互相识破（第14卷），再到……」截到第14卷之前
+        keep = []
+        for s in sents:
+            if any(x > ep for x in _refs(s, vols)):
+                break
+            keep.append(s)
+        txt = "".join(keep).rstrip()
+        if len(keep) < len([s for s in sents if s.strip()]):
+            cut += 1
+            if not txt.strip() or txt.strip() == head.strip():
+                txt = (head + "：") if head_ok else ""
+            txt = (txt + "……（后面的剧情略）") if txt else ""
+        if txt.strip():
+            out.append(txt)
+    text = "\n".join(out).strip()
+    how = f"截到第{ep}集为止" + (f"，{cut} 条截短或只留小标题" if cut else "")
+    if len(text) > MAINLINE_MAX:
+        text = text[:MAINLINE_MAX].rstrip() + "……"
+        how += f"，限 {MAINLINE_MAX} 字"
+    return text, how
+
+
 class Context:
     """一集的上下文：keep(key) 决定条目带不带；entries 汇总每个键的字数，给网页显示和勾选。"""
 
@@ -122,6 +262,7 @@ class Context:
         self.include, self.exclude = set(include or ()), set(exclude or ())
         self.entries: dict[str, dict] = {}
         self.kept_units = 0
+        self.warnings: list[str] = []  # 组装时的醒目提醒（非标准标题被关键词排除等），给网页和提示词组装结果
         self.chars = set(resolved.get("chars", [])) | set(resolved.get("temps", []))
         self.items = set(resolved.get("items", []))
         self.scenes = set(resolved.get("scenes", []))
@@ -213,6 +354,8 @@ class Context:
     # ---- 主入口 ----
     def build(self) -> str:
         secs = _sections(self.b.text)
+        self.vols = volume_starts(self.b.text)
+        self.nonstandard_excluded: list[str] = []
         parts = []
         first_seen = set()
         for s in secs:
@@ -229,6 +372,19 @@ class Context:
                 continue
             if cat == "excluded":
                 self._decide(f"设定:{title}", False, "excluded", body, s["title"])
+                par = s.get("parent")
+                if not is_standard_excluded(s["title"]) and not (par and is_standard_excluded(par["title"])):
+                    self.nonstandard_excluded.append(s["title"])
+                continue
+            if cat == "mainline":
+                if self.profile == "fill":
+                    continue
+                text, how = mainline_digest(s["lines"], self.ep, self.vols)
+                if not self._decide(f"主线:{title}", True, "resident", text, s["title"]):
+                    continue
+                self.entries[f"主线:{title}"]["how"] = how
+                if text:
+                    parts.append(s["heading"] + "\n\n（精简版：" + how + "）\n" + text)
                 continue
             if self.profile == "fill" and (cat in FILL_SKIP_CATS or (
                     cat == "resident" and s["level"] >= 1 and not any(w in title for w in FILL_RESIDENT))):
@@ -264,6 +420,10 @@ class Context:
                 parts.append(s["heading"] + ("\n\n" + text if text else ""))
             elif text:
                 parts.append(text)
+        if self.nonstandard_excluded:
+            self.warnings.append("这些圣经章节标题里碰巧含「" + "/".join(EXCLUDE_WORDS) + "」之类的词，被当成后面剧情或出图资料排除了，"
+                                 "不在写稿提示词里：" + "、".join(self.nonstandard_excluded)
+                                 + "。如果是写稿要用的，在条目列表里勾回来，或者改个标题")
         cards = self.main_cards() if self.profile != "fill" else ""
         if cards:
             parts.insert(1 if parts else 0, cards)

@@ -15,6 +15,7 @@ from flask import jsonify, request
 import continuity as C  # scripts/ 已在 sys.path 里
 import grid_pick
 import run as generator
+import safe_paths  # web/ 已在 sys.path 里（server.py 装的），第二轮任务 1.5
 
 
 def register(app, ctx: dict):
@@ -320,6 +321,8 @@ def register(app, ctx: dict):
             return jsonify({"error": "项目不存在"}), 404
         body = request.get_json(force=True, silent=True) or {}
         src, text, target = body.get("src"), (body.get("text") or "").strip(), body.get("target")
+        if not safe_paths.valid_sid(src) or (target and not safe_paths.valid_sid(target)):
+            return jsonify({"error": "镜号格式不对（只能是 S01 这样）"}), 400
         src_img = p / "storyboard" / f"{src}.png"
         if not src or not src_img.exists() or not text:
             return jsonify({"error": "要选一张已有的分镜图，并写清「几秒后/前、换到什么机位、发生了什么」"}), 400
@@ -359,9 +362,12 @@ def register(app, ctx: dict):
         if not p:
             return jsonify({"error": "项目不存在"}), 404
         body = request.get_json(force=True, silent=True) or {}
-        f = derive_dir(p) / pathlib.Path(body.get("file") or "").name
+        name = safe_paths.safe_name(body.get("file"))
+        if not name or not safe_paths.valid_sid(body.get("sid")):
+            return jsonify({"error": "文件名或镜号格式不对"}), 400
+        f = derive_dir(p) / name
         script, scene = scene_of(p, body.get("sid"))
-        if not f.exists() or not scene:
+        if not safe_paths.inside(derive_dir(p), f) or not f.exists() or not scene:
             return jsonify({"error": "推演图或镜头不存在"}), 404
         info = C.load_json(f.with_suffix(".json"))
         _, si = style_info_of(p)
