@@ -39,8 +39,26 @@ def template_path(d: pathlib.Path, anth: bool) -> pathlib.Path:
     return DOCS / ("提示词谱模板_单元剧.md" if anth else "提示词谱模板.md")
 
 
-def render_template(t: str, lean: bool) -> str:
-    """处理〔查:…〕标记。full：只删标记（和加标记之前逐字一致）；lean：删整行，短语汇总成一句放在原处第一行的位置。"""
+LAYER_TAG = re.compile(r"〔层[:：]([^〕]+)〕")
+LAYERS = ("全稿", "骨架", "填充")
+
+
+def select_layer(t: str, layer: str) -> str:
+    """「镜头稿」一节按〔层:…〕取小节：标记行开始一个小节，到下一个标记行为止；开头没标的部分只属于全稿。
+    全稿 = 全部（一步出稿）。返回的文本里层标记已删掉。"""
+    out, cur = [], None
+    for ln in t.split("\n"):
+        m = LAYER_TAG.search(ln)
+        if m:
+            cur = {x.strip() for x in re.split(r"[,，、]", m.group(1))}
+        if layer == "全稿" or (cur and layer in cur):
+            out.append(LAYER_TAG.sub("", ln))
+    return "\n".join(out)
+
+
+def render_template(t: str, lean: bool, layer: str = "全稿") -> str:
+    """处理〔层:…〕和〔查:…〕标记。full：只删标记（和加标记之前逐字一致）；lean：〔查〕行删掉，短语汇总成一句放在原处第一行的位置。"""
+    t = select_layer(t, layer)
     if not lean:
         return CHECK_TAG.sub("", t)
     out, phrases, slot = [], [], None
@@ -207,13 +225,13 @@ def build(d: pathlib.Path, ep: int, body: dict | None = None) -> dict:
             "context": ctx_info, "warnings": warnings}
 
 
-def check_missing(d: pathlib.Path, ep: int, source: str) -> list[str]:
-    """镜头稿写完后：用到了这次没带进上下文的圣经条目，就记进 include（下次组装自动带上）。返回新加的键。"""
+def check_missing(d: pathlib.Path, ep: int, source: str, layer: str = "full") -> list[str]:
+    """镜头稿（或骨架）写完后：用到了这次没带进上下文的圣经条目，就记进 include（下次组装自动带上）。返回新加的键。"""
     syn = SY.find(d, ep)
-    if not syn or syn.get("decl") is None or not ep_path(d, ep).exists():
+    if not syn or syn.get("decl") is None:
         return []
     try:
-        e = S.Episode(d, ep)
+        e = S.Episode(d, ep, layer=layer)
     except SystemExit:
         return []
     cfg, bible = e.cfg, e.bible

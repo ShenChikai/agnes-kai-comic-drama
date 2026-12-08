@@ -577,9 +577,74 @@ async function renderEpisode() {
         ${L ? `<div style="margin-top:10px"><div class="muted" style="margin-bottom:4px">${esc(L.stats || '')}</div>${report(L)}</div>` : ''}
         ${shotsTable(e)}
       </div>
+      ${layerCard(e)}
       ${convertCard(e, '②')}
     </div></div>`;
   $('app').innerHTML = h;
+  if (e.gen_job) api('/api/jobs/' + e.gen_job).then(j => { if (j && (j.status === 'running' || j.status === 'pending')) watchLayer(e.gen_job); }).catch(() => {});
+}
+// ===================== 分层写：骨架 → 按场景填充（任务阶段 2） =====================
+function layerCard(e) {
+  const Ly = e.layers || {}, SL = e.skeleton_lint;
+  const gs = Ly.groups || [];
+  const gst = g => g.drift && g.drift.length ? `<span class="chip warn" title="骨架改过：${esc(g.drift.join('、'))}">骨架改过，要重填</span>`
+    : `<span class="chip ${g.filled ? 'ok' : ''}">${g.filled ? '已填' : '未填'}</span>`;
+  return `<div class="card step"><div class="card-title">①′ 分层写（可选）：骨架 → 按场景填充<span class="st chip ${Ly.skeleton ? 'ok' : ''}">${Ly.skeleton ? '有骨架' : '没骨架'}</span></div>
+    <div class="muted" style="margin-bottom:8px">一次写全所有字段容易漏规则。分两步：先写骨架（每镜秒数、承接、机位、地点、出场、露脸、台词，加导演阐述），检查过了再按场景一组一组补画面（keyframe、motion…）。
+      每步都可以复制提示词给网页 AI，也可以一键用 Agnes 跑（写完自动检查、回喂最多两轮）。填充合并进上面的镜头稿，骨架字段以骨架为准。</div>
+    <div class="row" style="margin-bottom:6px">
+      <button class="btn-primary" onclick="copyLayer('skeleton')">📋 复制骨架提示词</button>
+      <button class="btn-secondary" onclick="genLayer(['skeleton'])">⚡ 只写骨架</button>
+      <button class="btn-secondary" onclick="genLayer(['skeleton','fill'])">⚡ 骨架+填充一条龙</button>
+      <button class="btn-secondary" onclick="toggleSkel()">${Ly.skeleton ? '✏️ 看 / 改骨架' : '📥 粘贴骨架'}</button></div>
+    <div id="sk-edit" class="hidden"><textarea id="sk-text" class="huge" placeholder="把 AI 写的骨架粘贴到这里"></textarea>
+      <div class="row" style="margin-top:6px"><button class="btn-primary" onclick="saveSkel()">保存并检查骨架</button><span class="muted" id="sk-msg"></span></div></div>
+    ${SL ? `<div style="margin-top:6px"><div class="muted">骨架检查：${esc(SL.stats || '')}</div>${report(SL)}</div>` : ''}
+    ${gs.length ? `<table class="t" style="margin-top:8px"><tr><th>组</th><th>镜头</th><th>地点</th><th>状态</th><th></th></tr>
+      ${gs.map(g => `<tr><td>${g.n}</td><td>${esc(g.ids.join('、'))}</td><td>${esc(g.location)}</td><td>${gst(g)}</td>
+        <td><button class="btn-secondary" style="padding:3px 10px" onclick="copyLayer('fill', ${g.n})">📋 填充提示词</button>
+          <button class="btn-secondary" style="padding:3px 10px" onclick="genLayer(['fill'], [${g.n}])">⚡ 重填</button></td></tr>`).join('')}</table>
+      ${Ly.skeleton_newer ? '<div class="muted" style="color:#b45309">⚠️ 骨架比镜头稿新：改过骨架的组要重填</div>' : ''}
+      <div class="row" style="margin-top:6px"><button class="btn-secondary" onclick="genLayer(['fill'])">⚡ 一键填充全部</button>
+        <button class="btn-secondary" onclick="$('fill-edit').classList.toggle('hidden')">📥 粘贴填充结果</button></div>
+      <div id="fill-edit" class="hidden"><textarea id="fill-text" class="big" placeholder="把网页 AI 写的这一组（可以一次贴几组）的镜头块粘贴到这里"></textarea>
+        <div class="row" style="margin-top:6px"><button class="btn-primary" onclick="saveFill()">合并进镜头稿并检查</button><span class="muted" id="fill-msg"></span></div></div>` : ''}
+    <div id="layer-log"></div></div>`;
+}
+async function toggleSkel() {
+  const box = $('sk-edit'); box.classList.toggle('hidden');
+  if (!box.classList.contains('hidden') && !$('sk-text').value) {
+    const r = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/skeleton`).catch(() => null);
+    if (r) $('sk-text').value = r.text || '';
+  }
+}
+async function copyLayer(layer, group) {
+  try {
+    const r = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/layer-prompt`, { method: 'POST', body: ctxBody({ layer, group }) });
+    await navigator.clipboard.writeText(r.prompt);
+    toast(`📋 已复制${layer === 'fill' ? `第 ${group} 组填充` : '骨架'}提示词（${r.chars} 字）` + ((r.warnings || []).length ? '\n⚠️ ' + r.warnings.join('\n⚠️ ') : ''), 4000);
+  } catch (e) { toast('❌ ' + e.message, 4000); }
+}
+async function genLayer(steps, groups) {
+  const what = steps.length === 2 ? '骨架和填充' : steps[0] === 'skeleton' ? '骨架' : (groups ? `第 ${groups.join('、')} 组填充` : '全部填充');
+  if (!confirm(`用 Agnes（agnes-3.0-flash）一键写${what}？旧稿先备份到 episodes/_history/。`)) return;
+  try {
+    const r = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/generate`, { method: 'POST', body: ctxBody({ steps, groups: groups || [] }) });
+    watchLayer(r.job_id);
+  } catch (e) { toast('❌ ' + e.message, 4000); }
+}
+function watchLayer(id) { const b = $('layer-log'); if (b) pollJob(id, b, () => renderEpisode()); }
+async function saveSkel() {
+  $('sk-msg').textContent = '保存并检查中…';
+  try { const r = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/skeleton`, { method: 'PUT', body: { text: $('sk-text').value } });
+    toast('✅ 骨架已保存并检查' + ((r.context_added || []).length ? `\n🧩 用了提示词里没带的圣经条目：${r.context_added.join('、')}，下次自动带上` : ''), 4000); renderEpisode();
+  } catch (e) { $('sk-msg').textContent = '❌ ' + e.message; }
+}
+async function saveFill() {
+  $('fill-msg').textContent = '合并中…';
+  try { const r = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/fill`, { method: 'PUT', body: { text: $('fill-text').value } });
+    toast(`✅ 已合并 ${r.filled.join('、')}` + ((r.context_added || []).length ? `\n🧩 用了提示词里没带的圣经条目：${r.context_added.join('、')}，下次自动带上` : ''), 4000); renderEpisode();
+  } catch (e) { $('fill-msg').textContent = '❌ ' + e.message; }
 }
 // 镜头一览、检查结果、转换：连续剧和单元剧共用
 function shotsTable(e) {

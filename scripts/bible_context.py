@@ -30,6 +30,11 @@ FILTERED = (  # (关键词, 类别)
 RESIDENT_WORDS = ("制作参数", "剧名", "叙事规则", "称呼", "相处模式", "法术特效")
 LORE_PARENTS = ("世界观", "本事", "金手指", "兵器", "法宝")  # 这些大节下的小节按需带（世界观第一节常驻）
 
+# 填充画面时（任务阶段 2）只带这些：常驻里只留制作参数和法术特效；角色、持握、道具、场景、按需设定照常；
+# 音色、出场字幕、伏笔、称呼、叙事规则、主要角色速查不带（台词在骨架里已经定了）
+FILL_RESIDENT = ("制作参数", "法术特效")
+FILL_SKIP_CATS = ("voice", "intro", "foreshadow")
+
 LAYER_NAMES = {"resident": "常驻", "episode": "本集", "lore": "设定", "excluded": "不进"}
 
 
@@ -107,8 +112,10 @@ class Context:
     """一集的上下文：keep(key) 决定条目带不带；entries 汇总每个键的字数，给网页显示和勾选。"""
 
     def __init__(self, bible, cfg: dict, ep: int, resolved: dict, foreshadow: list[str],
-                 include: set | None = None, exclude: set | None = None):
+                 include: set | None = None, exclude: set | None = None, profile: str = "draft"):
+        """profile：draft（写镜头稿/骨架，默认）/ fill（填充画面：只要画面用得上的条目，见 FILL_KEEP）。"""
         self.b, self.cfg, self.ep = bible, cfg, ep
+        self.profile = profile
         self.anth = cfg.get("kind") == "anthology"
         self.r = resolved
         self.fs = set(foreshadow or [])
@@ -223,6 +230,9 @@ class Context:
             if cat == "excluded":
                 self._decide(f"设定:{title}", False, "excluded", body, s["title"])
                 continue
+            if self.profile == "fill" and (cat in FILL_SKIP_CATS or (
+                    cat == "resident" and s["level"] >= 1 and not any(w in title for w in FILL_RESIDENT))):
+                continue
             if cat == "lore":
                 hit = any(k in title for k in self.lore_keys) or any(k in body for k in self.lore_keys)
                 if not self._decide(f"设定:{title}", hit, "lore", body, s["title"]):
@@ -254,7 +264,7 @@ class Context:
                 parts.append(s["heading"] + ("\n\n" + text if text else ""))
             elif text:
                 parts.append(text)
-        cards = self.main_cards()
+        cards = self.main_cards() if self.profile != "fill" else ""
         if cards:
             parts.insert(1 if parts else 0, cards)
         txt = "\n\n".join(p for p in parts if p.strip())

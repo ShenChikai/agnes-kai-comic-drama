@@ -21,6 +21,7 @@ import uuid
 from flask import Response, jsonify, request, send_file
 
 import series as S  # scripts/ 已在 sys.path 里
+import layered as L
 import prompt_builder as PB
 import synopsis as SY
 
@@ -398,6 +399,8 @@ def register(app, ctx: dict):
                         "gen_job": gen_jobs.get((name, ep)),
                         "expansion": xp.read_text(encoding="utf-8") if xp.exists() else "",
                         "lint": lint_report(d, ep), "project": project_status(cfg, ep),
+                        "layers": None if S.is_anthology(cfg) else L.group_status(d, ep),
+                        "skeleton_lint": L.lint_skeleton(d, ep) if L.skeleton_path(d, ep).exists() else None,
                         "prev": ep - 1 if find_ep(d, ep - 1) else None, "next": ep + 1 if find_ep(d, ep + 1) else None})
 
     PromptError = PB.PromptError
@@ -417,6 +420,59 @@ def register(app, ctx: dict):
         except PromptError as ex:
             return jsonify({"error": str(ex)}), 400
         return jsonify(r)
+
+    # ---------------- 分层写：骨架 → 按场景填充（scripts/layered.py） ----------------
+    @app.route("/api/series/<name>/episodes/<int:ep>/layer-prompt", methods=["POST"])
+    def episode_layer_prompt(name, ep):
+        """body：layer（skeleton / fill）、group（fill 用，从 1 起）、mode、include、exclude、revise。"""
+        d = series_dir(name)
+        if not d:
+            return jsonify({"error": "剧集不存在"}), 404
+        body = request.get_json(force=True, silent=True) or {}
+        try:
+            if body.get("layer") == "fill":
+                r = L.fill_prompt(d, ep, int(body.get("group") or 1), body)
+            else:
+                r = L.skeleton_prompt(d, ep, body)
+        except (PromptError, SystemExit) as ex:
+            return jsonify({"error": str(ex)}), 400
+        return jsonify(r)
+
+    @app.route("/api/series/<name>/episodes/<int:ep>/skeleton", methods=["GET", "PUT"])
+    def episode_skeleton(name, ep):
+        d = series_dir(name)
+        if not d:
+            return jsonify({"error": "剧集不存在"}), 404
+        sp = L.skeleton_path(d, ep)
+        added = []
+        if request.method == "PUT":
+            text = (request.get_json(force=True, silent=True) or {}).get("text") or ""
+            if not text.strip():
+                return jsonify({"error": "内容是空的"}), 400
+            L.save(sp, L.extract_markdown(text) if "```" in text else text)
+            added = PB.check_missing(d, ep, "粘贴保存·骨架", layer="skeleton")
+        return jsonify({"text": sp.read_text(encoding="utf-8") if sp.exists() else "",
+                        "lint": L.lint_skeleton(d, ep) if sp.exists() else None,
+                        "layers": L.group_status(d, ep), "context_added": added})
+
+    @app.route("/api/series/<name>/episodes/<int:ep>/fill", methods=["PUT"])
+    def episode_fill(name, ep):
+        """粘贴某一组（或几组）的填充结果：按镜号合并进完整镜头稿，骨架字段以骨架为准。"""
+        d = series_dir(name)
+        if not d:
+            return jsonify({"error": "剧集不存在"}), 404
+        sp, fp = L.skeleton_path(d, ep), L.full_path(d, ep)
+        if not sp.exists():
+            return jsonify({"error": "还没有骨架"}), 400
+        text = (request.get_json(force=True, silent=True) or {}).get("text") or ""
+        text = L.extract_markdown(text) if "```" in text else text
+        merged, filled = L.merge(sp.read_text(encoding="utf-8"), text, fp.read_text(encoding="utf-8") if fp.exists() else "")
+        if not filled:
+            return jsonify({"error": "没认出镜头块（每镜要以「### S01」开头，镜号要在骨架里）"}), 400
+        L.save(fp, merged)
+        added = PB.check_missing(d, ep, "粘贴保存·填充")
+        return jsonify({"ok": True, "filled": filled, "lint": lint_report(d, ep), "layers": L.group_status(d, ep),
+                        "context_added": added})
 
     # ---------------- 梗概声明字段：检查、补字段（scripts/synopsis.py） ----------------
     @app.route("/api/series/<name>/synopsis/check", methods=["GET"])
@@ -479,13 +535,41 @@ def register(app, ctx: dict):
 
     @app.route("/api/series/<name>/episodes/<int:ep>/generate", methods=["POST"])
     def episode_generate(name, ep):
-        """单元剧一键生成镜头稿（后台任务）：agnes-3.0-flash 按提示词写 → 保存 → 检查；
-        有错误就把检查结果发回去让它改一轮。旧稿先备份到 _history/。"""
+        """一键生成镜头稿（后台任务，agnes-3.0-flash）。旧稿先备份到 _history/。
+        单元剧：一步写全 → 检查 → 回喂两轮。
+        连续剧：分层（scripts/layered.py）。body.steps：["skeleton"] / ["fill"] / 两个都要（默认）；body.groups：只重填这几组。"""
         d = series_dir(name)
         if not d:
             return jsonify({"error": "剧集不存在"}), 404
+        body = request.get_json(force=True, silent=True) or {}
         if not anthology(d):
-            return jsonify({"error": "一键生成目前只给单元剧用；连续剧请复制提示词给网页版 AI"}), 400
+            steps = [s for s in (body.get("steps") or ["skeleton", "fill"]) if s in ("skeleton", "fill")]
+            if not steps:
+                return jsonify({"error": "steps 只能是 skeleton、fill"}), 400
+            if steps == ["fill"] and not L.skeleton_path(d, ep).exists():
+                return jsonify({"error": "还没有骨架，先写骨架"}), 400
+            running = gen_jobs.get((name, ep))
+            if running and jobs.get(running, {}).get("status") in ("pending", "running"):
+                return jsonify({"job_id": running})
+            job_id = f"series_{uuid.uuid4().hex[:8]}_draft"
+            jobs[job_id] = {"id": job_id, "project_id": f"series:{name}", "task_type": "draft", "status": "pending",
+                            "logs": [], "result": None, "created_at": time.time()}
+            gen_jobs[(name, ep)] = job_id
+            only = [int(x) for x in (body.get("groups") or []) if str(x).isdigit()]
+            opts = {k: body[k] for k in ("mode", "include", "exclude") if k in body}
+
+            def _run_layered():
+                jobs[job_id]["status"] = "running"
+                try:
+                    rep = L.run(S._client(), d, ep, steps, only or None, opts, log=print)
+                    jobs[job_id]["status"] = "done"
+                    print("✅ 已保存" + ("，还有错误要手动改" if rep.get("errors") else ""))
+                except BaseException as ex:
+                    jobs[job_id]["status"] = "failed"
+                    print(f"❌ {ex}")
+
+            start_job_thread(job_id, _run_layered)
+            return jsonify({"job_id": job_id})
         try:
             prompt = build_prompt(d, ep, "draft", {})
         except PromptError as ex:
