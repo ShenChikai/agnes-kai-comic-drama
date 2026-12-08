@@ -97,7 +97,25 @@ def register(app, ctx: dict):
                           "web": bool(s.get("video_model_web")), "effective": compilers.model_of(p, s),
                           "video_by": used, "seconds": s.get("seconds")})
         return jsonify({"project": compilers.project_model(p), "project_web": bool(meta.get("video_model_web")),
-                        "bible": bible_model(meta), "shots": shots})
+                        "bible": bible_model(meta), "shots": shots, "resolution": meta.get("seedance_resolution") or ""})
+
+    @app.route("/api/projects/<pid>/video-resolution", methods=["PUT"])
+    def project_resolution_put(pid):
+        """Seedance 出片分辨率（meta.seedance_resolution）：480p / 720p / 1080p，空 = 默认 720p。
+        Flash 只有 480p/720p，选了 1080p 的 Flash 镜头按 720p 出。分辨率进请求体，改了算「视频模型或模式换了」。"""
+        p = validate_project(pid)
+        if not p:
+            return jsonify({"error": "项目不存在"}), 404
+        res = (request.get_json(force=True, silent=True) or {}).get("resolution") or ""
+        if res and res not in registry.RES_PIXELS:
+            return jsonify({"error": f"分辨率只能是 {' / '.join(registry.RES_PIXELS)}"}), 400
+        meta = read_json(meta_path(p), {})
+        if res:
+            meta["seedance_resolution"] = res
+        else:
+            meta.pop("seedance_resolution", None)
+        meta_path(p).write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        return jsonify({"ok": True, "resolution": res})
 
     @app.route("/api/projects/<pid>/video-model", methods=["PUT"])
     def project_model_put(pid):
@@ -196,7 +214,8 @@ def register(app, ctx: dict):
             sec = int(s.get("seconds") or 5)
             lo, hi = registry.seconds_range(key)
             sec = min(hi, max(lo, sec))
-            est = registry.estimate(key, sec)
+            res = read_json(meta_path(p), {}).get("seedance_resolution")
+            est = registry.estimate(key, sec, res if res in registry.MODELS[key].get("resolutions", ()) else None)
             rows.append({"id": s["id"], "model": key, "label": registry.label(key), "seconds": sec,
                          "cny": est["cny"] if est else None, "usd": est["usd"] if est else None})
             m = by_model.setdefault(key, {"label": registry.label(key), "n": 0, "seconds": 0, "cny": 0.0, "usd": 0.0,
@@ -212,4 +231,39 @@ def register(app, ctx: dict):
                 "note": "按注册表单价估算（token = 宽×高×24×秒÷1024，单价为第三方汇总，待核实），以控制台账单为准"}
 
     ctx_out["estimate_for"] = estimate_for
+
+    @app.route("/api/series/<name>/video-estimate", methods=["POST"])
+    def series_video_estimate(name):
+        """系列批量视频前的估价：body {episodes: [集号]}，每集按项目里还没出视频的镜头算（没转换的集算 0）。"""
+        d = series_dir(name)
+        if not d:
+            return jsonify({"error": "剧集不存在"}), 404
+        eps = (request.get_json(force=True, silent=True) or {}).get("episodes") or []
+        try:
+            eps = [int(x) for x in eps]
+        except (TypeError, ValueError):
+            return jsonify({"error": "集号要是数字"}), 400
+        cfg, _ = S.load_series(d)
+        total = {"n": 0, "seconds": 0, "cny": 0.0, "usd": 0.0}
+        by_model, per_ep = {}, []
+        for ep in eps:
+            p = S.WORKSPACE_OUTPUT / f"{cfg.get('project_prefix', 'series')}_ep{ep:02d}"
+            script = read_json(p / "script.json", None)
+            if not script:
+                per_ep.append({"ep": ep, "n": 0, "note": "还没转换"})
+                continue
+            r = estimate_for(p, script)
+            per_ep.append({"ep": ep, **r["total"]})
+            for k in ("n", "seconds"):
+                total[k] += r["total"][k]
+            total["cny"] = round(total["cny"] + r["total"]["cny"], 2)
+            total["usd"] = round(total["usd"] + r["total"]["usd"], 3)
+            for k, m in r["by_model"].items():
+                b = by_model.setdefault(k, {**m, "n": 0, "seconds": 0, "cny": 0.0, "usd": 0.0})
+                b["n"] += m["n"]; b["seconds"] += m["seconds"]
+                b["cny"] = round(b["cny"] + m["cny"], 2); b["usd"] = round(b["usd"] + m["usd"], 3)
+        return jsonify({"total": total, "by_model": by_model, "episodes": per_ep,
+                        "paid": any(m["priced"] for m in by_model.values()),
+                        "note": "按注册表单价估算（待核实），以控制台账单为准"})
+
     return ctx_out

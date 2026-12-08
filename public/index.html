@@ -740,6 +740,18 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
         <button class="btn-secondary" onclick="addExtraKey()">添加</button>
       </div>
     </div>
+    <div class="form-group">
+      <label>Seedance 2.5（火山方舟 / BytePlus）</label>
+      <div class="key-hint">项目或镜头选了 Seedance 才用。Key 只存在本机 web/config.json。接口地址默认国内火山方舟；用国际版（BytePlus）填
+        <code id="sd-intl"></code>。模型 ID 国内外可能不同，以控制台为准，留空用默认。</div>
+      <div id="sd-state" class="key-hint"></div>
+      <div class="key-add"><input id="sd-key" type="password" placeholder="Seedance API Key（留空不修改）"></div>
+      <div class="key-add"><input id="sd-base" placeholder="接口地址（留空 = 默认）"></div>
+      <div class="key-add"><input id="sd-model" placeholder="Seedance 2.5 模型 ID（留空 = 默认）">
+        <input id="sd-flash" placeholder="Seedance 2.5 Flash 模型 ID（留空 = 默认）"></div>
+      <div class="key-add"><button class="btn-secondary" onclick="saveSeedance()">保存 Seedance 设置</button>
+        <button class="btn-secondary" onclick="saveSeedance(true)" title="删掉本机保存的 Seedance Key">删除 Key</button></div>
+    </div>
     <div class="settings-foot">
       <div id="settings-msg"></div>
       <button class="btn-secondary" onclick="closeModal('modal-settings')">关闭</button>
@@ -1073,7 +1085,27 @@ function renderKeyList(rows) {
 }
 
 function refreshSettings() {
-  return api('/api/config').then(cfg => renderKeyList(cfg.video_keys || []));
+  return api('/api/config').then(cfg => { renderKeyList(cfg.video_keys || []); renderSeedanceSettings(cfg.seedance || {}); });
+}
+function renderSeedanceSettings(s) {  // 第二轮任务 3.3
+  document.getElementById('sd-intl').textContent = (s.intl_base || '');
+  document.getElementById('sd-state').textContent = (s.has_key ? `已配 Key：${s.SEEDANCE_API_KEY}` : '还没配 Key') +
+    `；地址：${s.SEEDANCE_BASE_URL || ''}；模型：${s.SEEDANCE_MODEL_ID || ''} / ${s.SEEDANCE_FLASH_MODEL_ID || ''}`;
+  document.getElementById('sd-key').value = '';
+  document.getElementById('sd-base').value = s.SEEDANCE_BASE_URL && s.SEEDANCE_BASE_URL !== s.default_base ? s.SEEDANCE_BASE_URL : '';
+  document.getElementById('sd-model').value = s.SEEDANCE_MODEL_ID || '';  // 填上现在用的值，保存时不会被清掉
+  document.getElementById('sd-flash').value = s.SEEDANCE_FLASH_MODEL_ID || '';
+}
+function saveSeedance(removeKey) {
+  const body = { SEEDANCE_BASE_URL: document.getElementById('sd-base').value.trim(),
+                 SEEDANCE_MODEL_ID: document.getElementById('sd-model').value.trim(),
+                 SEEDANCE_FLASH_MODEL_ID: document.getElementById('sd-flash').value.trim() };
+  const k = document.getElementById('sd-key').value.trim();
+  if (removeKey) { if (!confirm('删掉本机保存的 Seedance Key？')) return; body.SEEDANCE_API_KEY = ''; }
+  else if (k) body.SEEDANCE_API_KEY = k;
+  api('/api/config', { method: 'POST', body }).then(refreshSettings)
+    .then(() => { document.getElementById('settings-msg').textContent = '✅ Seedance 设置已保存'; VM.models = []; })
+    .catch(e => { document.getElementById('settings-msg').textContent = '❌ ' + e.message; });
 }
 
 function openSettingsModal() {
@@ -1762,6 +1794,9 @@ function renderModelBar() {
     <span title="写进项目 meta.video_model，立刻生效：之后出的视频、视频提示词预览、写稿规则和 lint 都按它；已出的视频不算过期（镜头板标「模型已切换」）">🎞️ 视频模型：</span>
     <select onchange="setProjectModel(this.value)">${opts}</select>
     ${VM.proj.project_web ? `<button class="btn-secondary btn-small" onclick="setProjectModel('')" title="不再单独指定，跟随圣经制作参数「视频模型」（${esc(bible)}）">↩ 跟随圣经（${esc(bible)}）</button>` : `<span style="color:#8b949e">（跟随圣经）</span>`}
+    ${cur.family === 'seedance' || VM.proj.shots.some(s => (VM.models.find(m => m.key === s.effective) || {}).family === 'seedance')
+      ? `<span title="Seedance 出片分辨率：480p 最便宜，适合先试；Flash 没有 1080p（选了按 720p 出）">分辨率</span>
+         <select onchange="setResolution(this.value)">${['', '480p', '720p', '1080p'].map(r => `<option value="${r}" ${VM.proj.resolution === r ? 'selected' : ''}>${r || '默认 720p'}</option>`).join('')}</select>` : ''}
     ${cur.status && !cur.status.ok ? `<span style="color:#d29922">⚠️ ${esc(cur.status.why)}：可以预览提示词，出片会被拦下</span>` : ''}
     <span style="margin-left:12px">选中 <b id="vm-picked">${VM.picked.size}</b> 镜改成</span>
     <select id="vm-bulk"><option value="">跟随项目</option>${VM.models.map(m => `<option value="${m.key}">${esc(m.label)}</option>`).join('')}</select>
@@ -1781,6 +1816,10 @@ function renderShotModel(sid) {
     <select style="font-size:12px;padding:2px 4px" onchange="setShotModel(['${sid}'], this.value)">
       ${opt('', s.model ? '跟随项目' : `跟随项目（${eff.label}）`)}${VM.models.map(m => opt(m.key, vmLabel(m))).join('')}
     </select>${by}`;
+}
+async function setResolution(resolution) {
+  try { await api(`/api/projects/${currentProject}/video-resolution`, { method: 'PUT', body: { resolution } }); loadVideoModels(); }
+  catch (e) { showToast('❌ ' + e.message); }
 }
 function pickShot(sid, on) { on ? VM.picked.add(sid) : VM.picked.delete(sid); const b = document.getElementById('vm-picked'); if (b) b.textContent = VM.picked.size; }
 function pickAllShots(on) { VM.picked = new Set(on ? VM.proj.shots.map(s => s.id) : []); renderModelBar(); VM.proj.shots.forEach(s => renderShotModel(s.id)); }
@@ -2074,8 +2113,27 @@ async function restoreRefine(sid) {
   } catch (e) { alert(e.message); }
 }
 
+
+// 花钱保护（第二轮任务 3.4）：出片前按注册表单价估算；有要花钱的模型就弹窗确认，有不能出片的模型先说清楚
+function costText(r) {
+  const lines = Object.values(r.by_model || {}).map(m =>
+    `· ${m.label}：${m.n} 条，共 ${m.seconds} 秒` + (m.priced ? `，约 ¥${m.cny}（$${m.usd}）` : '（不单独计费）') + (m.status && !m.status.ok ? `  ⚠️ ${m.status.why}，这些镜头会被拦下` : ''));
+  return lines.join('\n') + `\n合计 ${r.total.n} 条、${r.total.seconds} 秒` + (r.paid ? `，估算约 ¥${r.total.cny}` : '') + (r.paid ? `\n（${r.note || '估算，待核实'}）` : '');
+}
+async function confirmVideoCost(sids) {
+  let r;
+  try { r = await api(`/api/projects/${currentProject}/video-estimate`, { method: 'POST', body: sids ? { sids } : {} }); }
+  catch (e) { return confirm('估价失败（' + e.message + '），仍然出片？'); }
+  const blocked = Object.values(r.by_model || {}).filter(m => m.status && !m.status.ok);
+  if (!r.total.n) { alert('没有要出的镜头（已有视频的会跳过）'); return false; }
+  if (!r.paid && !blocked.length) return true;  // 只有 Agnes：和以前一样不弹窗
+  if (blocked.length && blocked.length === Object.keys(r.by_model).length) { alert('不能出片：\n' + costText(r)); return false; }
+  return confirm((sids ? `出 ${sids.join('、')} 的视频` : '批量出视频') + '：\n' + costText(r) + '\n\n确定开始？');
+}
+
 async function generateAllVideos() {
   if (!currentProject) return;
+  if (!(await confirmVideoCost(null))) return;
   try {
     const data = await api(`/api/projects/${currentProject}/videos/generate-all`, { method: 'POST' });
     pollJob(data.job_id, 'prod-job', () => refreshProduction());
@@ -2084,6 +2142,7 @@ async function generateAllVideos() {
 
 async function generateVideoScene(sid) {
   if (!currentProject) return;
+  if (!(await confirmVideoCost([sid]))) return;
   try {
     const data = await api(`/api/projects/${currentProject}/videos/${sid}/generate`, { method: 'POST' });
     pollJob(data.job_id, 'prod-job', () => refreshProduction());

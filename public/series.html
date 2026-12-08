@@ -547,7 +547,15 @@ async function startBatch(stage) {
   const eps = [...document.querySelectorAll('.bchk:checked')].map(c => +c.value);
   if (!eps.length) return toast('先勾选要跑的集');
   const what = { storyboard: '分镜', videos: '视频', both: '分镜+视频' }[stage];
-  if (!confirm(`批量${what}：第 ${eps.join('、')} 集，逐集生成（已有的跳过）。
+  let cost = '';
+  if (stage !== 'storyboard') {  // 花钱保护（第二轮任务 3.4）：按各集项目里还没出视频的镜头估算
+    try { const r = await api(`/api/series/${encodeURIComponent(SNAME)}/video-estimate`, { method: 'POST', body: { episodes: eps } });
+      cost = '\n\n要出的视频：\n' + Object.values(r.by_model).map(m => `· ${m.label}：${m.n} 条，${m.seconds} 秒`
+        + (m.priced ? `，约 ¥${m.cny}` : '') + (m.status && !m.status.ok ? `（⚠️ ${m.status.why}，会被拦下）` : '')).join('\n')
+        + `\n合计 ${r.total.n} 条` + (r.paid ? `，估算约 ¥${r.total.cny}（待核实，以控制台账单为准）` : '');
+    } catch (e) { cost = '\n\n（估价失败：' + e.message + '）'; }
+  }
+  if (!confirm(`批量${what}：第 ${eps.join('、')} 集，逐集生成（已有的跳过）。${cost}
 期间可以关掉页面，回来再看进度。确定开始？`)) return;
   try {
     const r = await api(`/api/series/${encodeURIComponent(SNAME)}/batch`, { method: 'POST', body: { stage, episodes: eps } });
