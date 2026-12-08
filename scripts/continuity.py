@@ -240,7 +240,7 @@ def choose_cell(p: pathlib.Path, sid: str, grid_file: str | None, cell: int | No
         if not g or not cell or not 1 <= cell <= len(g["cells"]):
             raise ValueError("没有这个宫格或格子")
         st["chosen"] = {"grid": pathlib.Path(g["file"]).name, "cell": cell, "path": g["cells"][cell - 1],
-                        "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+                        "at": time.strftime("%Y-%m-%d %H:%M:%S"), "source": "manual"}  # 手动选的：自动打分不覆盖
     save_json(grid_dir(p, sid) / "grid.json", st)
     return st["chosen"]
 

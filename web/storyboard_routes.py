@@ -13,6 +13,7 @@ import uuid
 from flask import jsonify, request
 
 import continuity as C  # scripts/ 已在 sys.path 里
+import grid_pick
 import run as generator
 
 
@@ -92,6 +93,7 @@ def register(app, ctx: dict):
             return jsonify({"error": "项目不存在"}), 404
         st = C.grid_state(p, sid)
         grids = [{**g, "url": files_url(pid, p, g["file"]), "cells": [files_url(pid, p, c) for c in g["cells"]],
+                  "scores": g.get("scores"),
                   "name": pathlib.Path(g["file"]).name} for g in st.get("grids", []) if pathlib.Path(g["file"]).exists()]
         return jsonify({"grids": grids[::-1], "chosen": st.get("chosen")})
 
@@ -126,8 +128,28 @@ def register(app, ctx: dict):
                 out.parent.mkdir(parents=True, exist_ok=True)
                 generator.download_image(url, out)
             ent = C.save_grid(p, sid, out, n, prompt, url)
-            log(f"✅ 已切成 {len(ent['cells'])} 格（{'按分隔线' if ent['split'] == 'lines' else '没找到分隔线，均分'}），在网页上点选一格")
+            log(f"✅ 已切成 {len(ent['cells'])} 格（{'按分隔线' if ent['split'] == 'lines' else '没找到分隔线，均分'}）")
+            if meta.get("grid_autopick", True):  # 阶段 6：视觉模型按规则打分，默认选最高分（一次对话调用）
+                log("🧮 视觉模型按规则给每格打分…")
+                client, rl = get_client_and_rl()
+                grid_pick.score_and_pick(client, rl, p, sid, load_script(p) or {}, out.name, log)
             return {"grid": out.name}
+
+        run_job(job_id, work)
+        return jsonify({"job_id": job_id})
+
+    @app.route("/api/projects/<pid>/storyboard/<sid>/grid/score", methods=["POST"])
+    def grid_score(pid, sid):
+        """给某张宫格（body.grid，默认最新）重新打分（一次视觉模型调用）；没手动选过时自动选最高分。"""
+        p = validate_project(pid)
+        if not p:
+            return jsonify({"error": "项目不存在"}), 404
+        grid = (request.get_json(force=True, silent=True) or {}).get("grid")
+        job_id = new_job(pid, f"gridscore_{sid}")
+
+        def work(log):
+            client, rl = get_client_and_rl()
+            return grid_pick.score_and_pick(client, rl, p, sid, load_script(p) or {}, grid, log)
 
         run_job(job_id, work)
         return jsonify({"job_id": job_id})
