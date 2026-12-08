@@ -7,7 +7,7 @@
     .venv/Scripts/python.exe scripts/series_outline.py "output/破禁修仙" --pdf           # 另外把所有文档打成 PDF
     .venv/Scripts/python.exe scripts/series_outline.py "output/破禁修仙" --pdf 圣经 卷一  # 只打文件名里带这些字的
 
-- 全剧大纲：从圣经第10节「全剧总纲」、2.2a「破禁之路」、3.5「分卷表」摘出来，写成《剧名》全剧大纲.md。
+- 全剧大纲：从圣经里标题含「全剧总纲」「分卷表」的两节（必需）和剧特有的几节（OUTLINE_SECTIONS，如「破禁之路」「守史铁律」）摘出来，写成《剧名》全剧大纲.md。
   它只是摘录，以圣经为准：要改大纲，改圣经，再跑一遍这个脚本；不要直接改大纲 md（下次会被覆盖）。
 - PDF（可选）：圣经、全剧大纲、所有「…分集梗概…」.md → 同名 .pdf，用本机 Chrome 无头打印；markdown 库见 requirements.txt。
 """
@@ -66,22 +66,39 @@ def md_to_html(text: str) -> str:
             f"<style>{CSS}</style></head><body>{body}</body></html>")
 
 
+# 大纲摘哪几节：按标题里的关键词找（编号随便），(关键词, 大纲里的标题, 是否必需)
+OUTLINE_SECTIONS = [
+    ("全剧总纲", "全剧总纲", True),
+    ("破禁之路", "破禁之路", False),   # 《破禁修仙》2.2a
+    ("守史铁律", "守史铁律", False),   # 《山河密档》2.2
+    ("分卷表", "分卷表", True),
+]
+CN_NUM = "一二三四五六七八九十"
+
+
 def outline_md(bible_text: str, show: str) -> str:
-    """全剧大纲：圣经第10节 + 2.2a + 3.5（标题按前缀匹配，括号里的说明改了也找得到）。"""
-    def section(head_re: str) -> str:
-        m = re.search(head_re, bible_text, re.M)
+    """全剧大纲：从圣经里摘「全剧总纲」「分卷表」和剧特有的几节（标题按关键词匹配，编号和括号说明改了也找得到）。"""
+    def section(keyword: str) -> tuple[str, str] | None:
+        m = re.search(rf"^(#{{2,3}}) [^\n]*{keyword}[^\n]*\n", bible_text, re.M)
         if not m:
-            raise SystemExit(f"圣经里找不到「{head_re}」这一节，全剧大纲没法摘")
+            return None
         level = len(m.group(1))
         nxt = re.compile(rf"^#{{1,{level}}} ", re.M).search(bible_text, m.end())
-        return bible_text[m.end():nxt.start() if nxt else len(bible_text)].strip("\n")
+        title = m.group(0).strip().lstrip("#").strip()
+        return title, bible_text[m.end():nxt.start() if nxt else len(bible_text)].strip("\n")
 
-    sec10 = section(r"^(##) 10\. 全剧总纲.*\n")
-    pojin = section(r"^(###) 2\.2a .*\n")
-    fen = section(r"^(###) 3\.5 .*\n")
-    return (f"# {show}全剧大纲\n\n> 本文由 scripts/series_outline.py 从设定圣经第10节、2.2a 和 3.5 自动摘出，以圣经为准。"
-            f"要改大纲请改圣经再重新生成，直接改这份文件会被下次生成覆盖。\n\n"
-            f"## 一、全剧总纲\n\n{sec10}\n\n## 二、破禁之路\n\n{pojin}\n\n## 三、分卷表\n\n{fen}\n")
+    parts, found = [], []
+    for kw, head, required in OUTLINE_SECTIONS:
+        sec = section(kw)
+        if sec is None:
+            if required:
+                raise SystemExit(f"圣经里找不到标题含「{kw}」的一节，全剧大纲没法摘")
+            continue
+        found.append(sec[0])
+        parts.append(f"## {CN_NUM[len(parts)]}、{head}\n\n{sec[1]}\n")
+    src = "、".join(f"「{t}」" for t in found)
+    return (f"# {show}全剧大纲\n\n> 本文由 scripts/series_outline.py 从设定圣经的 {src} 自动摘出，以圣经为准。"
+            f"要改大纲请改圣经再重新生成，直接改这份文件会被下次生成覆盖。\n\n" + "\n".join(parts))
 
 
 def chrome() -> str:
