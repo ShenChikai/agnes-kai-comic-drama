@@ -1643,13 +1643,22 @@ async function openGrid(sid) {
   let g; try { g = await api(`/api/projects/${currentProject}/storyboard/${sid}/grid`); } catch (e) { return showToast('❌ ' + e.message); }
   const ch = g.chosen || {};
   dynModal(`<h3 style="margin:0 0 8px">${sid} · 构图预览</h3>
-    <div style="font-size:13px;color:#8b949e;margin-bottom:8px">一次出图（约 10 秒）画成宫格，每格是同一瞬间的不同机位/景别/构图。点一格选中，再点「🖼️ 分镜」出正式图：选中的格子作为构图参考挂上（只参考机位、构图、站位和朝向）。选中的格子换了，正式分镜算过期。</div>
+    <div style="font-size:13px;color:#8b949e;margin-bottom:8px">一次出图（约 10 秒）画成宫格，每格是同一瞬间的不同机位/景别/构图。出完视觉模型按规则给每格打分，默认选最高分（🏆），点别的格子可以改选；再点「🖼️ 分镜」出正式图：选中的格子作为构图参考挂上（只参考机位、构图、站位和朝向）。选中的格子换了，正式分镜算过期。</div>
     <div style="display:flex;gap:8px;margin-bottom:10px"><button class="btn-primary btn-small" onclick="makeGrid('${sid}',4)">出 2×2（比方案）</button>
       <button class="btn-secondary btn-small" onclick="makeGrid('${sid}',9)">出 3×3（新场景比机位）</button>
       ${ch.grid ? `<button class="btn-secondary btn-small" onclick="chooseCell('${sid}',null,null)">不用构图格子</button>` : ''}<span id="grid-msg" style="font-size:13px"></span></div>
     ${(g.grids || []).map(x => `<div style="margin-bottom:12px"><div style="font-size:12px;color:#8b949e">${esc(x.at)} · ${x.n === 4 ? '2×2' : '3×3'} · ${x.split === 'lines' ? '按分隔线切' : '均分'}</div>
       <div style="display:grid;grid-template-columns:repeat(${x.n === 4 ? 2 : 3},1fr);gap:6px;max-width:${x.n === 4 ? 640 : 900}px">
-      ${x.cells.map((u, k) => `<img src="${u}" onclick="chooseCell('${sid}','${x.name}',${k + 1})" style="width:100%;cursor:pointer;border:3px solid ${ch.grid === x.name && ch.cell === k + 1 ? '#3fb950' : 'transparent'}">`).join('')}</div></div>`).join('') || '<div style="color:#8b949e">还没出过</div>'}`);
+      ${x.cells.map((u, k) => { const sc = ((x.scores || {}).cells || [])[k] || {};
+        const on = ch.grid === x.name && ch.cell === k + 1;
+        return `<div><img src="${u}" onclick="chooseCell('${sid}','${x.name}',${k + 1})" style="width:100%;cursor:pointer;border:3px solid ${on ? '#3fb950' : 'transparent'}">
+          <div style="font-size:12px;color:#8b949e">${k + 1}${on ? (ch.source === 'auto' ? ' · 🏆 自动选中' : ' · ✅ 你选的') : ''}${sc.total != null ? ` · ${sc.total} 分` : ''}${sc.local_faces != null ? ` · 测到 ${sc.local_faces} 张脸` : ''}
+          ${sc.scores ? `<div>${Object.entries(sc.scores).map(([k2, v]) => `${esc(k2)}${v}`).join(' ')}</div>` : ''}${sc.reason ? `<div>${esc(sc.reason)}</div>` : ''}</div></div>`; }).join('')}</div>
+      <button class="btn-secondary btn-small" style="margin-top:4px" onclick="scoreGrid('${sid}','${x.name}')" title="用视觉模型按规则重新给这张宫格每格打分（一次对话调用），没手动选过时自动选最高分">🧮 重新打分</button></div>`).join('') || '<div style="color:#8b949e">还没出过</div>'}`);
+}
+async function scoreGrid(sid, grid) {
+  try { const r = await api(`/api/projects/${currentProject}/storyboard/${sid}/grid/score`, { method: 'POST', body: ({ grid }) });
+    document.getElementById('grid-msg').textContent = '打分中…'; pollJobThen(r.job_id, () => openGrid(sid)); } catch (e) { showToast('❌ ' + e.message); }
 }
 async function makeGrid(sid, n) {
   try { const r = await api(`/api/projects/${currentProject}/storyboard/${sid}/grid`, { method: 'POST', body: ({ n }) });
