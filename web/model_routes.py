@@ -266,4 +266,91 @@ def register(app, ctx: dict):
                         "paid": any(m["priced"] for m in by_model.values()),
                         "note": "按注册表单价估算（待核实），以控制台账单为准"})
 
+    # ---------------- 同一集按另一个模型另存变体稿（第二轮任务 4.2，scripts/variants.py） ----------------
+    def _variant_args(name, ep):
+        d = series_dir(name)
+        if not d:
+            return None, None, (jsonify({"error": "剧集不存在"}), 404)
+        body = request.get_json(force=True, silent=True) or {}
+        key = registry.normalize(body.get("model") or request.args.get("model") or "seedance")
+        if not key or key == "agnes":
+            return None, None, (jsonify({"error": "变体只给 Agnes 以外的模型做"}), 400)
+        return d, key, None
+
+    def _kind():
+        k = (request.get_json(force=True, silent=True) or {}).get("kind") or request.args.get("kind") or "copy"
+        return k if k in ("copy", "rewrite") else "copy"
+
+    @app.route("/api/series/<name>/episodes/<int:ep>/variant", methods=["GET"])
+    def variant_get(name, ep):
+        import variants as V
+        d, key, err = _variant_args(name, ep)
+        if err:
+            return err
+        cfg, _ = S.load_series(d)
+        out = {"model": key, "label": registry.label(key)}
+        for kind in V.KINDS:  # 两种变体（复制原稿 / 按规则重写）各自的状态
+            name = V.variant_name(key, kind)
+            pid = V.variant_project_id(cfg, ep, name)
+            out[kind] = {**V.lint(d, ep, name), "file": V.variant_path(d, ep, name).name,
+                         "project": pid if (S.WORKSPACE_OUTPUT / pid / "script.json").exists() else None}
+        return jsonify(out)
+
+    @app.route("/api/series/<name>/episodes/<int:ep>/variant/copy", methods=["POST"])
+    def variant_copy(name, ep):
+        import variants as V
+        d, key, err = _variant_args(name, ep)
+        if err:
+            return err
+        try:
+            p = V.make_copy(d, ep, key, bool((request.get_json(force=True, silent=True) or {}).get("overwrite")))
+        except FileExistsError as ex:
+            return jsonify({"error": str(ex), "exists": True}), 409
+        except ValueError as ex:
+            return jsonify({"error": str(ex)}), 400
+        return jsonify({"ok": True, "file": p.name, **V.lint(d, ep, key)})
+
+    @app.route("/api/series/<name>/episodes/<int:ep>/variant/prompt", methods=["POST"])
+    def variant_prompt(name, ep):
+        import variants as V
+        import prompt_builder as PB
+        d, key, err = _variant_args(name, ep)
+        if err:
+            return err
+        try:
+            r = V.rewrite_prompt(d, ep, key, request.get_json(force=True, silent=True) or {})
+        except PB.PromptError as ex:
+            return jsonify({"error": str(ex)}), 400
+        return jsonify({"prompt": r["prompt"], "chars": r["chars"], "warnings": r["warnings"]})
+
+    @app.route("/api/series/<name>/episodes/<int:ep>/variant", methods=["PUT"])
+    def variant_put(name, ep):
+        import variants as V
+        d, key, err = _variant_args(name, ep)
+        if err:
+            return err
+        text = (request.get_json(force=True, silent=True) or {}).get("text") or ""
+        if "### S" not in text:
+            return jsonify({"error": "没认出镜头稿（要有「### S01」这样的镜头）"}), 400
+        try:
+            return jsonify({"ok": True, **V.save(d, ep, key, text)})
+        except ValueError as ex:
+            return jsonify({"error": str(ex)}), 400
+
+    @app.route("/api/series/<name>/episodes/<int:ep>/variant/convert", methods=["POST"])
+    def variant_convert(name, ep):
+        import contextlib
+        import io
+        import variants as V
+        d, key, err = _variant_args(name, ep)
+        if err:
+            return err
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                r = V.convert(d, ep, V.variant_name(key, _kind()))
+        except (ValueError, SystemExit) as ex:
+            return jsonify({"error": str(ex), "log": buf.getvalue()}), 400
+        return jsonify({"ok": True, **r, "log": buf.getvalue()})
+
     return ctx_out

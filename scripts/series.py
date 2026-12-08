@@ -565,10 +565,10 @@ SECONDS_RANGE = {k: tuple(v["seconds"]) for k, v in VR.MODELS.items()}
 AGNES_NOTE = "〔Agnes 专属规则，{m} 上待验证〕"
 
 
-def web_model_overrides(cfg: dict, ep: int) -> tuple[str | None, dict]:
+def web_model_overrides(cfg: dict, ep: int, variant: str | None = None) -> tuple[str | None, dict]:
     """网页下拉框选的视频模型（第二轮任务 2.7：写稿规则和 lint 跟着同一个设置走）。
     返回 (项目级：meta.video_model_web 为真时的 meta.video_model, 镜头级：{镜号: 模型}（script.json 里 video_model_web 为真的镜头）)。"""
-    p = WORKSPACE_OUTPUT / f"{cfg.get('project_prefix', 'series')}_ep{ep:02d}"
+    p = WORKSPACE_OUTPUT / f"{cfg.get('project_prefix', 'series')}_ep{ep:02d}{f'_v-{variant}' if variant else ''}"
     pm, sm = None, {}
     try:
         meta = json.loads((p / "meta.json").read_text(encoding="utf-8"))
@@ -599,6 +599,9 @@ class Episode:
             raise SystemExit("圣经体检没通过，先改圣经：\n" + "\n".join("  ❌ " + m for m in rep["errors"]))
         self.cfg, self.bible = load_series(series_dir)
         self.path = path or (series_dir / "episodes" / (f"ep{ep:02d}.skeleton.md" if layer == "skeleton" else f"ep{ep:02d}.md"))
+        # 按另一个视频模型另存的变体稿 epNN.v-<模型>.md（第二轮任务 4，scripts/variants.py）：转换到单独的项目
+        vm = re.fullmatch(r"ep\d+\.v-([\w-]+)\.md", self.path.name)
+        self.variant = vm.group(1) if vm else None
         if not self.path.exists():
             raise SystemExit(f"找不到镜头展开稿：{self.path}")
         self.ep = ep
@@ -673,7 +676,7 @@ class Episode:
             self.err(w, f"seconds 不是整数：{sh.get('seconds')}")
         # 优先级：网页给这一镜选的 > 镜头稿 model: > 网页给项目选的 > 圣经「视频模型」（和出片时 compilers.model_of 一致）
         if not hasattr(self, "_web_models"):
-            self._web_models = web_model_overrides(self.cfg, self.ep)
+            self._web_models = web_model_overrides(self.cfg, self.ep, getattr(self, "variant", None))
         pm, sm = self._web_models
         raw = (sh.get("model") or "").strip()
         model = sm.get(sh.get("id")) or VR.normalize(raw) or pm or self.cfg.get("video_model") or "agnes"
@@ -1088,6 +1091,9 @@ def lint(e: Episode) -> None:
         # 只抓真正空的镜头。显示保留一位小数，免得出现「每秒 25 字，少于 25」
         if e.layer != "skeleton" and s["seconds"] and clean_len(motion_body) / s["seconds"] < 18:
             agnes_warn(w, f"motion 每秒 {clean_len(motion_body) / s['seconds']:.1f} 字，少于 18（动作写得太空，补动作细节，不要加台词）")
+        # Seedance 一族（规则 12s，待验证）：按阶段写、全镜不超过 150 字；只对 seedance 镜头报，Agnes 镜头不受影响
+        if e.layer != "skeleton" and VR.family(s["model"]) == "seedance" and clean_len(motion_body) > 150:
+            e.warn(w, f"motion {clean_len(motion_body)} 字，Seedance 建议按阶段写、全镜不超过 150 字（规则 12s，待验证）")
         if s["motion"] and not re.search(r"第\s*0\s*[–\-~到至]\s*\d", s["motion"]):
             e.warn(w, "motion 没有「第0–2秒」式节拍")
         if s["faces"] and far_framing(s):
@@ -1103,6 +1109,8 @@ def lint(e: Episode) -> None:
         narr = sum(clean_len(l["text"]) for l in s["lines"] if l["type"] == "narration")
         if narr and narr / 4.0 > s["seconds"] * 1.5:
             e.warn(w, f"旁白 {narr} 字，约 {narr / 4.0:.0f} 秒，超过这一镜的一镜半（规则 1：一句旁白不超过一镜半）")
+        if VR.family(s["model"]) == "seedance" and len(spoken) > 2:  # 规则 2s（待验证）
+            e.warn(w, f"这一镜 {len(spoken)} 句台词，Seedance 建议每镜一两句短句，长独白口型容易对不上（规则 2s，待验证）")
         if spoken and talk_sec > 0:
             rate = total / talk_sec
             if rate > 5.5:
@@ -1279,7 +1287,8 @@ def _card_ids(series_dir: pathlib.Path) -> set:
 
 
 def project_dir(e: Episode) -> pathlib.Path:
-    return WORKSPACE_OUTPUT / f"{e.cfg['project_prefix']}_ep{e.ep:02d}"
+    suffix = f"_v-{e.variant}" if getattr(e, "variant", None) else ""  # 变体稿转成单独的项目，原项目不动
+    return WORKSPACE_OUTPUT / f"{e.cfg['project_prefix']}_ep{e.ep:02d}{suffix}"
 
 
 def _episode_card(e: Episode, cid: str) -> bool:
