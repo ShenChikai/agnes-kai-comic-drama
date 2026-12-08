@@ -1437,6 +1437,9 @@ def convert(e: Episode) -> pathlib.Path:
         if gone:
             print(f"  这些镜头新稿里没有了（分镜和视频文件保留未删）：{', '.join(gone)}")
     sp.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 系列层依赖（任务阶段 7）：记下这次用到的圣经条目、镜头稿的哈希，系列页据此报「哪些集要重新转换」
+    import deps
+    deps.save_episode_deps(p, e, script)
     # 卡片
     cids = [c["id"] for c in script["characters"] if not c["id"].startswith("X")]
     on_screen = sorted({c for s in script["scenes"] for c in s["characters"]})

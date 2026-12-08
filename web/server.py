@@ -1051,8 +1051,10 @@ def storyboard_one(project_id: str, p: pathlib.Path, script: dict, scene: dict, 
 
         # 更新 manifest（锁内重新读取，避免覆盖其他任务刚写入的记录）
         sb_manifest = load_sb_manifest(p)
+        import deps  # 分项指纹（任务阶段 7）：过期时说得出是哪一项变了
         sb_manifest[sid] = {"path": str(old_frame), "url": img_url, "prompt": prompt,
-                            "sig": req["sig"], **continuity.manifest_extra(req)}
+                            "sig": req["sig"], **continuity.manifest_extra(req),
+                            "parts": deps.sb_parts(scene, style_info, req)}
         corr = continuity.layout_check(p, sid, req)
         if corr is not None:
             sb_manifest[sid]["layout_corr"] = corr
@@ -2849,7 +2851,7 @@ series_routes.register(app, {"SKILL_DIR": SKILL_DIR, "PUBLIC_DIR": PUBLIC_DIR, "
 # 分镜的构图预览（宫格）、画面推演、锁定、顺推重出：接口在 web/storyboard_routes.py（任务阶段 4）
 import storyboard_routes  # noqa: E402
 
-storyboard_routes.register(app, {"jobs": jobs, "start_job_thread": start_job_thread,
+storyboard_routes.register(app, {"jobs": jobs, "start_job_thread": start_job_thread, "PUBLIC_DIR": PUBLIC_DIR,
                                  "validate_project": validate_project, "load_script": load_script,
                                  "get_client_and_rl": get_client_and_rl, "project_image_lock": project_image_lock,
                                  "project_style": project_style, "project_aspect": project_aspect,

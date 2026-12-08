@@ -1599,6 +1599,7 @@ async function loadContinuity() {
   const bar = document.getElementById('cont-bar'); if (!bar) return;
   let c; try { c = await api(`/api/projects/${currentProject}/continuity`); } catch (e) { return; }
   bar.innerHTML = `<div style="font-size:13px;margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <a href="/board.html?project=${encodeURIComponent(currentProject)}" target="_blank" title="每镜一行看镜头稿、构图预览、分镜图、视频的状态和过期原因">📋 镜头板 ↗</a>
     <span>🔗 画面推演：</span>
     <select onchange="setContinuity(this.value)">
       <option value="off" ${c.mode === 'off' ? 'selected' : ''}>关（每镜独立出图）</option>

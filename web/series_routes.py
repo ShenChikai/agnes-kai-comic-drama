@@ -474,6 +474,18 @@ def register(app, ctx: dict):
         return jsonify({"ok": True, "filled": filled, "lint": lint_report(d, ep), "layers": L.group_status(d, ep),
                         "context_added": added})
 
+    # ---------------- 系列层依赖（任务阶段 7）：圣经、镜头稿、卡片变了 → 哪些集要重新转换 ----------------
+    @app.route("/api/series/<name>/deps", methods=["GET"])
+    def series_deps(name):
+        d = series_dir(name)
+        if not d:
+            return jsonify({"error": "剧集不存在"}), 404
+        import deps
+        try:
+            return jsonify({str(k): v for k, v in deps.series_report(d).items()})
+        except SystemExit as ex:
+            return jsonify({"error": str(ex)}), 400
+
     # ---------------- 梗概声明字段：检查、补字段（scripts/synopsis.py） ----------------
     @app.route("/api/series/<name>/synopsis/check", methods=["GET"])
     def synopsis_check(name):

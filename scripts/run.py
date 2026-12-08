@@ -855,16 +855,24 @@ def video_sig(project_dir: pathlib.Path, scene: dict, script: dict, style_info: 
 
 def record_video_sig(project_dir: pathlib.Path, scene: dict, script: dict, style_info: dict,
                      frame_info: dict, voice_refs: dict | None = None) -> None:
+    """出片后记下总指纹、当时的提示词和分项指纹（parts，任务阶段 7：过期时报出具体是哪一项变了）。"""
+    import deps
     sig, prompt = video_sig(project_dir, scene, script, style_info, frame_info, voice_refs)
+    req, label = video_request(project_dir, scene, script, style_info, frame_info, voice_refs, preview=True)
     d = project_dir / "videos" / ".sigs"
     d.mkdir(parents=True, exist_ok=True)
-    (d / f"{scene['id']}.json").write_text(json.dumps({"sig": sig, "prompt": prompt}, ensure_ascii=False, indent=2),
-                                           encoding="utf-8")
+    (d / f"{scene['id']}.json").write_text(json.dumps(
+        {"sig": sig, "prompt": prompt, "parts": deps.video_parts(project_dir, scene, script, style_info, req, label)},
+        ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def stale_report(project_dir: pathlib.Path, script: dict, style_info: dict) -> dict:
-    """哪些已出的分镜/视频和现在的提示词对不上（上游改过）。
-    返回 {"storyboard": {sid: 原因}, "video": {sid: 原因}}；没出的不算。"""
+    """哪些已出的分镜/视频和现在会发出去的对不上（上游改过），并说出是哪一项变了（任务阶段 7，scripts/deps.py）。
+    返回 {"storyboard": {sid: 原因}, "video": {sid: 原因}, "soft": {"storyboard": {…}, "video": {…}}, "locked": [sid]}：
+    storyboard/video 是硬过期（内容变了，要重出）；soft 是软过期（只是上一镜画面变了、刚开画面推演、
+    或只是提示词模板措辞变了，默认不催重出）；locked 是人接受了当前画面、忽略上游变化的镜头。没出的不算。"""
+    import continuity
+    import deps
     sb_man = {}
     mp = project_dir / "storyboard" / "manifest.json"
     if mp.exists():
@@ -872,17 +880,22 @@ def stale_report(project_dir: pathlib.Path, script: dict, style_info: dict) -> d
             sb_man = json.loads(mp.read_text(encoding="utf-8"))
         except Exception:
             pass
-    import continuity
     voice_refs = project_voice_refs(project_dir)
-    # soft：只是上一镜重出了（画面推演的衔接过期，默认不催重出）；locked：人接受了当前画面，忽略上游变化
-    out = {"storyboard": {}, "video": {}, "soft": {"storyboard": {}}, "locked": []}
+    out = {"storyboard": {}, "video": {}, "soft": {"storyboard": {}, "video": {}}, "locked": []}
     for scene in script.get("scenes", []):
         sid = scene["id"]
         info = sb_man.get(sid) or {}
         if (project_dir / "storyboard" / f"{sid}.png").exists():
             if info.get("locked"):
                 out["locked"].append(sid)
-            elif info.get("sig"):
+            elif info.get("parts"):  # 新记录：逐项比
+                req = continuity.storyboard_request(project_dir, scene, style_info, script)
+                hard, soft = deps.diff(info["parts"], deps.sb_parts(scene, style_info, req), deps.SB_CONTENT)
+                if hard:
+                    out["storyboard"][sid] = "；".join(hard)
+                elif soft:
+                    out["soft"]["storyboard"][sid] = "；".join(soft)
+            elif info.get("sig"):  # 旧记录：按总指纹比，尽量猜原因
                 req = continuity.storyboard_request(project_dir, scene, style_info, script)
                 if info["sig"] != req["sig"]:
                     old_prev, new_prev = (info.get("prev") or {}), (req.get("prev") or {})
@@ -892,19 +905,64 @@ def stale_report(project_dir: pathlib.Path, script: dict, style_info: dict) -> d
                         out["soft"]["storyboard"][sid] = ("还没按上一镜画面重出（开了画面推演）" if req.get("prev")
                                                           else "还没按选中的构图格子重出")
                     else:
-                        out["storyboard"][sid] = "提示词或参考图变了"
+                        out["storyboard"][sid] = deps.legacy_reason(info.get("prompt", ""), req["prompt"], scene, style_info)
             else:
                 out["storyboard"][sid] = "出图时没记指纹（旧图），对不上现在的提示词"
         if (project_dir / "videos" / f"{sid}.mp4").exists():
             sp = project_dir / "videos" / ".sigs" / f"{sid}.json"
+            rec = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {}
             if sid in out["storyboard"]:
                 out["video"][sid] = "分镜过期了"
-            elif not sp.exists():
+            elif not rec:
                 out["video"][sid] = "出片时没记指纹（旧视频）"
-            elif json.loads(sp.read_text(encoding="utf-8")).get("sig") != \
-                    video_sig(project_dir, scene, script, style_info, info, voice_refs)[0]:
-                out["video"][sid] = "提示词或分镜图变了"
+            elif rec.get("parts"):
+                req, label = video_request(project_dir, scene, script, style_info, info, voice_refs, preview=True)
+                hard, soft = deps.diff(rec["parts"], deps.video_parts(project_dir, scene, script, style_info, req, label),
+                                       deps.VID_CONTENT)
+                if hard:
+                    out["video"][sid] = "；".join(hard)
+                elif soft:
+                    out["soft"]["video"][sid] = "；".join(soft)
+            else:
+                sig, prompt = video_sig(project_dir, scene, script, style_info, info, voice_refs)
+                if rec.get("sig") != sig:
+                    out["video"][sid] = ("分镜图变了（重出或清晰化过）" if rec.get("prompt") == prompt else
+                                         "视频提示词变了（旧记录没有分项指纹，说不出具体是哪一项）")
     return out
+
+
+def adopt_parts(project_dir: pathlib.Path, script: dict, style_info: dict, sids: list | None = None,
+                accept: bool = False) -> dict:
+    """给旧记录补分项指纹（不重出）：只补「现在没过期」的；accept=True 时连软过期的也按现在的输入接受下来（批量忽略软过期）。
+    调用方要拿着项目的生图锁（会写 storyboard/manifest.json 和 videos/.sigs/）。返回 {"storyboard": [sid], "video": [sid]}。"""
+    import continuity
+    import deps
+    rep = stale_report(project_dir, script, style_info)
+    soft_sb, soft_vid = rep["soft"]["storyboard"], rep["soft"]["video"]
+    mp = project_dir / "storyboard" / "manifest.json"
+    man = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else {}
+    done = {"storyboard": [], "video": []}
+    for scene in script.get("scenes", []):
+        sid = scene["id"]
+        if sids and sid not in sids:
+            continue
+        info = man.get(sid) or {}
+        sb_ok = sid not in rep["storyboard"] and (sid not in soft_sb or accept)
+        if (project_dir / "storyboard" / f"{sid}.png").exists() and info.get("sig") and sb_ok and \
+                (not info.get("parts") or (accept and sid in soft_sb)):
+            req = continuity.storyboard_request(project_dir, scene, style_info, script)
+            info.update(sig=req["sig"], parts=deps.sb_parts(scene, style_info, req), **continuity.manifest_extra(req))
+            man[sid] = info
+            done["storyboard"].append(sid)
+        sp = project_dir / "videos" / ".sigs" / f"{sid}.json"
+        if sp.exists() and sid not in rep["video"] and (sid not in soft_vid or accept):
+            rec = json.loads(sp.read_text(encoding="utf-8"))
+            if not rec.get("parts") or (accept and sid in soft_vid):
+                record_video_sig(project_dir, scene, script, style_info, info)
+                done["video"].append(sid)
+    if done["storyboard"]:
+        mp.write_text(json.dumps(man, ensure_ascii=False, indent=2), encoding="utf-8")
+    return done
 
 
 def drop_repeated(text: str, already: str) -> str:
@@ -1160,8 +1218,10 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
             # 下载到本地
             out_path.parent.mkdir(parents=True, exist_ok=True)
             download_image(img_url, out_path)  # 临时文件 + 校验 + 原子替换
+            import deps  # 分项指纹（任务阶段 7）：过期时说得出是哪一项变了
             manifest[sid] = {"path": str(out_path), "url": img_url, "prompt": prompt,
-                             "sig": req["sig"], **continuity.manifest_extra(req)}
+                             "sig": req["sig"], **continuity.manifest_extra(req),
+                             "parts": deps.sb_parts(scene, style_info, req)}
             corr = continuity.layout_check(sb_dir.parent, sid, req)
             if corr is not None:
                 manifest[sid]["layout_corr"] = corr
