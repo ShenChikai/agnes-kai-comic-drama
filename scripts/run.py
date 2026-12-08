@@ -828,10 +828,9 @@ def output_sig(prompt: str, refs: list) -> str:
 
 
 def storyboard_sig(project_dir: pathlib.Path, scene: dict, style_info: dict) -> str:
-    """这一镜现在出分镜会用的指纹（和 generate_storyboard / 单镜接口拼法一致）。"""
-    ref_images, _, n_item_refs, _ = collect_storyboard_refs(
-        scene, load_char_manifest_from(project_dir), load_item_manifest(project_dir), load_scene_manifest(project_dir))
-    return output_sig(build_storyboard_prompt(scene, style_info, bool(ref_images), n_item_refs), ref_images)
+    """这一镜现在出分镜会用的指纹（和 generate_storyboard / 单镜接口拼法一致，都走 continuity.storyboard_request）。"""
+    import continuity
+    return continuity.storyboard_request(project_dir, scene, style_info)["sig"]
 
 
 def load_char_manifest_from(project_dir: pathlib.Path) -> dict:
@@ -873,15 +872,27 @@ def stale_report(project_dir: pathlib.Path, script: dict, style_info: dict) -> d
             sb_man = json.loads(mp.read_text(encoding="utf-8"))
         except Exception:
             pass
+    import continuity
     voice_refs = project_voice_refs(project_dir)
-    out = {"storyboard": {}, "video": {}}
+    # soft：只是上一镜重出了（画面推演的衔接过期，默认不催重出）；locked：人接受了当前画面，忽略上游变化
+    out = {"storyboard": {}, "video": {}, "soft": {"storyboard": {}}, "locked": []}
     for scene in script.get("scenes", []):
         sid = scene["id"]
         info = sb_man.get(sid) or {}
         if (project_dir / "storyboard" / f"{sid}.png").exists():
-            if info.get("sig"):
-                if info["sig"] != storyboard_sig(project_dir, scene, style_info):
-                    out["storyboard"][sid] = "提示词或参考图变了"
+            if info.get("locked"):
+                out["locked"].append(sid)
+            elif info.get("sig"):
+                req = continuity.storyboard_request(project_dir, scene, style_info, script)
+                if info["sig"] != req["sig"]:
+                    old_prev, new_prev = (info.get("prev") or {}), (req.get("prev") or {})
+                    if info.get("sig_base") and info["sig_base"] == req["sig_base"] and old_prev.get("hash") != new_prev.get("hash"):
+                        out["soft"]["storyboard"][sid] = f"衔接过期：上一镜 {new_prev.get('sid') or old_prev.get('sid')} 的画面变了"
+                    elif info["sig"] == req.get("sig_plain"):  # 图本身没变，只是新开了画面推演 / 新选了构图格子
+                        out["soft"]["storyboard"][sid] = ("还没按上一镜画面重出（开了画面推演）" if req.get("prev")
+                                                          else "还没按选中的构图格子重出")
+                    else:
+                        out["storyboard"][sid] = "提示词或参考图变了"
             else:
                 out["storyboard"][sid] = "出图时没记指纹（旧图），对不上现在的提示词"
         if (project_dir / "videos" / f"{sid}.mp4").exists():
@@ -903,7 +914,15 @@ def drop_repeated(text: str, already: str) -> str:
     return "；".join(c.strip() for c in kept)
 
 
-def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool, n_item_refs: int = 0) -> str:
+REF_ROLE_HINTS = {  # 画面推演 / 构图预览挂的参考图（scripts/continuity.py，任务阶段 4）
+    "上一镜": "是上一镜的画面，只用来保持场景、光线、人物服装和站位的连续；机位、景别和动作按本镜文字来，"
+             "不要照搬它的构图（动作接上一镜时机位或景别要明显换，至少 30 度）",
+    "构图": "是这一镜的构图草稿，只参考机位、景别、构图、人物站位和朝向，不参考它的画质、细节和画风",
+}
+
+
+def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool, n_item_refs: int = 0,
+                            ref_roles: list | None = None) -> str:
     """分镜关键帧提示词（批量 generate_storyboard 与 server 单镜接口共用）。
 
     v2 剧本有 keyframe（起始画面）时只画起始画面——分镜图就是视频第一帧，
@@ -946,6 +965,10 @@ def build_storyboard_prompt(scene: dict, style_info: dict, has_refs: bool, n_ite
             )
     if has_refs and style_info.get("sb_ref_hint"):
         consistency_hint = "，" + style_info["sb_ref_hint"]
+    if ref_roles and any(r in REF_ROLE_HINTS for r in ref_roles):
+        # 挂了上一镜画面或构图草稿：逐张说清每张参考图的用途（借鉴 Seedance 指南「每份素材写明用途」）
+        consistency_hint += "；参考图一共 " + str(len(ref_roles)) + " 张，依次是：" + "、".join(ref_roles) + "；" + "；".join(
+            f"第 {i + 1} 张{REF_ROLE_HINTS[r]}" for i, r in enumerate(ref_roles) if r in REF_ROLE_HINTS)
     # 画风锚点放最前、末尾再压一次（2026-12-06）：分镜提示词有 1700–3300 字，画风放中间时排在 25%–61% 的位置，
     # 人多的镜头前面压着上千字定妆，模型按自己的默认画法走，同一集里 3D CG 和厚涂来回跳。卡片早就是画风放最前。
     # 现在的 prefix 是一行英文技术词，不会冲淡姿势和朝向描述
@@ -1319,13 +1342,15 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
                 manifest[sid] = ent
             continue
 
-        # 收集该镜出场角色（优先三视图，其次全身立绘）和道具卡的参考图，用于锁定外观一致性
-        ref_images, missing, n_item_refs, dropped = collect_storyboard_refs(
-            scene, char_manifest, item_manifest, load_scene_manifest(sb_dir.parent))
+        # 收集该镜出场角色（优先三视图，其次全身立绘）和道具卡的参考图，用于锁定外观一致性；
+        # 开了画面推演时再挂上一镜画面、选过构图格子时挂格子（scripts/continuity.py，和单镜接口同一套）
+        import continuity
+        req = continuity.storyboard_request(sb_dir.parent, scene, style_info, script, char_manifest)
+        ref_images, missing, dropped, prompt = req["refs"], req["missing"], req["dropped"], req["prompt"]
         if dropped:
             print(f"  ⚠️ {sid} 参考图超过 {MAX_STORYBOARD_REFS} 张，没挂上：{dropped}")
-
-        prompt = build_storyboard_prompt(scene, style_info, bool(ref_images), n_item_refs)
+        if req["prev"]:
+            print(f"  🔗 {sid} 挂上一镜 {req['prev']['sid']} 的画面（{req['prev']['source']}）")
         if missing:
             # 缺参考图时本镜失败，不静默退化为文生图（否则会画出错误的角色）
             print(f"  ❌ {sid} 失败：出场角色 {missing} 缺少全身立绘参考图")
@@ -1345,7 +1370,12 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
             out_path.parent.mkdir(parents=True, exist_ok=True)
             download_image(img_url, out_path)  # 临时文件 + 校验 + 原子替换
             manifest[sid] = {"path": str(out_path), "url": img_url, "prompt": prompt,
-                             "sig": output_sig(prompt, ref_images)}
+                             "sig": req["sig"], **continuity.manifest_extra(req)}
+            corr = continuity.layout_check(sb_dir.parent, sid, req)
+            if corr is not None:
+                manifest[sid]["layout_corr"] = corr
+                if corr < continuity.GRID_LAYOUT_MIN_CORR:
+                    print(f"  ⚠️ {sid} 正式图和选中的构图格子对不上（相似度 {corr}），可能被参考图拽成了正面站桩")
             print(f"  ✅ {sid}")
         except Exception as e:
             print(f"  ❌ {sid} 失败：{e}")
