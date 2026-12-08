@@ -56,9 +56,29 @@ def select_layer(t: str, layer: str) -> str:
     return "\n".join(out)
 
 
-def render_template(t: str, lean: bool, layer: str = "全稿") -> str:
-    """处理〔层:…〕和〔查:…〕标记。full：只删标记（和加标记之前逐字一致）；lean：〔查〕行删掉，短语汇总成一句放在原处第一行的位置。"""
-    t = select_layer(t, layer)
+MODEL_TAG = re.compile(r"〔模型[:：]([^〕]+)〕")
+VIDEO_MODELS = ("agnes", "seedance")
+
+
+def select_model(t: str, model: str) -> str:
+    """行尾标了〔模型:agnes〕的行只在这个模型下保留（规则分级，任务阶段 3）。没标的行所有模型都要。"""
+    out = []
+    for ln in t.split("\n"):
+        m = MODEL_TAG.search(ln)
+        if m and model not in {x.strip().lower() for x in re.split(r"[,，、]", m.group(1))}:
+            continue
+        out.append(MODEL_TAG.sub("", ln))
+    return "\n".join(out)
+
+
+def video_model(cfg: dict, body: dict | None = None) -> str:
+    m = ((body or {}).get("model") or cfg.get("video_model") or "agnes").lower()
+    return m if m in VIDEO_MODELS else "agnes"
+
+
+def render_template(t: str, lean: bool, layer: str = "全稿", model: str = "agnes") -> str:
+    """处理〔模型:…〕〔层:…〕〔查:…〕标记。full：只删标记（和加标记之前逐字一致）；lean：〔查〕行删掉，短语汇总成一句放在原处第一行的位置。"""
+    t = select_layer(select_model(t, model), layer)
     if not lean:
         return CHECK_TAG.sub("", t)
     out, phrases, slot = [], [], None
@@ -77,13 +97,13 @@ def render_template(t: str, lean: bool, layer: str = "全稿") -> str:
     return "\n".join(out)
 
 
-def draft_section(d: pathlib.Path, cfg: dict, lean: bool) -> str | None:
+def draft_section(d: pathlib.Path, cfg: dict, lean: bool, model: str = "agnes") -> str | None:
     t = template_path(d, S.is_anthology(cfg)).read_text(encoding="utf-8")
     hero = (cfg.get("os_only") or ["主角"])[0]
     t = t.replace("【主角】", hero)
     for block in re.split(r"(?m)^(?=# )", t):
         if "镜头稿" in block.split("\n", 1)[0]:  # 梗概/点子 → 镜头稿，一步出稿
-            return render_template(block, lean)
+            return render_template(block, lean, "全稿", model)
     return None
 
 
@@ -132,7 +152,8 @@ def build(d: pathlib.Path, ep: int, body: dict | None = None) -> dict:
         warnings.append("这一集梗概没写声明字段（出场角色、道具、场景、专有名词），这次带了整本圣经；"
                         "在剧集页用「补字段提示词」补上以后就能裁剪")
     use_ctx = lean and decl is not None
-    draft = draft_section(d, cfg, lean)
+    model = video_model(cfg, body)
+    draft = draft_section(d, cfg, lean, model)
     if draft is None:
         raise PromptError("提示词谱里找不到「镜头稿」提示词（一级标题要含「镜头稿」）")
     segs: list[tuple[str, str]] = []

@@ -213,10 +213,12 @@ class Bible:
 # 圣经「制作参数」表：中文参数名 → 配置键
 PARAM_KEYS = {"剧名": "title", "项目前缀": "project_prefix", "画风": "style", "题材": "genre", "画幅": "aspect",
               "OS角色": "os_only", "粗口词": "profanity", "每卷粗口上限": "profanity_per_volume",
-              "每卷集数": "episodes_per_volume", "类型": "kind", "禁用词": "banned_words"}
+              "每卷集数": "episodes_per_volume", "类型": "kind", "禁用词": "banned_words",
+              "视频模型": "video_model"}
 REQUIRED_PARAMS = ["剧名", "项目前缀", "画风", "OS角色"]
 CFG_DEFAULTS = {"genre": "仙侠", "aspect": "portrait", "os_only": [], "profanity": [], "banned_words": [],
-                "profanity_per_volume": 3, "episodes_per_volume": 15, "kind": "serial"}
+                "profanity_per_volume": 3, "episodes_per_volume": 15, "kind": "serial",
+                "video_model": "agnes"}
 KINDS = {"连续剧": "serial", "单元剧": "anthology"}
 
 
@@ -250,6 +252,8 @@ def parse_params(text: str) -> dict:
             cfg[key] = KINDS.get(val, "serial")
         elif key in ("profanity_per_volume", "episodes_per_volume"):
             cfg[key] = int(re.sub(r"\D", "", val) or 0)
+        elif key == "video_model":  # 视频模型（规则分级，任务阶段 3）：agnes / seedance
+            cfg[key] = "seedance" if "seedance" in val.lower() else "agnes"
         elif key == "aspect":
             cfg[key] = "landscape" if ("横" in val or "16:9" in val) else "portrait"
         else:
@@ -436,7 +440,9 @@ SHOT_KEYS = {"seconds", "camera", "location", "time", "characters", "faces", "it
              "keyframe", "motion", "visual", "lines", "caption",  # caption：剪辑时叠的镜头字幕（规则 20h），可选
              "link",  # link：这一镜靠什么接上一镜（规则 28），「类型 | 说明」
              "expression",  # expression：本镜人物表情（可看见的肌肉动作），放在出图和视频提示词最前面
-             "intro"}  # intro：人物出场竖排字幕，「周易@右；钱五@左」，内容取圣经 4.4（用户 2026-12-05）
+             "intro",  # intro：见下
+             "model"}  # model：这一镜用哪个视频模型（agnes / seedance，规则分级，任务阶段 3），不写 = 圣经制作参数「视频模型」
+# intro：人物出场竖排字幕，「周易@右；钱五@左」，内容取圣经 4.4（用户 2026-12-05）
 LIST_KEYS = {"extras", "states", "lines"}
 KEY_RE = re.compile(r"^([a-z_]+)\s*[:：]\s*(.*)$")
 
@@ -527,6 +533,13 @@ def parse_episode(path: pathlib.Path) -> tuple[dict, list[dict], list[str]]:
 # 解析成结构化数据（lint 与 convert 共用）
 # ============================================================
 
+# 视频模型（规则分级，任务阶段 3）。每镜秒数范围：Agnes Video 2.5 接口 4–12；
+# Seedance 2.5 官方接口文档写 [4,30] 或 -1，单镜建议不超过 15 秒（第三方指南作者经验），先按 4–15 收（TODO：接入时按接口核实）
+VIDEO_MODELS = ("agnes", "seedance")
+SECONDS_RANGE = {"agnes": (4, 12), "seedance": (4, 15)}
+AGNES_NOTE = "〔Agnes 专属规则，{m} 上待验证〕"
+
+
 # 分层写（任务阶段 2）：骨架只写这些字段，keyframe/motion 等画面字段下一步按场景补
 SKELETON_FIELDS = ("seconds", "link", "camera", "location", "time", "characters", "faces", "silence", "lines")
 
@@ -613,8 +626,13 @@ class Episode:
         except ValueError:
             sec = 0
             self.err(w, f"seconds 不是整数：{sh.get('seconds')}")
-        if sec and not 4 <= sec <= 12:
-            self.err(w, f"seconds={sec}，必须在 4–12")
+        model = (sh.get("model") or self.cfg.get("video_model") or "agnes").strip().lower()
+        if model not in VIDEO_MODELS:
+            self.err(w, f"model「{model}」不认识，只能是 {' / '.join(VIDEO_MODELS)}")
+            model = "agnes"
+        lo, hi = SECONDS_RANGE[model]
+        if sec and not lo <= sec <= hi:
+            self.err(w, f"seconds={sec}，必须在 {lo}–{hi}（{model}）")
 
         def ids(field, lookup, kind):
             out = []
@@ -690,7 +708,8 @@ class Episode:
                 "mood": sh.get("mood", ""), "silence": silence, "keyframe": sh.get("keyframe", ""),
                 "expression": sh.get("expression", "").strip(),
                 "motion": sh.get("motion", ""), "visual": sh.get("visual", ""), "lines": lines,
-                "caption": sh.get("caption", "").strip(), "link": sh.get("link", "").strip(), "intros": intros}
+                "caption": sh.get("caption", "").strip(), "link": sh.get("link", "").strip(), "intros": intros,
+                "model": model, "model_explicit": bool(sh.get("model"))}
 
 
 # ============================================================
@@ -965,6 +984,16 @@ def lint(e: Episode) -> None:
     shouts = {}
     for s in e.shots:
         w = s["id"]
+
+        def agnes_err(where, msg, s=s):
+            """Agnes 专属规则（规则分级索引里标 [模型:agnes] 的）：别的模型的镜头降成警告并注明待验证。"""
+            if s["model"] == "agnes":
+                e.err(where, msg)
+            else:
+                e.warn(where, msg + AGNES_NOTE.format(m=s["model"]))
+
+        def agnes_warn(where, msg, s=s):
+            e.warn(where, msg + ("" if s["model"] == "agnes" else AGNES_NOTE.format(m=s["model"])))
         on_screen = s["characters"] + s["extras"]
         hidden = [c for c in on_screen if c not in s["faces"]]
         chase = "追尾" in s["camera"]
@@ -976,7 +1005,7 @@ def lint(e: Episode) -> None:
             e.warn(w, "追尾机位还没验证过（规则 20f），出完把结果补进验证记录表")
         elif hidden and CAMERA_MOVES.search(s["camera"]):
             names = "、".join(e.speaker_name(c) for c in hidden)
-            e.err(w, f"{names} 第一帧看不清脸，camera 只能写固定机位或主观视角（现在：{s['camera']}）")
+            agnes_err(w, f"{names} 第一帧看不清脸，camera 只能写固定机位或主观视角（现在：{s['camera']}）")
         moves = set(CAMERA_MOVE_WORDS.findall(s["camera"]))
         if len(moves) >= 2:
             e.warn(w, f"camera 里有 {len(moves)} 种运镜（{'、'.join(sorted(moves))}）：一镜只用一种，要换就拆镜（外部参考 C6，待验证）")
@@ -1008,11 +1037,11 @@ def lint(e: Episode) -> None:
         # 门槛 25 → 18（用户 2026-12-07）：已出片的第 3 集每镜 17–22 字，25 从没达到过，满屏警告把真问题淹了；
         # 只抓真正空的镜头。显示保留一位小数，免得出现「每秒 25 字，少于 25」
         if e.layer != "skeleton" and s["seconds"] and clean_len(motion_body) / s["seconds"] < 18:
-            e.warn(w, f"motion 每秒 {clean_len(motion_body) / s['seconds']:.1f} 字，少于 18（动作写得太空，补动作细节，不要加台词）")
+            agnes_warn(w, f"motion 每秒 {clean_len(motion_body) / s['seconds']:.1f} 字，少于 18（动作写得太空，补动作细节，不要加台词）")
         if s["motion"] and not re.search(r"第\s*0\s*[–\-~到至]\s*\d", s["motion"]):
             e.warn(w, "motion 没有「第0–2秒」式节拍")
         if s["faces"] and far_framing(s):
-            e.warn(w, f"露脸的镜头景别太远（{far_framing(s)}），脸占画面小，出片会糊；改腰部或胸部以上，必须看全身的动作才保留（规则 11h）")
+            agnes_warn(w, f"露脸的镜头景别太远（{far_framing(s)}），脸占画面小，出片会糊；改腰部或胸部以上，必须看全身的动作才保留（规则 11h）")
         if s["faces"] and not s.get("expression") and re.search(r"中弹|中枪|重伤|剧痛|倒飞|惨叫|尖叫|砸在|撞在", s["keyframe"] + s["motion"]):
             e.warn(w, "有受伤/惊吓动作但没写 expression（表情要单独写成看得见的肌肉动作，否则会画成面无表情）")
         if s["silence"] and "没有任何人声" not in s["motion"]:
@@ -1027,16 +1056,16 @@ def lint(e: Episode) -> None:
         if spoken and talk_sec > 0:
             rate = total / talk_sec
             if rate > 5.5:
-                e.err(w, f"台词 {total} 字 / {talk_sec:g} 秒 = 每秒 {rate:.1f} 字，超过 5.5")
+                agnes_err(w, f"台词 {total} 字 / {talk_sec:g} 秒 = 每秒 {rate:.1f} 字，超过 5.5")
             elif rate < 4.0 and not is_cold_open(s):  # 冷开场要给画面留气口，不查下限
                 # 用户 2026-12-07：AI 照「台词太少」去凑字会灌水、甚至写出后面的剧情，提示里直接说怎么改
                 fix = ("缩短这一镜的秒数，不要往台词里加字" if s["seconds"] > 4 else
                        "已经是最短的 4 秒，短反应镜可以不管，不要往台词里加字")
-                e.warn(w, f"台词每秒 {rate:.1f} 字，低于 4.0（画面会空等）：{fix}")
+                agnes_warn(w, f"台词每秒 {rate:.1f} 字，低于 4.0（画面会空等）：{fix}")
         # 规则 6d：同一个人同一镜里既开口又有 OS，模型会让他把 OS 也张嘴说出来
         for cid in {l["character"] for l in s["lines"] if l["type"] == "os"}:
             if any(l["character"] == cid and l["type"] != "os" for l in s["lines"]):
-                e.err(w, f"{e.speaker_name(cid)} 在这一镜里既开口说话又有 OS，OS 会被张嘴说出来（规则 6d）；"
+                agnes_err(w, f"{e.speaker_name(cid)} 在这一镜里既开口说话又有 OS，OS 会被张嘴说出来（规则 6d）；"
                          "OS 只放在他整镜都不开口的镜头里")
         prev = None
         for l in s["lines"]:
@@ -1044,10 +1073,10 @@ def lint(e: Episode) -> None:
             if l["type"] == "os" and os_only and l["character"] not in os_only:
                 e.err(where, f"OS 只属于 {'、'.join(e.cfg['os_only'])}，{l['name']} 只能用对白")
             if l["type"] == "os" and prev and prev["character"] != l["character"]:
-                e.err(where, f"OS 紧跟在 {prev['name']} 的台词后面，容易串台（规则 6c）")
+                agnes_err(where, f"OS 紧跟在 {prev['name']} 的台词后面，容易串台（规则 6c）")
             if l["type"] in ("dialogue", "shout") and l["character"] in on_screen \
                     and l["character"] not in s["faces"]:
-                e.err(where, f"{l['name']} 在画面里说话，但不在 faces 里（说话的人第一帧必须露脸，规则 7d）")
+                agnes_err(where, f"{l['name']} 在画面里说话，但不在 faces 里（说话的人第一帧必须露脸，规则 7d）")
             for o in ONOMATOPOEIA:
                 if o in l["text"]:
                     e.warn(where, f"台词里有象声词「{o}」，声音写进 motion")
@@ -1316,6 +1345,7 @@ def build_script(e: Episode) -> dict:
             "extras": s["extras"], "faces": s["faces"], "items": s["items"], "ref_items": ref_items, "scene_ref": scene_ref, "seconds": s["seconds"], "silence": s["silence"],
             "keyframe": kf, "motion": motion,
             **({"expression": s["expression"]} if s.get("expression") else {}),
+            **({"video_model": s["model"]} if s.get("model_explicit") else {}),  # 镜头级选模型（阶段 5 的 compiler 用）
             "action": motion,  # 兼容旧字段（剪辑器/旧代码读 action）
             "visual": visual,  # 视频用：光线 + 道具、场景长描述
             "sb_visual": s["visual"].rstrip("。"),  # 分镜用：只有本镜写的光线细节，道具和场景已在 keyframe 里
