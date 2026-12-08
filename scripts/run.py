@@ -1350,6 +1350,72 @@ def generate_videos(client: AgnesClient | list, script: dict, sb_manifest: dict,
                                     scene_duration, style, thread_init)
 
 
+# ===================== 按视频模型选出片客户端（第二轮任务 3） =====================
+# provider（注册表 compilers/registry.py 里每个模型的 provider）→ 造客户端的函数。Agnes 照旧由调用方传进来（多 Key 轮流）；
+# 其他 provider 由 web/server.py 启动时注册（Key 在设置页填、只存本地 config.json），测试时换成假客户端。
+PROVIDER_FACTORIES: dict = {}
+_PROVIDER_CLIENTS: dict = {}
+_PROVIDER_LOCK = __import__("threading").Lock()
+
+
+class ProviderUnavailable(RuntimeError):
+    """这一镜选的模型不能出片（没接入、没配 Key、Key 失效）：重试没用，直接报给人。"""
+
+
+def reset_provider_clients() -> None:
+    """设置页改了 Key / 地址后调用：下次出片重新建客户端。"""
+    with _PROVIDER_LOCK:
+        _PROVIDER_CLIENTS.clear()
+
+
+def provider_client(provider: str):
+    with _PROVIDER_LOCK:
+        if provider not in _PROVIDER_CLIENTS:
+            fac = PROVIDER_FACTORIES.get(provider)
+            if not fac:
+                raise ProviderUnavailable(f"{provider} 还没接入，只能预览提示词")
+            try:
+                _PROVIDER_CLIENTS[provider] = fac()
+            except Exception as ex:  # 没配 Key 之类
+                raise ProviderUnavailable(str(ex)) from ex
+        return _PROVIDER_CLIENTS[provider]
+
+
+def scene_provider(project_dir: pathlib.Path, scene: dict) -> str:
+    import compilers
+    from compilers import registry
+    return registry.MODELS[compilers.model_of(project_dir, scene)]["provider"]
+
+
+def generate_scene_video(agnes_client, project_dir: pathlib.Path, scene: dict, script: dict, style_info: dict,
+                         frame_info: dict, out_path: pathlib.Path, scene_duration: int = 5,
+                         voice_refs: dict | None = None, style_name: str | None = None, log=print) -> dict:
+    """出一镜视频（单镜接口和批量共用）：按这一镜的模型编译请求、选客户端、出片、插帧补一拍二、记指纹和出片信息。
+    Agnes：agnes_client.generate_video_full（和改动前完全一样）；其他模型：provider_client(...)。返回出片信息。"""
+    import compilers
+    from compilers import registry
+    from seedance_client import probe_duration
+    key = compilers.model_of(project_dir, scene)
+    prov = registry.MODELS[key]["provider"]
+    req, label = video_request(project_dir, scene, script, style_info, frame_info, voice_refs, style_name=style_name)
+    log(f"🎬 {registry.label(key)}：{label}")
+    info: dict = {}
+    if prov == "agnes":
+        agnes_client.generate_video_full(out_path=out_path, seconds=scene_seconds(scene, scene_duration), **req)
+    else:
+        res = provider_client(prov).generate_video_full(out_path=out_path, **req)
+        info = {k: v for k, v in (res or {}).items() if k != "path" and v is not None}
+    try:
+        fix_on_twos(out_path)
+    except Exception as ex:  # 插帧只是补救，出错不影响这一镜
+        log(f"  ⚠️ {scene['id']} 一拍二检测失败：{ex}")
+    info["actual_seconds"] = probe_duration(out_path)
+    info["requested_seconds"] = req.get("duration") or scene_seconds(scene, scene_duration)
+    record_video_sig(project_dir, scene, script, style_info, frame_info, voice_refs,
+                     extra={**info, "model_id": info.get("model_id") or req.get("model") or registry.MODELS[key]["model_id"]})
+    return {"model": key, **info}
+
+
 def _generate_videos_workers(clients: list, script: dict, sb_manifest: dict,
                               vid_dir: pathlib.Path, cp: Checkpoint, rate_limiter: RateLimiter,
                               scene_duration: int, style: str, thread_init) -> dict:
@@ -1408,28 +1474,28 @@ def _generate_videos_workers(clients: list, script: dict, sb_manifest: dict,
                     manifest[sid] = str(out_path)
                 continue
             frame_info = sb_manifest.get(sid, {})
-            rl.wait()
+            prov = scene_provider(project_dir, scene)
+            if prov == "agnes":
+                rl.wait()  # Agnes 按 Key 限流；别的模型的限流和并发在它自己的客户端里（按 provider 分开）
             try:
-                req, label = video_request(project_dir, scene, script, style_info, frame_info, voice_refs,
-                                           style_name=style_key(style))
-                print(f"  ▶ {sid} 开始（{label}；剩余 {len(todo)} 镜排队）")
-                client.generate_video_full(
-                    out_path=out_path,
-                    seconds=scene_seconds(scene, scene_duration),
-                    **req,
-                )
-                try:
-                    fix_on_twos(out_path)
-                except Exception as ex:  # 插帧只是补救，出错不影响这一镜
-                    print(f"  ⚠️ {sid} 一拍二检测失败：{ex}")
-                record_video_sig(project_dir, scene, script, style_info, frame_info, voice_refs)
+                print(f"  ▶ {sid} 开始（剩余 {len(todo)} 镜排队）")
+                generate_scene_video(client, project_dir, scene, script, style_info, frame_info, out_path,
+                                     scene_duration, voice_refs, style_key(style), log=print)
                 with lock:
                     manifest[sid] = str(out_path)
                     cp.data[f"videos.{sid}"] = "done"
                     cp.path.write_text(json.dumps(cp.data, ensure_ascii=False, indent=2))
                 print(f"  ✅ {sid}")
+            except ProviderUnavailable as e:  # 这一镜的模型不能出片（没接入 / 没配 Key）：不重试，留给人处理
+                print(f"  ❌ {sid} 不能出片：{e}")
+                continue
             except Exception as e:
                 msg = str(e)
+                from seedance_client import SeedanceError
+                if prov != "agnes" and (re.search(r"HTTP 40[13]", msg) or isinstance(e, SeedanceError)):
+                    # 别的模型：Key 失效不影响 Agnes 线程；接口明确报错（参数不对、任务 failed）重试也没用
+                    print(f"  ❌ {sid}：{msg[:300]}")
+                    continue
                 if re.search(r"HTTP 40[13]", msg):  # Key 失效：本线程退出，镜头留给其他 Key
                     with lock:
                         todo.appendleft((scene, fails))

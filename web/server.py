@@ -1245,6 +1245,10 @@ def api_generate_video_scene(project_id: str, sid: str):
     frame_path = frame_info.get("path", "")
     if not frame_url and not (frame_path and pathlib.Path(frame_path).exists()):
         return jsonify({"error": "该场景尚无分镜帧，请先生成分镜帧"}), 400
+    import compilers
+    st = MODEL_CTX["model_status"](compilers.model_of(p, scene))
+    if not st["ok"]:  # 没接入 / 没配 Key：出片前就明确拦下（第二轮任务 2.5）
+        return jsonify({"error": st["why"]}), 400
 
     return jsonify({"job_id": start_video_scene_job(project_id, p, script, scene, frame_info), "status": "pending"})
 
@@ -1291,7 +1295,8 @@ def api_prompt_preview(project_id: str, sid: str):
         warnings = ([] if image or req.get("preview_refs") else ["这一镜还没有分镜图，出视频会失败"]) + list(req.get("warnings") or [])
         if not status["ok"]:
             warnings.insert(0, status["why"] + "：现在只能预览，出片会被拦下")
-        est = registry.estimate(mkey, req.get("duration") or generator.scene_seconds(scene, meta.get("scene_duration", 5)))
+        est = registry.estimate(mkey, req.get("duration") or generator.scene_seconds(scene, meta.get("scene_duration", 5)),
+                                (req.get("body") or {}).get("resolution"))
         return jsonify({
             "kind": "video", "style": style, "mode": label, "prompt": req["prompt"],
             "model": mkey, "model_label": registry.label(mkey), "model_ok": status["ok"],
@@ -1354,29 +1359,19 @@ def start_video_scene_job(project_id: str, p: pathlib.Path, script: dict, scene:
             print(msg, flush=True)  # 经 _JobStdout 带时间戳写入 jobs[job_id]["logs"]
         try:
             log(f"📹 生成场景 {sid} 的视频...")
-            client, rl = get_client_and_rl()
+            # Agnes 的客户端只在这一镜用 Agnes 时才建（项目全切到 Seedance 时不要求有 Agnes Key）
+            client = get_client_and_rl()[0] if generator.scene_provider(p, scene) == "agnes" else None
             meta_path = p / "meta.json"
             meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
             scene_duration = meta.get("scene_duration", 5)
 
             style = project_style(p, meta)
             style_info = generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"])
-            # 与批量生成共用：首尾帧 / reference（挂角色参考音）按镜头选，提示词同一套
-            req, label = generator.video_request(p, scene, script, style_info, frame_info, style_name=style)
-            log(f"🎬 视频模式：{label}")
-
             vid_dir.mkdir(parents=True, exist_ok=True)
-
-            client.generate_video_full(
-                out_path=old_vid,
-                seconds=generator.scene_seconds(scene, scene_duration),
-                **req,
-            )
-            try:  # 一拍二（一顿一顿）的视频自动插帧补成流畅的 24 帧，原片留成 .raw.mp4
-                generator.fix_on_twos(old_vid)
-            except Exception as ex:
-                log(f"⚠️ 一拍二检测失败：{ex}")
-            generator.record_video_sig(p, scene, script, style_info, frame_info)
+            # 与批量生成共用（run.generate_scene_video）：按这一镜的视频模型选客户端；首尾帧 / reference 按镜头选；
+            # 出完插帧补一拍二（原片留成 .raw.mp4），记指纹和出片信息（模型、模型 ID、实际时长）
+            generator.generate_scene_video(client, p, scene, script, style_info, frame_info, old_vid,
+                                           scene_duration, None, style, log=log)
 
             # 更新 checkpoint
             cp = generator.Checkpoint(p)
@@ -2566,6 +2561,13 @@ def api_get_config():
         "RESEND_API_KEY": resend_masked,
         "has_resend_key": bool(resend_key),
         "EMAIL_FROM": cfg.get("EMAIL_FROM", ""),
+        # Seedance（第二轮任务 3.3）：Key 只显示打码值；地址、模型 ID 显示实际用的值（没填就是默认）
+        "seedance": {"has_key": bool(cfg.get("SEEDANCE_API_KEY")),
+                     "SEEDANCE_API_KEY": _mask_key(cfg["SEEDANCE_API_KEY"]) if cfg.get("SEEDANCE_API_KEY") else "",
+                     "SEEDANCE_BASE_URL": seedance_settings()["base_url"],
+                     "SEEDANCE_MODEL_ID": seedance_settings()["model_ids"]["seedance"],
+                     "SEEDANCE_FLASH_MODEL_ID": seedance_settings()["model_ids"]["seedance-flash"],
+                     "default_base": _seedance_defaults()["default_base"], "intl_base": _seedance_defaults()["intl_base"]},
     })
 
 
@@ -2608,7 +2610,17 @@ def api_set_config():
             cfg.pop("RESEND_API_KEY", None)
     if "EMAIL_FROM" in body:
         cfg["EMAIL_FROM"] = body["EMAIL_FROM"].strip()
+    for k in ("SEEDANCE_API_KEY", "SEEDANCE_BASE_URL", "SEEDANCE_MODEL_ID", "SEEDANCE_FLASH_MODEL_ID"):
+        if k in body:  # 空 = 删掉（地址、模型 ID 回到默认值）
+            v = (body[k] or "").strip()
+            if k == "SEEDANCE_BASE_URL" and v and not v.startswith("https://"):
+                return jsonify({"ok": False, "error": "接口地址要以 https:// 开头"}), 400
+            if v:
+                cfg[k] = v
+            else:
+                cfg.pop(k, None)
     save_config(cfg)
+    apply_provider_settings()
     return jsonify({"ok": True})
 
 
@@ -2882,6 +2894,30 @@ def seedance_settings() -> dict:
             "base_url": (cfg.get("SEEDANCE_BASE_URL") or prov["default_base"]).rstrip("/"),
             "model_ids": {k: cfg.get(f) or registry.MODELS[k]["model_id"] for k, f in prov["model_fields"].items()}}
 
+
+def _seedance_defaults() -> dict:
+    from compilers import registry
+    return registry.PROVIDERS["seedance"]
+
+
+def apply_provider_settings() -> None:
+    """设置改了以后：Seedance 客户端按新 Key / 地址重建，模型 ID 覆盖写给编译器（进请求体和过期指纹）。"""
+    from compilers import seedance as seedance_compiler
+    s = seedance_settings()
+    seedance_compiler._MODEL_ID_OVERRIDE.clear()
+    seedance_compiler._MODEL_ID_OVERRIDE.update(s["model_ids"])
+    generator.reset_provider_clients()
+
+
+def _make_seedance_client():
+    import seedance_client
+    s = seedance_settings()
+    return seedance_client.SeedanceClient(s["api_key"], s["base_url"], s["model_ids"],
+                                          log=lambda m: print(m, flush=True))
+
+
+generator.PROVIDER_FACTORIES["seedance"] = _make_seedance_client
+apply_provider_settings()
 
 MODEL_CTX = model_routes.register(app, {"SKILL_DIR": SKILL_DIR, "validate_project": validate_project,
                                         "load_script": load_script, "has_key": has_provider_key,

@@ -16,7 +16,17 @@ import pathlib
 from . import model_of, registry
 
 MERGE_LINKS = ("反应", "视线")
-MAX_UNIT_SECONDS = 15  # TODO 核实：2.5 单次最长 30 秒，第三方指南建议单段 ≤15 秒，先取保守值
+MAX_UNIT_SECONDS = 15  # 默认上限：注册表 unit_seconds（15）；项目 meta.unit_max_seconds 可以放到 30（接口上限，第二轮任务 3.5）
+UNIT_SECONDS_CAP = 30  # Seedance 2.5 接口：单次 4–30 秒（BytePlus 文档）
+
+
+def max_unit_seconds(project_dir: pathlib.Path, model: str) -> int:
+    """生成单元的秒数上限：meta.unit_max_seconds（4–30）> 注册表里这个模型的 unit_seconds。单镜仍按注册表 seconds（4–15）。"""
+    try:
+        v = int(json.loads((pathlib.Path(project_dir) / "meta.json").read_text(encoding="utf-8")).get("unit_max_seconds") or 0)
+    except Exception:
+        v = 0
+    return max(4, min(UNIT_SECONDS_CAP, v)) if v else registry.MODELS[model]["unit_seconds"]
 MAX_UNIT_SHOTS = 4
 
 
@@ -40,7 +50,7 @@ def plan_units(project_dir: pathlib.Path, script: dict, merge: bool | None = Non
         link = (s.get("link") or "").split("|")[0].strip()
         if (merge and prev is not None and units and registry.family(m) == "seedance" and units[-1]["model"] == m
                 and _place(prev) == _place(s) and link in MERGE_LINKS
-                and units[-1]["seconds"] + sec <= MAX_UNIT_SECONDS and len(units[-1]["shots"]) < MAX_UNIT_SHOTS):
+                and units[-1]["seconds"] + sec <= max_unit_seconds(project_dir, m) and len(units[-1]["shots"]) < MAX_UNIT_SHOTS):
             units[-1]["shots"].append(s["id"])
             units[-1]["seconds"] += sec
             units[-1]["merged"] = True

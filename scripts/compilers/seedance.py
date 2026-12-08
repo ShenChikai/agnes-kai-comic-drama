@@ -9,23 +9,37 @@
 - 一个片段只用一种运镜（2.0 作者经验）；写明「无配乐」「无字幕」（2.0 作者经验 / 2.5 官方示例）；中文提示词不夹英文（2.0 作者经验）。
 - 指令过载是最常见的失败（2.0 作者经验）：不展开定妆长文本（外观交给角色参考图），不带 Agnes 的稳脸、牙齿、real-time speed 尾巴。
 
-TODO（不确定，要接入时按火山方舟接口文档核实，记在任务文档进度记录里）：
-- 接口参数名（model、content 里图片/音频的写法、duration、ratio）；
-- 单次参考图、参考音上限（整理稿说图最多 30 张、音频合计 ≤30 秒，方舟教程摘要说 1–5 张效果好）；
-- 2.5 官方整理稿里的符号约定（音乐 ( )、音效 < >、台词 { }、字幕 【 】）只见于第三方整理，这里没用，先用官方示例里的中文引号写台词；
-- 参考强度参数（作者经验 70–80%），接口里有没有、叫什么。
+接口（第二轮任务 3，2026-12-09 按 BytePlus ModelArk 文档核实，原文见进度记录）：
+- 请求体：{model, content: [{type:text}, {type:image_url, image_url:{url}, role}, {type:audio_url, audio_url:{url}, role}],
+  duration, ratio, resolution, generate_audio, watermark, omni_reference_task_type, output_format}。
+- 图片、音频的 url 都可以是公网 URL、Base64（data:image/png;base64,…、data:audio/mp3;base64,…，格式名小写）或 asset://；
+  视频只能 URL 或 asset://（我们不传参考视频）。所以分镜图、角色卡、参考音直接 Base64，不用上传公网。请求体 ≤64MB。
+- **首帧模式（role=first_frame）和全能参考（reference_image / reference_audio）互斥，不能同一个请求里用**：
+  · 没人说话（或项目页选了「首尾帧」）→ 首帧模式：只发首帧，ratio 必须 adaptive（跟首帧比例走）；
+  · 有说话的角色带参考音 → 全能参考模式：分镜图当 @图片1，提示词里写「作为首帧」（文档说可以这样近似首帧），
+    再挂角色卡、场景卡、道具卡和参考音，ratio 按项目画幅（16:9 / 9:16），omni_reference_task_type=reference（提交时就校验）。
+  和 Agnes 的「首尾帧 / reference」用同一个判断（run.resolve_video_mode），项目页「视频模式」下拉照样管用。
+- 图片：宽高 300–6000 像素、宽高比 0.4–2.5（三视图拼图可能超，超了左右或上下补白）；单张 <30MB。
+- 音频：wav/mp3，单段 2–30 秒、合计 ≤30 秒；2.5 最多 10 段、Flash 5 段。图片 2.5 最多 30 张、Flash 10 张（注册表）。
+- 提示词建议不超过 500 个汉字（官方），超了编译时提醒。
+- 官方提示词规则里有符号约定：( ) 音乐、< > 音效、{ } 台词、【】字幕（BytePlus 2.5 文档 Prompt rules）。
+  我们写「无配乐、无字幕」，台词仍用中文引号（API 文档 generate_audio 一节的官方建议是「台词放进双引号」），符号约定待 A/B。
+- 没有参考强度参数（文档里没有）。
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 
 import run as R
 import series as S
 
-MAX_REFS = 9  # TODO 核实：2.0 指南 9 图，2.5 整理稿最多 30 张、推荐 1–8 个主体；先按 9 收（首帧 + 角色/道具/场景卡）
+MAX_REFS = 9  # 一镜最多挂几张参考图（首帧 + 角色/场景/道具卡）：接口上限 30/10（注册表），挂太多指令过载，先收 9 张
 PHASE_SEC = 4  # 把「第0–2秒」式的 2 秒节拍合并成约 4 秒一段的阶段（时间段是预算不是剪辑点）
-VOICE_TOTAL = 30.0  # 2.5：参考音频合计 ≤30 秒（方舟教程摘要；TODO 核实）
+VOICE_TOTAL = 30.0  # 2.5 系列：参考音频合计 ≤30 秒、单段 2–30 秒（BytePlus 文档）
+VOICE_MIN = 2.0
+PROMPT_MAX = 500  # 官方建议提示词不超过 500 个汉字
 
 
 def _beats(motion: str) -> list[tuple[float, float, str]]:
@@ -62,6 +76,59 @@ def phases(motion: str, seconds: int) -> list[tuple[float, float, str]]:
 
 def _sec(x: float) -> str:
     return f"{x:g}"
+
+
+_MODEL_ID_OVERRIDE: dict[str, str] = {}  # 设置页改过的模型 ID（国内方舟可能不同），server 启动和保存设置时写入
+
+
+def media_uri(path: str, kind: str = "image") -> str:
+    """本地图 → data:image/<格式>;base64,…（文档要求格式名小写）。公网 URL 原样返回。
+    宽高比超出 0.4–2.5（三视图拼图常见）就补白到范围内；短边不到 300 像素放大；超过 8MB 转 JPEG 压缩。"""
+    import base64
+    import io
+    s = str(path)
+    if s.startswith(("http://", "https://", "data:", "asset://")):
+        return s
+    from PIL import Image
+    img = Image.open(s)
+    img.load()
+    fmt = (img.format or "PNG").lower()
+    w, h = img.size
+    changed = False
+    if w / h > 2.5 or w / h < 0.4:
+        nw, nh = (w, int(w / 2.5) + 1) if w / h > 2.5 else (int(h * 0.4) + 1, h)
+        canvas = Image.new("RGB", (max(nw, w), max(nh, h)), "white")
+        canvas.paste(img.convert("RGB"), ((canvas.width - w) // 2, (canvas.height - h) // 2))
+        img, changed = canvas, True
+    if min(img.size) < 300:
+        k = 300 / min(img.size)
+        img, changed = img.resize((int(img.width * k) + 1, int(img.height * k) + 1)), True
+    raw = pathlib.Path(s).read_bytes()
+    if changed or len(raw) > 8 * 1024 * 1024 or fmt not in ("png", "jpeg", "webp"):
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, format="JPEG", quality=90)
+        raw, fmt = buf.getvalue(), "jpeg"
+    return f"data:image/{fmt};base64,{base64.b64encode(raw).decode()}"
+
+
+def voice_uris(paths: list, cache_dir: pathlib.Path) -> list[str]:
+    """参考音 → data:audio/mp3;base64,…：每段截到 min(15, 30÷段数) 秒，合计不超过 30 秒；不到 2 秒的补静音到 2 秒（文档：单段 2–30 秒）。"""
+    import base64
+    import subprocess
+    cap = min(15.0, VOICE_TOTAL / max(1, len(paths))) - 0.05
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    out = []
+    for p in paths:
+        p = pathlib.Path(p)
+        dst = cache_dir / f"{p.stem}_{int(p.stat().st_mtime)}_{cap:.1f}s.mp3"
+        if not dst.exists():
+            r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-t", f"{cap:.2f}", "-i", str(p), "-vn",
+                                "-af", f"apad=whole_dur={VOICE_MIN}", "-ac", "1", "-ar", "44100", "-b:a", "128k", str(dst)],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if r.returncode or not dst.exists():
+                raise RuntimeError(f"参考音转码失败：{p.name}：{r.stderr[-300:]}")
+        out.append("data:audio/mp3;base64," + base64.b64encode(dst.read_bytes()).decode())
+    return out
 
 
 def one_camera(camera: str) -> tuple[str, list[str]]:
@@ -122,35 +189,45 @@ class SeedanceCompiler:
         self.seconds_range = tuple(self.spec["seconds"])
 
     # ---- 素材：首帧（分镜图）+ 角色卡 + 场景卡 + 道具卡 + 参考音，每份一句用途 ----
-    def assets(self, project_dir, scene: dict, script: dict, frame_info: dict, voice_refs: dict) -> dict:
+    def assets(self, project_dir, scene: dict, script: dict, frame_info: dict, voice_refs: dict,
+               mode: str = "reference", speakers: list | None = None) -> dict:
+        """mode=keyframe：只有首帧（role=first_frame，不挂别的，提示词里不写素材说明）；
+        mode=reference：分镜图当 @图片1 并写明作为首帧，再挂角色/场景/道具卡和参考音。"""
         names = {c["id"]: c.get("name", c["id"]) for c in script.get("characters", [])}
         images, notes = [], []
-        frame = frame_info.get("url") or frame_info.get("path")
+        frame = frame_info.get("path") if frame_info.get("path") and pathlib.Path(frame_info["path"]).exists() \
+            else frame_info.get("url")  # 本地图优先（Base64；清晰化过的图没有 url，url 也可能过期）
+        if mode == "keyframe":
+            if frame:
+                images.append(("首帧", frame))
+            return {"images": images, "audios": [], "audio_of": {}, "notes": [], "names": names}
+        cap = min(MAX_REFS, self.spec["max_images"])
         if frame:
             images.append(("首帧", frame))
             notes.append(f"@图片{len(images)} 作为首帧：第 0 秒的画面就是它，人物站位、朝向、景别都从这一帧开始。")
         cm = R.load_char_manifest_from(project_dir)
         for cid in scene.get("characters", []):
             img = R.pick_storyboard_ref((cm.get(cid) or {}).get("images", []))
-            if img and len(images) < MAX_REFS:
+            if img and len(images) < cap:
                 images.append((names.get(cid, cid), img))
                 notes.append(f"@图片{len(images)} 用于{names.get(cid, cid)}的长相、发型和服装，不采用图片里的背景、姿势和构图。")
         sid = scene.get("scene_ref")
         if sid:
             imgs = [i for i in (R.load_scene_manifest(project_dir).get(sid) or {}).get("images", []) if pathlib.Path(i).exists()]
-            if imgs and len(images) < MAX_REFS:
+            if imgs and len(images) < cap:
                 images.append(("场景", imgs[0]))
                 notes.append(f"@图片{len(images)} 只用来确定这个场景的布局和陈设，光线按文字。")
         im = R.load_item_manifest(project_dir)
         for iid in (scene.get("ref_items") if "ref_items" in scene else scene.get("items")) or []:
             imgs = [i for i in (im.get(iid) or {}).get("images", []) if pathlib.Path(i).exists()]
-            if imgs and len(images) < MAX_REFS:
+            if imgs and len(images) < cap:
                 nm = (im.get(iid) or {}).get("name", iid)
                 images.append((nm, imgs[0]))
                 notes.append(f"@图片{len(images)} 只用于{nm}的形状、材质和辨认标记，大小和位置按文字。")
-        speakers = [c for c in R.scene_speakers(scene) if c in voice_refs and c != "N"]
+        if speakers is None:
+            speakers = [c for c in R.scene_speakers(scene) if c in voice_refs and c != "N"]
         audios, audio_of = [], {}
-        for c in speakers:
+        for c in speakers[:self.spec["max_audios"]]:
             audios.append(voice_refs[c])
             audio_of[c] = len(audios)
             notes.append(f"@音频{len(audios)} 是{names.get(c, c)}的嗓音，只参考音色和腔调，不要把参考音频里的台词、音效和背景声放进视频。")
@@ -204,25 +281,58 @@ class SeedanceCompiler:
 
     def video_request(self, project_dir, scene, script, style_info, frame_info, voice_refs=None, preview=False,
                       style_name=None):
+        """→ (请求, 日志说明)。请求里：prompt、body（发给接口的请求体；preview 时素材写文件名，不编码）、model（模型 ID，
+        进过期指纹）、mode、duration、ratio、audios（参考音文件名，进指纹）、preview_refs（网页逐张显示用途）、warnings。
+        出片：SeedanceClient.generate_video_full(out_path, **请求) 只用 body。"""
         if voice_refs is None:
             voice_refs = R.project_voice_refs(project_dir)
-        a = self.assets(project_dir, scene, script, frame_info, voice_refs)
+        mode, speakers = R.resolve_video_mode(scene, voice_refs)  # 和 Agnes 同一个判断：有说话的角色带参考音 → reference
+        a = self.assets(project_dir, scene, script, frame_info, voice_refs, mode, speakers)
         # 中文提示词不夹英文：画风只写预设的中文名，不带英文技术词（外部参考 C12）
         # 画风名显式传进来（第二轮任务 1.4）；没传按项目配置读，不再拿 style_info 对象去反查
         style_name = R.style_key(style_name or R.project_style(project_dir))
         prompt, warn = self.video_prompt(scene, style_info, a["names"], a["audio_of"], a["notes"], style_name)
-        if not preview:
-            # TODO：接入火山方舟 Seedance 2.5 接口（参数名、上传方式待核实），现在只能预览
-            raise NotImplementedError("Seedance 2.5 接口还没接入：这一镜（model: seedance）只能预览提示词，不能出视频")
+        if len(prompt) > PROMPT_MAX:
+            warn.append(f"提示词 {len(prompt)} 字，官方建议不超过 {PROMPT_MAX} 字（太长模型会只抓重点、漏细节）")
         lo, hi = self.seconds_range
         sec = min(hi, max(lo, int(scene.get("seconds") or 5)))
-        req = {"model": "seedance-2.5", "prompt": prompt,
-               "images": [pathlib.Path(p).name if not str(p).startswith("http") else p for _, p in a["images"]],
-               "image_roles": [r for r, _ in a["images"]],
-               "audios": [pathlib.Path(p).name for p in a["audios"]],
-               "duration": sec, "ratio": "adaptive",  # TODO 核实：2.5 推荐 ratio=adaptive、duration 可为 -1
+        try:
+            meta = json.loads((pathlib.Path(project_dir) / "meta.json").read_text(encoding="utf-8"))
+        except Exception:
+            meta = {}
+        model_id = (_MODEL_ID_OVERRIDE.get(self.model) or self.spec["model_id"])
+        res = meta.get("seedance_resolution") if meta.get("seedance_resolution") in self.spec.get("resolutions", ()) \
+            else self.spec["price"]["resolution"]
+        if not a["images"]:
+            warn.insert(0, "这一镜还没有分镜图，出视频会失败")
+        content = [{"type": "text", "text": prompt}]
+        if mode == "keyframe":
+            ratio = "adaptive"  # 首帧模式 ratio 必须 adaptive（文档），比例跟分镜图走
+            for _, path in a["images"]:
+                content.append({"type": "image_url", "image_url": {"url": path if preview else media_uri(path, "image")},
+                                "role": "first_frame"})
+        else:
+            ratio = "16:9" if meta.get("aspect") == "landscape" else "9:16"
+            for _, path in a["images"]:
+                content.append({"type": "image_url", "image_url": {"url": path if preview else media_uri(path, "image")},
+                                "role": "reference_image"})
+            if a["audios"]:
+                urls = ([str(x) for x in a["audios"]] if preview else
+                        voice_uris(a["audios"], pathlib.Path(project_dir) / "videos" / ".voice_refs_seedance"))
+                for u in urls:
+                    content.append({"type": "audio_url", "audio_url": {"url": u}, "role": "reference_audio"})
+        body = {"model": model_id, "content": content, "duration": sec, "ratio": ratio, "resolution": res,
+                "generate_audio": True, "watermark": False}
+        if mode != "keyframe":
+            body["omni_reference_task_type"] = "reference"  # 提交时就校验约束，不等异步报错
+        label = (f"{self.spec['label']}·{'首帧' if mode == 'keyframe' else '全能参考'}"
+                 + (f"，参考音：{'、'.join(a['names'].get(c, c) for c in a['audio_of'])}" if a["audio_of"] else "")
+                 + f"，{len(a['images'])} 张图，{sec} 秒，{res}")
+        req = {"prompt": prompt, "body": body, "model": model_id, "mode": mode, "duration": sec, "ratio": ratio,
+               "audios": [pathlib.Path(x).name for x in a["audios"]],
+               "preview_refs": [{"label": f"@图片{i}·{r}", "path": str(pth)} for i, (r, pth) in enumerate(a["images"], 1)],
                "warnings": warn}
-        return req, "Seedance 2.5（预览，接口未接入）" + (f"；⚠️ {'；'.join(warn)}" if warn else "")
+        return req, label + (f"；⚠️ {'；'.join(warn)}" if warn else "")
 
     # ---- 生成单元：同场景连续正反打合成一个多镜头请求（数据结构 + 开关，见 units.py） ----
     def unit_prompt(self, unit: dict, scenes: list[dict], names: dict) -> str:

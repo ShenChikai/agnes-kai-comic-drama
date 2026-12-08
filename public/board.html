@@ -77,7 +77,14 @@ async function grid(sid) {
   catch (e) { alert('❌ ' + e.message); }
 }
 async function redo(sid, kind) {
-  const what = kind === 'storyboard' ? '分镜图（约 10 秒，旧图会被替换）' : '视频（要排队，旧视频成功后才替换）';
+  let what = kind === 'storyboard' ? '分镜图（约 10 秒，旧图会被替换）' : '视频（要排队，旧视频成功后才替换）';
+  if (kind === 'videos') {  // 花钱保护：显示用哪个模型、估算多少钱（第二轮任务 3.4）
+    try { const r = await api(`/api/projects/${encodeURIComponent(PID)}/video-estimate`, { method: 'POST', body: { sids: [sid] } });
+      const m = Object.values(r.by_model)[0] || {};
+      if (m.status && !m.status.ok) return alert(`${sid} 不能出片：${m.status.why}`);
+      what += `\n模型：${m.label}，${m.seconds} 秒` + (m.priced ? `，估算约 ¥${m.cny}（待核实）` : '');
+    } catch (e) { /* 估价失败照常确认 */ }
+  }
   if (!confirm(`重出 ${sid} 的${what}？`)) return;
   try { await api(`/api/projects/${encodeURIComponent(PID)}/${kind}/${sid}/generate`, { method: 'POST' }); setTimeout(load, 800); }
   catch (e) { alert('❌ ' + e.message); }

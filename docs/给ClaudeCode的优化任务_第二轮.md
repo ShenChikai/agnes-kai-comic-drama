@@ -100,3 +100,37 @@
 - **自查**：test_units 全过；compare_agnes 3 822/3 822 逐字一致；selfcheck 所有剧集 parse/lint/convert 不变、提示词快照 24/24；pojin_ep01–09 过期报告和基线一样。在 pojin_ep05 的临时副本上：项目切到 Seedance 2.5 → 有视频的 S02、S04 等标「模型已切换」、没变红；S02/S03 单镜改回 Agnes → S02 回到「最新」；写稿模型变 seedance、整本提示词不再含 Agnes 专属行（4.5–5.0 字/秒）；lint 每镜模型按优先级取；重新转换后网页选择都保留；「跟随圣经」恢复 agnes；非法镜号 400。
 - **遗留问题**：项目页的下拉框和勾选是新加的界面，只用测试客户端测了接口，界面本身要你在浏览器里点一遍看顺不顺手。
 - **待我出片验证**：无（不花钱）。
+
+### 任务 3：接入 Seedance 2.5（2026-12-09，代码完成，用假客户端跑通；真实接口一次没调）
+- **文档**：BytePlus「Seedance-2.5 series」教程全文（3 703 行，正文和 cURL 示例逐段读完；Python/Java/Go 示例是同一组参数的三种写法，抽查结构一致）+「Create / Retrieve a video generation task API」参考页。核实结果整理成表，放在 docs/外部参考解构.md「三 b」。和你给的要点比，有三处要特别说：
+  1. **素材不用传公网**：图片和音频都支持 Base64（`data:image/png;base64,…`、`data:audio/mp3;base64,…`，格式名小写），只有参考视频必须 URL 或 asset://（我们不传视频）。所以没用 supabase，也没去查素材上传接口。
+  2. **首帧模式和全能参考互斥**（API 参考页原文）：role=first_frame 和 reference_image / reference_audio 不能放在同一个请求里。所以和 Agnes 一样分两种：没人说话（或项目页「视频模式」选了首尾帧）→ 首帧模式，只发分镜图，ratio=adaptive；有说话的角色带参考音 → 全能参考，分镜图当 @图片1、提示词写「作为首帧」（文档说可以这样近似），再挂角色卡、场景卡、道具卡和参考音，ratio 按项目画幅，omni_reference_task_type=reference（提交时就校验，不等异步报错）。代价：全能参考模式的第一帧不保证和分镜图一模一样（和 Agnes reference 模式同样的取舍）。
+  3. 参考音频的 content 类型核实了：`{type: "audio_url", audio_url: {url}, role: "reference_audio"}`。参考强度参数文档里确实没有。
+- **完成**：
+  1. scripts/seedance_client.py：提交 → 轮询（queued/running/succeeded/failed/expired/cancelled）→ 下载（临时文件 + ffprobe 校验 + 原子替换）。429/5xx/网络错误指数退避重试 3 次；401/403 报 Key 不对；4xx 参数错误和任务 failed 直接报（不重试，不花冤枉钱）。断电续跑和 Agnes 共用 videos/.pending/：提交后记任务号，重启后接着轮询，不重复提交；请求内容变了不认旧任务。限速按 provider 分开：Seedance 客户端自己管每分钟提交数（30）和同时在跑的任务数（2，个人账号上限 3），不占 Agnes 的每 Key 限流。
+  2. SeedanceCompiler.video_request 组装真实请求体（model、content、duration、ratio、resolution、generate_audio=true、watermark=false）；参考图上限按注册表（2.5 是 30、Flash 10，一镜实际最多挂 9 张防指令过载），参考音上限 10/5；图片宽高比超 0.4–2.5（三视图拼图）自动补白、短边不到 300 放大、太大转 JPEG；参考音截到每段 ≤min(15, 30÷段数) 秒、不足 2 秒补静音。提示词超过官方建议的 500 字时编译提醒。
+  3. 出片接入：run.generate_scene_video（单镜接口和批量共用）按这一镜的模型选客户端；Agnes 路径和改动前一样（3 822/3 822 一致）。批量时 Seedance 的镜头不消耗 Agnes 的限流；没配 Key、没接入的镜头直接跳过并写明原因（不重试）；Seedance Key 失效不会让 Agnes 线程退出。单镜接口出片前先查模型状态，不能出就立刻 400 说明原因。
+  4. 设置页加「Seedance 2.5」一栏：API Key（只显示打码值）、接口地址（默认国内方舟 https://ark.cn-beijing.volces.com/api/v3，提示国际版地址）、2.5 和 Flash 的模型 ID（留空用默认）。只存本地 web/config.json；也认环境变量 SEEDANCE_API_KEY / ARK_API_KEY。改完立刻重建客户端。
+  5. **花钱保护**：项目页「批量视频」「单镜视频」、镜头板「重出视频」、剧集页「批量视频 / 分镜+视频」出片前都先估价：按模型列出条数、总秒数、估算费用（人民币和美元），有不能出片的模型写明会被拦下；确认才开始。只有 Agnes 的情况不弹窗（和以前一样）。项目顶栏加 Seedance 分辨率下拉（默认 720p，可选 480p 先试）。
+  6. 秒数：单镜继续按注册表 4–15；生成单元上限默认 15，项目 meta.unit_max_seconds 可以放到 30（接口上限）。生成单元仍只有数据结构，没接出片（第一轮就是这样）。
+  7. 出片记录（videos/.sigs/<镜号>.json）新增：video_model、model_id、task_id、tokens（接口返回的计费 token）、duration（接口报的整秒）、actual_seconds（ffprobe 测的实际时长）、requested_seconds、resolution、ratio、出片时间。Agnes 出的也记模型和实际时长。过期指纹里的「视频模型或模式」一项带模型 ID（改了模型 ID 或分辨率算硬过期「视频模型或模式换了」）。
+- **假客户端全流程**（scripts/checks/fake_seedance.py，可以随时重跑）：复制 pojin_ep05 到临时目录 → 切 Seedance 2.5 → 假接口按文档逐条校验请求体（首帧和参考不能混用、首帧模式 ratio=adaptive、Base64 格式名小写、图片宽高比和边长、秒数、素材数量、分辨率、请求体 ≤64MB）。结果：单镜 S02（全能参考：5 张图 + 1 段参考音，4 秒，720p）出片成功、记录齐全；S01 轮询时断网 → 任务失败但任务号留着 → 再点一次接着等旧任务、没有重复提交；批量出完剩下 12 镜（估价 12 条 63 秒约 ¥104.8，720p 2.5）；新出的视频不过期，没重出的 S04、S06 标「模型已切换」；14 次提交全部符合文档约束，两种模式都走到了。
+- **改了哪些文件**：新增 scripts/seedance_client.py、scripts/checks/fake_seedance.py；改 scripts/compilers/seedance.py（真实请求、Base64 编码、两种模式）、scripts/compilers/units.py（单元秒数可配）、scripts/run.py（provider 客户端、generate_scene_video、批量 worker）、web/server.py（Seedance 设置、客户端注册、单镜出片前检查、预览估价按分辨率）、web/model_routes.py（分辨率、系列估价）、public/index.html（设置栏、花钱确认、分辨率）、public/series.html、public/board.html、docs/外部参考解构.md。
+- **决定及理由**：
+  - 素材一律 Base64（本地图优先，没有本地图才用 Agnes 的图片 URL）：清晰化过的分镜没有 URL，Agnes 的 URL 也可能过期；文档允许 Base64，请求体 64MB 足够（一镜 9 张图也就十几 MB）。
+  - 有声（generate_audio=true）、无水印、mp4、720p：和现在 Agnes 成片一致；4K 不开（限流 1 并发、贵）。
+  - 不用 duration=-1：剪辑按镜头秒数排，让模型自选时长会打乱节奏。
+  - 不用 Draft 模式（480p 草稿 → 正片只能 1080p/4K），先用项目分辨率 480p 试效果更直接；以后要省钱可以再接。
+  - 估价公式和单价来自第三方（文档没写），标「待核实」；出片记录里有接口返回的 token，跑过几条就能校准。
+  - 国内方舟：默认地址填国内，但模型 ID 是国际版的；**国内控制台的模型 ID 可能不同，第一次用前请在设置页核对**（TODO）。
+- **遗留问题 / TODO**：国内方舟 2.5 的模型 ID 和单价待核实；生成单元（多镜合成一个请求）还没接出片、也没做切回各镜；符号约定（{ } 台词、< > 音效）没用，待 A/B；不能传真人脸（我们是动漫画风，不受影响，但如果以后用真人照片做角色卡会被拒）。提示词快照在这一轮更新了一次基线：任务 2 改了《镜头展开格式》model 一行的说明，整本模式提示词只差这一行（24 份逐一核对过）。
+- **建议第一次真实调用这样试**（在网页上点，按估价约 ¥2.4）：
+  1. 设置页填 Seedance Key（国内方舟的话核对模型 ID）。
+  2. 打开 pojin_ep05，顶栏「🎞️ 视频模型」选 **Seedance 2.5 Flash**、分辨率选 **480p**；然后在 **S08**（5 秒、没人说话 → 首帧模式，请求最简单：一段提示词 + 一张分镜图）先点「🔍 视频提示词」看一眼，再点出视频，确认弹窗里的估价（约 ¥2.4）。
+  3. **怎么判断成功**：任务日志出现 queued → running → 「✅ 场景 S08 视频生成完成」；videos/S08.mp4 能播、约 5 秒、有声、无水印、第一帧和分镜图一致；videos/.sigs/S08.json 里有 task_id、tokens（按公式应约 48 000，差得多就说明估价公式不对，告诉我按实际数校准）、actual_seconds≈5；镜头板 S08 视频格是「最新」。
+  4. 失败时看日志里的错误：HTTP 401/403 = Key 或模型没开通；InvalidParameter = 请求参数问题（把日志发我）；地址连不上 = 接口地址填错（国内 / 国际）。
+  5. S08 成功后再试 **S02**（4 秒、有台词、有参考音 → 全能参考模式，Flash 480p 约 ¥1.9），看音色是否像参考音、口型、角色长相是否和角色卡一致、第一帧和分镜图差多少。
+- **待我出片验证**（会花钱，等你点；估价按第三方单价，待核实）：
+  1. 上面的首次实测：Flash 480p 的 S08 + S02，2 条，约 ¥4.3。
+  2. 同两镜换 Seedance 2.5 720p 各 1 条，比画质和指令命中：约 ¥15（S08 ¥8.3 + S02 ¥6.7）。
+  3. 其余 A/B 见任务 4 的三组清单。
