@@ -222,10 +222,41 @@ def main(pid: str = "pojin_ep05") -> int:
     # 1. 单镜：挑一镜有视频的重出（reference 模式），一镜没视频的（首帧模式看说没说话）
     est = c.post(f"/api/projects/{pid}/video-estimate", json={"sids": sids[:2]}).get_json()
     ok(est["paid"] and est["total"]["cny"] > 0, f"估价：{est['total']}")
+    cur_mp4 = dst / "videos" / f"{sids[1]}.mp4"
+    sig_f = dst / "videos" / ".sigs" / f"{sids[1]}.json"
+    had = cur_mp4.exists()
+    old_bytes = cur_mp4.read_bytes() if had else None
+    old_sig = sig_f.read_text(encoding="utf-8") if sig_f.exists() else None
     r = c.post(f"/api/projects/{pid}/videos/{sids[1]}/generate")
     j = wait_job(r.get_json()["job_id"])
     ok(j.get("status") == "done", f"单镜 {sids[1]} 出片：{j.get('status')}；" + " | ".join(l if isinstance(l, str) else str(l) for l in (j.get('logs') or [])[-3:]))
-    rec = json.loads((dst / "videos" / ".sigs" / f"{sids[1]}.json").read_text(encoding="utf-8"))
+    # 第三轮任务 2：已有视频的镜头，新出的只另存版本，不替换当前版本、不改指纹记录
+    tk = c.get(f"/api/projects/{pid}/takes/{sids[1]}").get_json()
+    new = [x for x in tk["takes"] if not x.get("legacy")]
+    if had:
+        ok(cur_mp4.read_bytes() == old_bytes and (sig_f.read_text(encoding="utf-8") if sig_f.exists() else None) == old_sig
+           and len(tk["takes"]) == 2 and tk["takes"][0].get("legacy") and tk["current"] == tk["takes"][0]["id"],
+           f"已有视频：新版本另存、当前版本和指纹没动（版本 {[x['id'] for x in tk['takes']]}，当前 {tk['current']}）")
+        rec_t = new[0]
+        ok(rec_t["model"] == "seedance" and rec_t["mode"] in ("keyframe", "reference") and rec_t["segments"]
+           and "".join(x["text"] for x in rec_t["segments"]) == rec_t["prompt"] and rec_t["refs"] and rec_t["tokens"] == 108000,
+           f"版本记录：{rec_t['id']}，{rec_t['mode_label']}，{len(rec_t['refs'])} 张参考图，片段 {len(rec_t['segments'])} 段")
+        r = c.post(f"/api/projects/{pid}/takes/{sids[1]}/{new[0]['id']}/adopt").get_json()
+        legacy = next(x for x in c.get(f"/api/projects/{pid}/takes/{sids[1]}").get_json()["takes"] if x.get("legacy"))
+        ok(r.get("ok") and cur_mp4.read_bytes() != old_bytes and (dst / legacy["file"]).read_bytes() == old_bytes
+           and "_takes" in legacy["file"],
+           f"设为当前：当前视频换成新版本；旧视频先复制进 {legacy['file']}，内容一字不差")
+        r = c.post(f"/api/projects/{pid}/takes/{sids[1]}/{new[0]['id']}/discard", json={})
+        ok(r.status_code == 409, "当前版本不能标废弃")
+        r = c.post(f"/api/projects/{pid}/takes/{sids[1]}/{legacy['id']}/adopt").get_json()
+        ok(r.get("ok") and cur_mp4.read_bytes() == old_bytes
+           and (sig_f.read_text(encoding="utf-8") if sig_f.exists() else None) is not None,
+           "再把旧版本设回当前：视频和旧的一样，指纹记录换回旧记录")
+        back = json.loads(sig_f.read_text(encoding="utf-8")) if sig_f.exists() else {}
+        ok(back.get("video_model", "agnes") == json.loads(old_sig or "{}").get("video_model", "agnes"),
+           f"指纹记录的模型换回 {back.get('video_model', 'agnes')}")
+        c.post(f"/api/projects/{pid}/takes/{sids[1]}/{new[0]['id']}/adopt")
+    rec = json.loads(sig_f.read_text(encoding="utf-8"))
     ok(rec.get("video_model") == "seedance" and rec.get("model_id") == "doubao-seedance-2-5-260628"
        and rec.get("actual_seconds") and rec.get("task_id") and rec.get("tokens") == 108000,
        f"出片记录：模型 {rec.get('video_model')} / {rec.get('model_id')}，实际 {rec.get('actual_seconds')} 秒，"
@@ -236,7 +267,7 @@ def main(pid: str = "pojin_ep05") -> int:
 
     # 1b. Seedance 2.0：同一镜换 2.0 重出，看请求体（素材写法、参考音合计 ≤15 秒、图 ≤9 张、国内模型 ID）
     c.put(f"/api/projects/{pid}/scenes/video-model", json={"sids": [sids[1]], "model": "seedance2"})
-    r = c.post(f"/api/projects/{pid}/videos/{sids[1]}/generate")
+    r = c.post(f"/api/projects/{pid}/videos/{sids[1]}/generate", json={"adopt": True})  # 出完直接采用
     j = wait_job(r.get_json()["job_id"])
     b2 = sess.posts[-1]
     r2 = [x.get("role") for x in b2["content"][1:]]
@@ -256,13 +287,32 @@ def main(pid: str = "pojin_ep05") -> int:
     SC.SUBMIT_RETRIES = 0
     r = c.post(f"/api/projects/{pid}/videos/{target}/generate")
     j = wait_job(r.get_json()["job_id"])
-    ok(j.get("status") == "failed" and (dst / "videos" / ".pending" / f"{target}.json").exists(),
-       f"{target} 查询时断网：任务失败、任务号留在 .pending（{j.get('status')}）")
+    ok(j.get("status") == "failed" and (dst / "videos" / ".incoming" / ".pending" / f"{target}.json").exists(),
+       f"{target} 查询时断网：任务失败、任务号留在 .incoming/.pending（{j.get('status')}）")
     sess.fail_polls = 0
     SC.SUBMIT_RETRIES = old
     r = c.post(f"/api/projects/{pid}/videos/{target}/generate")
     j = wait_job(r.get_json()["job_id"])
     ok(j.get("status") == "done" and len(sess.posts) == n_post + 1, f"{target} 续跑：接着等旧任务，没有重复提交（提交 {len(sess.posts) - n_post} 次）")
+    ok((dst / "videos" / f"{target}.mp4").exists(), f"{target} 原来没有视频：新版本自动设为当前")
+
+    # 2b. 升级前提交的任务号（videos/.pending/）：挪到新位置接着等，不重复提交
+    t2 = next(s for s in sids if not (dst / "videos" / f"{s}.mp4").exists())
+    sess.fail_polls = 99
+    SC.SUBMIT_RETRIES = 0
+    j = wait_job(c.post(f"/api/projects/{pid}/videos/{t2}/generate").get_json()["job_id"])
+    newp = dst / "videos" / ".incoming" / ".pending" / f"{t2}.json"
+    oldp = dst / "videos" / ".pending" / f"{t2}.json"
+    oldp.parent.mkdir(parents=True, exist_ok=True)
+    newp.replace(oldp)  # 假装是升级前的位置
+    sess.fail_polls = 0
+    SC.SUBMIT_RETRIES = old
+    n_post = len(sess.posts)
+    import takes as TK
+    ok(t2 in TK.pending_sids(dst), f"{t2} 旧位置的任务号能被续跑扫到")
+    j = wait_job(c.post(f"/api/projects/{pid}/videos/{t2}/generate").get_json()["job_id"])
+    ok(j.get("status") == "done" and len(sess.posts) == n_post and not oldp.exists(),
+       f"{t2} 旧位置任务号：接着等，没有重复提交（提交 {len(sess.posts) - n_post} 次）")
 
     # 3. 批量：剩下没视频的全部出
     left = [s for s in sids if not (dst / "videos" / f"{s}.mp4").exists()]

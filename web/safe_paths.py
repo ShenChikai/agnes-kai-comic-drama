@@ -27,6 +27,7 @@ VIEW_ARG_RULES = {
     "job_id": (ID_RE, "任务 ID 格式不对"),
     "cid": (CID_RE, "角色 ID 格式不对"),
     "xid": (CID_RE, "群演 ID 格式不对"),
+    "tid": (ID_RE, "视频版本 ID 格式不对"),  # 第三轮任务 2：videos/_takes/<镜号>/<版本>.mp4
 }
 
 
