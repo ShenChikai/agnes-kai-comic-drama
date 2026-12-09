@@ -2972,6 +2972,12 @@ import take_routes  # noqa: E402
 
 take_routes.register(app, {"validate_project": validate_project, "load_script": load_script})
 
+# 评价栏和导出：接口在 web/eval_routes.py（第三轮任务 4）
+import eval_routes  # noqa: E402
+
+eval_routes.register(app, {"validate_project": validate_project, "load_script": load_script,
+                           "output_base": lambda: OUTPUT_BASE})
+
 # 追溯视图（只读）：接口和页面在 web/trace_routes.py（第三轮任务 3）
 import trace_routes  # noqa: E402
 

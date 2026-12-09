@@ -17,6 +17,7 @@ import re
 from flask import Response, jsonify, request
 
 import continuity as C
+import evaluations as E
 import run as generator
 import takes as T
 import compilers
@@ -99,6 +100,7 @@ def register(app, ctx: dict) -> None:
             st = {"storyboard": {}, "video": {}, "soft": {"storyboard": {}, "video": {}}, "locked": [], "switched": {},
                   "error": str(ex)}
         shots_src, lint, jump = source_shots(p, meta)
+        ev = E.load(p)  # 评价（第三轮任务 4）
         files = f"/api/project-files/{pid}/"
 
         def url_of(path) -> str | None:
@@ -198,9 +200,13 @@ def register(app, ctx: dict) -> None:
             on = [names.get(c, c) for c in list(s.get("characters", []))] + list(s.get("extras") or [])
             rows.append({"id": sid, "location": s.get("location", ""), "seconds": s.get("seconds"), "on_screen": on,
                          "fields": fields, "lint": lint.get(sid, []), "storyboard": sb, "video": vid,
-                         "takes": {"current": tk["current"], "list": takes}})
+                         "takes": {"current": tk["current"], "list": takes},
+                         "eval": {"video": ev["video"].get(sid, {}), "storyboard": ev["storyboard"].get(sid, {}),
+                                  "sb_version": E.sb_version(p, sid)}})
         models = [{"key": k, "label": v["label"]} for k, v in registry.MODELS.items()]
         return jsonify({"project": pid, "title": script.get("title") or meta.get("theme") or pid, "style": style,
                         "jump": jump, "episode_lint": lint.get("*", []), "rows": rows, "models": models,
                         "compare": cmp_model, "legend": {"labels": LABELS, "groups": GROUPS},
+                        "eval_defs": {"video_items": E.VIDEO_ITEMS, "storyboard_items": E.SB_ITEMS, "grades": E.GRADES,
+                                      "usable": E.USABLE},
                         "stale_error": st.get("error")})
