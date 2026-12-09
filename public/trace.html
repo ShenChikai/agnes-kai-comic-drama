@@ -16,7 +16,7 @@
 .muted{color:var(--mute);font-size:12px}
 .legend span{display:inline-block;padding:1px 8px;border-radius:4px;margin-right:4px;font-size:12px}
 .rows{overflow-x:auto}
-.row{display:grid;grid-template-columns:250px minmax(300px,1fr) 190px minmax(320px,1fr) 230px 230px;gap:10px;min-width:1560px;
+.row{display:grid;grid-template-columns:250px minmax(300px,1fr) 190px minmax(320px,1fr) 230px 270px;gap:10px;min-width:1600px;
   border-top:1px solid var(--edge);padding:10px 0}
 .row.hide{display:none}
 .col{min-width:0}
@@ -24,6 +24,7 @@
 .sid{font-size:15px;font-weight:700}
 .fld{margin:2px 0;line-height:1.5;word-break:break-all}
 .fld b{color:var(--mute);font-weight:600;margin-right:4px}
+.col:first-child .fld{max-height:9.5em;overflow:auto}  /* keyframe、motion 动辄几百字：每个字段限高、自己滚动，一行不至于超过一屏 */
 .lint{color:#e5534b;font-size:12px;display:block}
 .lint.warning{color:#d29922}
 .pr{max-height:280px;overflow:auto;line-height:1.65;border:1px solid var(--edge);border-radius:6px;padding:6px 8px;background:var(--card);white-space:pre-wrap;word-break:break-all}
@@ -55,6 +56,15 @@ details summary{cursor:pointer;font-size:12px;color:var(--mute)}
 .grid-cells figure{margin:0;font-size:11px;text-align:center}
 .grid-cells img{width:100%;border-radius:3px}
 .grid-cells .on img{outline:2px solid #58a6ff}
+/* theme.css 给 select / label 的全宽和大内边距在这一页不适用：筛选栏要一行排开，评价栏要「文字 + 小下拉框」左右排 */
+.tr .bar label{display:inline-flex;align-items:center;gap:4px;margin:0;width:auto;font-weight:400}
+.tr select{width:auto;min-width:0;padding:3px 6px;font-size:12px;height:auto;margin:0}
+.tr .bar select{max-width:220px}
+.evrow{display:flex;gap:6px;align-items:center;justify-content:space-between;margin:3px 0;font-size:12px;line-height:1.4}
+.evrow > span{flex:1 1 auto;min-width:0}
+.evrow select{flex:0 0 auto;width:78px}
+.evsel{width:100%;margin:4px 0}
+.tr textarea{width:100%;font-size:12px;padding:4px 6px;margin:4px 0;box-sizing:border-box;min-height:0}
 </style>
 </head>
 <body>
@@ -211,7 +221,7 @@ function vidHtml(r) {
   return `<h4>视频提示词 · ${esc(v.model_label)} · ${esc(v.label)}${v.setting !== 'auto' ? `（这一镜指定了${v.setting === 'keyframe' ? '首帧' : '参考'}）` : ''}</h4>
     <div>${st.join('')}</div>${segHtml(v.segments, old)}${statBar(v.stats)}${oldNote}
     <div class="thumbs">${v.refs.map(x => `<figure>${x.url ? `<a href="${esc(x.url)}" target="_blank"><img loading="lazy" src="${esc(x.url)}"></a>` : ''}${esc(x.label)}</figure>`).join('')}</div>
-    ${v.audios.map(a => `<div class="muted">🎙 ${esc(a.name)} <audio controls preload="none" src="${esc(a.url)}" style="height:26px;vertical-align:middle"></audio></div>`).join('')}
+    ${v.audios.map(a => `<div class="muted">🎙 ${esc(a.name)} <audio controls preload="none" src="${esc(a.url)}" style="height:26px;width:210px;max-width:100%;vertical-align:middle"></audio></div>`).join('')}
     ${cmp}`;
 }
 function takesHtml(r) {
@@ -234,8 +244,8 @@ function evChip(rec) {
 }
 function evSelects(prefix, items, rec) {
   const G = D.eval_defs.grades;
-  return items.map(([k, label]) => `<div class="fld" style="display:flex;gap:4px;align-items:center"><span style="flex:1">${esc(label)}</span>
-    <select id="${prefix}-${k}" style="font-size:12px">${['', ...G].map(g => `<option ${((rec.items || {})[k] || '') === g ? 'selected' : ''} value="${g}">${g || '—'}</option>`).join('')}</select></div>`).join('');
+  return items.map(([k, label]) => `<div class="evrow"><span>${esc(label)}</span>
+    <select id="${prefix}-${k}">${['', ...G].map(g => `<option ${((rec.items || {})[k] || '') === g ? 'selected' : ''} value="${g}">${g || '—'}</option>`).join('')}</select></div>`).join('');
 }
 function evalHtml(r) {
   const takes = r.takes.list.filter(t => !t.discarded);
@@ -244,16 +254,16 @@ function evalHtml(r) {
   const sbv = r.eval.sb_version, srec = sbv ? ((r.eval.storyboard || {})[sbv] || {}) : {};
   const U = D.eval_defs.usable;
   const v = tid ? `<div><b>视频</b> ${evChip(vrec)}
-      <select style="font-size:12px;max-width:100%" onchange="EVSEL['${r.id}']=this.value;document.getElementById('ev-${r.id}').innerHTML=evalHtml(D.rows.find(x=>x.id==='${r.id}'))">
+      <select class="evsel" onchange="EVSEL['${r.id}']=this.value;document.getElementById('ev-${r.id}').innerHTML=evalHtml(D.rows.find(x=>x.id==='${r.id}'))">
         ${takes.slice().reverse().map(t => `<option value="${esc(t.id)}" ${t.id === tid ? 'selected' : ''}>${t.current ? '● ' : ''}${esc(t.model_label || t.model)}·${t.legacy ? '旧' : (t.mode === 'keyframe' ? '首帧' : '参考')}·${esc((t.created_at || '').slice(5, 16))}${(r.eval.video || {})[t.id] ? ' ✓' : ''}</option>`).join('')}
       </select></div>
       ${evSelects(`evv-${r.id}`, D.eval_defs.video_items, vrec)}
-      <div class="fld" style="display:flex;gap:4px"><span style="flex:1"><b>整体能不能用</b></span><select id="evv-${r.id}-usable" style="font-size:12px">${['', ...U].map(g => `<option ${(vrec.usable || '') === g ? 'selected' : ''} value="${g}">${g || '—'}</option>`).join('')}</select></div>
-      <textarea id="evv-${r.id}-note" rows="2" style="width:100%;font-size:12px" placeholder="备注（哪里不对、哪一秒）">${esc(vrec.note || '')}</textarea>
+      <div class="evrow"><span><b>整体能不能用</b></span><select id="evv-${r.id}-usable">${['', ...U].map(g => `<option ${(vrec.usable || '') === g ? 'selected' : ''} value="${g}">${g || '—'}</option>`).join('')}</select></div>
+      <textarea id="evv-${r.id}-note" rows="2" placeholder="备注（哪里不对、哪一秒）">${esc(vrec.note || '')}</textarea>
       <button class="btn-secondary btn-small" onclick="saveEval('${r.id}','video','${esc(tid)}')">保存视频评价</button>${vrec.at ? `<span class="muted"> ${esc(vrec.at)}</span>` : ''}`
     : '<div class="muted">还没有视频版本</div>';
   const s = sbv ? `<div style="margin-top:8px"><b>分镜图</b> ${evChip(srec)}</div>${evSelects(`evs-${r.id}`, D.eval_defs.storyboard_items, srec)}
-      <textarea id="evs-${r.id}-note" rows="2" style="width:100%;font-size:12px" placeholder="备注">${esc(srec.note || '')}</textarea>
+      <textarea id="evs-${r.id}-note" rows="2" placeholder="备注">${esc(srec.note || '')}</textarea>
       <button class="btn-secondary btn-small" onclick="saveEval('${r.id}','storyboard','${esc(sbv)}')">保存分镜评价</button>${srec.at ? `<span class="muted"> ${esc(srec.at)}</span>` : ''}`
     : '<div class="muted" style="margin-top:8px">还没有分镜图</div>';
   return `<h4>评价</h4>${v}${s}`;
