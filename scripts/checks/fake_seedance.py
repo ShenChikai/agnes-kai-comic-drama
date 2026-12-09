@@ -59,11 +59,13 @@ class FakeSession:
         self.problems: list[str] = []
         self.tasks: dict[str, int] = {}
         self.fail_polls = fail_polls
+        self.models: dict[str, str] = {}
 
     def check(self, body: dict, size: int) -> list[str]:
         from compilers import registry
         bad = []
-        mk = next((k for k, v in registry.MODELS.items() if v["model_id"] == body.get("model")), None)
+        mk = next((k for k, v in registry.MODELS.items()
+                   if body.get("model") in (v["model_id"], v.get("model_id_intl"))), None)
         if not mk:
             bad.append(f"模型 ID 不认识：{body.get('model')}")
             return bad
@@ -84,6 +86,29 @@ class FakeSession:
             bad.append("参考图超过上限")
         if roles.count("reference_audio") > spec["max_audios"]:
             bad.append("参考音超过上限")
+        if roles.count("reference_audio") and not (roles.count("reference_image") or roles.count("reference_video")) \
+                and mk.startswith("seedance2"):
+            bad.append("2.0 系列不能只给音频")
+        audio_sec = 0.0
+        for x in c[1:]:
+            if x.get("type") == "audio_url" and x["audio_url"]["url"].startswith("data:audio/"):
+                import subprocess as _sp, tempfile as _tf
+                with _tf.NamedTemporaryFile(suffix=".mp3", delete=False) as fh:
+                    fh.write(base64.b64decode(x["audio_url"]["url"].split(",", 1)[1]))
+                out = _sp.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", fh.name],
+                              capture_output=True, text=True).stdout.strip()
+                os.unlink(fh.name)
+                d = float(out or 0)
+                audio_sec += d
+                if not (2 <= d <= 30):
+                    bad.append(f"单段参考音 {d:.1f} 秒，不在 2–30 秒")
+        if audio_sec > spec["max_audio_seconds"] + 0.2:
+            bad.append(f"参考音合计 {audio_sec:.1f} 秒，超过 {spec['max_audio_seconds']} 秒")
+        text = c[0].get("text", "") if c else ""
+        if spec.get("ref_prefix") == "" and "@图片" in text:
+            bad.append("2.0 系列提示词要写「图片1」，不带 @")
+        if spec.get("ref_prefix") == "@" and "reference_image" in roles and "@图片1" not in text:
+            bad.append("2.5 系列提示词要写「@图片1」")
         if body.get("resolution") not in spec.get("resolutions", ()):
             bad.append(f"分辨率 {body.get('resolution')} 这个模型不支持")
         for x in c[1:]:
@@ -123,6 +148,7 @@ class FakeSession:
                 return _Resp(400, {"error": {"code": "InvalidParameter", "message": "；".join(bad)}})
             tid = f"cgt-fake-{len(self.posts)}"
             self.tasks[tid] = 0
+            self.models[tid] = body.get("model")
             return _Resp(200, {"id": tid})
         tid = url.rsplit("/", 1)[-1]
         if self.fail_polls > 0:
@@ -135,7 +161,7 @@ class FakeSession:
             return _Resp(200, {"id": tid, "status": "queued"})
         if n == 1:
             return _Resp(200, {"id": tid, "status": "running"})
-        return _Resp(200, {"id": tid, "status": "succeeded", "model": "dreamina-seedance-2-5-260628",
+        return _Resp(200, {"id": tid, "status": "succeeded", "model": self.models.get(tid, ""),
                            "content": {"video_url": f"https://fake.local/{tid}.mp4"}, "duration": 5,
                            "resolution": "720p", "ratio": "16:9", "usage": {"completion_tokens": 108000, "total_tokens": 108000}})
 
@@ -200,13 +226,27 @@ def main(pid: str = "pojin_ep05") -> int:
     j = wait_job(r.get_json()["job_id"])
     ok(j.get("status") == "done", f"单镜 {sids[1]} 出片：{j.get('status')}；" + " | ".join(l if isinstance(l, str) else str(l) for l in (j.get('logs') or [])[-3:]))
     rec = json.loads((dst / "videos" / ".sigs" / f"{sids[1]}.json").read_text(encoding="utf-8"))
-    ok(rec.get("video_model") == "seedance" and rec.get("model_id") == "dreamina-seedance-2-5-260628"
+    ok(rec.get("video_model") == "seedance" and rec.get("model_id") == "doubao-seedance-2-5-260628"
        and rec.get("actual_seconds") and rec.get("task_id") and rec.get("tokens") == 108000,
        f"出片记录：模型 {rec.get('video_model')} / {rec.get('model_id')}，实际 {rec.get('actual_seconds')} 秒，"
        f"任务 {rec.get('task_id')}，token {rec.get('tokens')}")
     body = sess.posts[-1]
     roles = [x.get("role") for x in body["content"][1:]]
     print(f"  请求体：ratio={body['ratio']} duration={body['duration']} resolution={body['resolution']} 素材={roles}")
+
+    # 1b. Seedance 2.0：同一镜换 2.0 重出，看请求体（素材写法、参考音合计 ≤15 秒、图 ≤9 张、国内模型 ID）
+    c.put(f"/api/projects/{pid}/scenes/video-model", json={"sids": [sids[1]], "model": "seedance2"})
+    r = c.post(f"/api/projects/{pid}/videos/{sids[1]}/generate")
+    j = wait_job(r.get_json()["job_id"])
+    b2 = sess.posts[-1]
+    r2 = [x.get("role") for x in b2["content"][1:]]
+    ok(j.get("status") == "done" and b2["model"] == "doubao-seedance-2-0-260128" and "@图片" not in b2["content"][0]["text"]
+       and "图片1" in b2["content"][0]["text"],
+       f"Seedance 2.0 出片：{j.get('status')}，模型 {b2['model']}，素材 {r2}，提示词开头「{b2['content'][0]['text'][:24]}…」")
+    rec = json.loads((dst / "videos" / ".sigs" / f"{sids[1]}.json").read_text(encoding="utf-8"))
+    ok(rec.get("video_model") == "seedance2" and rec.get("model_id") == "doubao-seedance-2-0-260128",
+       f"出片记录：{rec.get('video_model')} / {rec.get('model_id')}")
+    c.put(f"/api/projects/{pid}/scenes/video-model", json={"sids": [sids[1]], "model": ""})
 
     # 2. 断电续跑：查询时断网 → 不删任务号；再出一次 → 不重复提交
     sess.fail_polls = 99

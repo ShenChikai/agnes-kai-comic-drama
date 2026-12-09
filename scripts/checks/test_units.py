@@ -133,6 +133,27 @@ def t_mainline():
        [True, True, True, True, True, False])
 
 
+# ---------------- 第二轮：模型注册表（写法归一、官方价格示例） ----------------
+@case
+def t_registry():
+    from compilers import registry as VR
+    for raw, want in [("seedance", "seedance"), ("Seedance 2.5", "seedance"), ("seedance-flash", "seedance-flash"),
+                      ("seedance 2.0", "seedance2"), ("seedance-2.0-fast", "seedance2-fast"), ("Seedance 2.0 Mini", "seedance2-mini"),
+                      ("seedance2", "seedance2"), ("seedance-rw", "seedance"), ("seedance2-fast-rw", "seedance2-fast"),
+                      ("seedance-flash-rw", "seedance-flash"), ("doubao-seedance-2-0-mini-260615", "seedance2-mini"),
+                      ("doubao-seedance-2-5-flash-261115", "seedance-flash"), ("agnes", "agnes"), ("minimax", None)]:
+        eq(f"normalize({raw})", VR.normalize(raw), want)
+    # 火山方舟「模型价格」文档的示例：16:9、5 秒、输入不含视频
+    for m, res, cny in [("seedance", "480p", 3.36), ("seedance", "720p", 7.56), ("seedance", "1080p", 18.71),
+                        ("seedance-flash", "480p", 2.21), ("seedance-flash", "720p", 4.97),
+                        ("seedance2", "480p", 2.31), ("seedance2", "720p", 4.97), ("seedance2", "1080p", 12.39),
+                        ("seedance2-fast", "480p", 1.86), ("seedance2-fast", "720p", 4.00),
+                        ("seedance2-mini", "480p", 1.16), ("seedance2-mini", "720p", 2.48)]:
+        eq(f"estimate({m},{res})", VR.estimate(m, 5, res)["cny"], cny)
+    eq("国际版 ID", VR.default_model_id("seedance2", "https://ark.ap-southeast.bytepluses.com/api/v3"), "dreamina-seedance-2-0-260128")
+    eq("国内 ID", VR.default_model_id("seedance2", "https://ark.cn-beijing.volces.com/api/v3"), "doubao-seedance-2-0-260128")
+
+
 def main():
     for fn in CASES:
         try:

@@ -2565,8 +2565,9 @@ def api_get_config():
         "seedance": {"has_key": bool(cfg.get("SEEDANCE_API_KEY")),
                      "SEEDANCE_API_KEY": _mask_key(cfg["SEEDANCE_API_KEY"]) if cfg.get("SEEDANCE_API_KEY") else "",
                      "SEEDANCE_BASE_URL": seedance_settings()["base_url"],
-                     "SEEDANCE_MODEL_ID": seedance_settings()["model_ids"]["seedance"],
-                     "SEEDANCE_FLASH_MODEL_ID": seedance_settings()["model_ids"]["seedance-flash"],
+                     # 每个模型：显示名、现在用的 ID、默认 ID（按接口地址是国内还是国际版）
+                     "models": [{"key": k, "label": _seedance_label(k), "id": v,
+                                 "default": _seedance_default_id(k, cfg)} for k, v in seedance_settings()["model_ids"].items()],
                      "default_base": _seedance_defaults()["default_base"], "intl_base": _seedance_defaults()["intl_base"]},
     })
 
@@ -2610,8 +2611,23 @@ def api_set_config():
             cfg.pop("RESEND_API_KEY", None)
     if "EMAIL_FROM" in body:
         cfg["EMAIL_FROM"] = body["EMAIL_FROM"].strip()
-    for k in ("SEEDANCE_API_KEY", "SEEDANCE_BASE_URL", "SEEDANCE_MODEL_ID", "SEEDANCE_FLASH_MODEL_ID"):
-        if k in body:  # 空 = 删掉（地址、模型 ID 回到默认值）
+    if isinstance(body.get("SEEDANCE_MODEL_IDS"), dict):  # 只存和默认不一样的；空 = 回到默认
+        from compilers import registry
+        base = (body.get("SEEDANCE_BASE_URL") if "SEEDANCE_BASE_URL" in body else cfg.get("SEEDANCE_BASE_URL")) \
+            or registry.PROVIDERS["seedance"]["default_base"]
+        ids = {}
+        for k, v in body["SEEDANCE_MODEL_IDS"].items():
+            v = (v or "").strip()
+            if k in registry.MODELS and v and v != registry.default_model_id(k, base):
+                ids[k] = v
+        cfg.pop("SEEDANCE_MODEL_ID", None)
+        cfg.pop("SEEDANCE_FLASH_MODEL_ID", None)
+        if ids:
+            cfg["SEEDANCE_MODEL_IDS"] = ids
+        else:
+            cfg.pop("SEEDANCE_MODEL_IDS", None)
+    for k in ("SEEDANCE_API_KEY", "SEEDANCE_BASE_URL"):
+        if k in body:  # 空 = 删掉（地址回到默认值）
             v = (body[k] or "").strip()
             if k == "SEEDANCE_BASE_URL" and v and not v.startswith("https://"):
                 return jsonify({"ok": False, "error": "接口地址要以 https:// 开头"}), 400
@@ -2892,7 +2908,28 @@ def seedance_settings() -> dict:
     prov = registry.PROVIDERS["seedance"]
     return {"api_key": cfg.get("SEEDANCE_API_KEY") or os.environ.get("SEEDANCE_API_KEY") or os.environ.get("ARK_API_KEY", ""),
             "base_url": (cfg.get("SEEDANCE_BASE_URL") or prov["default_base"]).rstrip("/"),
-            "model_ids": {k: cfg.get(f) or registry.MODELS[k]["model_id"] for k, f in prov["model_fields"].items()}}
+            "model_ids": seedance_model_ids(cfg)}
+
+
+def seedance_model_ids(cfg: dict) -> dict:
+    """每个 Seedance 模型实际用的模型 ID：设置页改过的（SEEDANCE_MODEL_IDS）> 旧字段（SEEDANCE_MODEL_ID、
+    SEEDANCE_FLASH_MODEL_ID，兼容）> 按接口地址取默认（国内 doubao-…，国际版 dreamina-…）。"""
+    from compilers import registry
+    base = cfg.get("SEEDANCE_BASE_URL") or registry.PROVIDERS["seedance"]["default_base"]
+    custom = dict(cfg.get("SEEDANCE_MODEL_IDS") or {})
+    legacy = {"seedance": cfg.get("SEEDANCE_MODEL_ID"), "seedance-flash": cfg.get("SEEDANCE_FLASH_MODEL_ID")}
+    return {k: custom.get(k) or legacy.get(k) or registry.default_model_id(k, base)
+            for k, v in registry.MODELS.items() if v["provider"] == "seedance"}
+
+
+def _seedance_label(k: str) -> str:
+    from compilers import registry
+    return registry.label(k)
+
+
+def _seedance_default_id(k: str, cfg: dict) -> str:
+    from compilers import registry
+    return registry.default_model_id(k, cfg.get("SEEDANCE_BASE_URL") or registry.PROVIDERS["seedance"]["default_base"])
 
 
 def _seedance_defaults() -> dict:
