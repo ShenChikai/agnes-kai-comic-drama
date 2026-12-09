@@ -743,12 +743,11 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
     <div class="form-group">
       <label>Seedance 2.5（火山方舟 / BytePlus）</label>
       <div class="key-hint">项目或镜头选了 Seedance 才用。Key 只存在本机 web/config.json。接口地址默认国内火山方舟；用国际版（BytePlus）填
-        <code id="sd-intl"></code>。模型 ID 国内外可能不同，以控制台为准，留空用默认。</div>
+        <code id="sd-intl"></code>。模型 ID 国内（doubao-…）和国际版（dreamina-…）不同，地址填哪个就默认用哪套；控制台里的 ID 不一样再改，留空用默认。</div>
       <div id="sd-state" class="key-hint"></div>
       <div class="key-add"><input id="sd-key" type="password" placeholder="Seedance API Key（留空不修改）"></div>
       <div class="key-add"><input id="sd-base" placeholder="接口地址（留空 = 默认）"></div>
-      <div class="key-add"><input id="sd-model" placeholder="Seedance 2.5 模型 ID（留空 = 默认）">
-        <input id="sd-flash" placeholder="Seedance 2.5 Flash 模型 ID（留空 = 默认）"></div>
+      <div id="sd-models"></div>
       <div class="key-add"><button class="btn-secondary" onclick="saveSeedance()">保存 Seedance 设置</button>
         <button class="btn-secondary" onclick="saveSeedance(true)" title="删掉本机保存的 Seedance Key">删除 Key</button></div>
     </div>
@@ -1090,16 +1089,17 @@ function refreshSettings() {
 function renderSeedanceSettings(s) {  // 第二轮任务 3.3
   document.getElementById('sd-intl').textContent = (s.intl_base || '');
   document.getElementById('sd-state').textContent = (s.has_key ? `已配 Key：${s.SEEDANCE_API_KEY}` : '还没配 Key') +
-    `；地址：${s.SEEDANCE_BASE_URL || ''}；模型：${s.SEEDANCE_MODEL_ID || ''} / ${s.SEEDANCE_FLASH_MODEL_ID || ''}`;
+    `；地址：${s.SEEDANCE_BASE_URL || ''}`;
+  document.getElementById('sd-models').innerHTML = (s.models || []).map(m =>
+    `<div class="key-add"><span style="min-width:150px;display:inline-block">${m.label}</span>
+      <input class="sd-mid" data-key="${m.key}" value="${m.id !== m.default ? m.id : ''}" placeholder="默认 ${m.default}"></div>`).join('');
   document.getElementById('sd-key').value = '';
   document.getElementById('sd-base').value = s.SEEDANCE_BASE_URL && s.SEEDANCE_BASE_URL !== s.default_base ? s.SEEDANCE_BASE_URL : '';
-  document.getElementById('sd-model').value = s.SEEDANCE_MODEL_ID || '';  // 填上现在用的值，保存时不会被清掉
-  document.getElementById('sd-flash').value = s.SEEDANCE_FLASH_MODEL_ID || '';
 }
 function saveSeedance(removeKey) {
-  const body = { SEEDANCE_BASE_URL: document.getElementById('sd-base').value.trim(),
-                 SEEDANCE_MODEL_ID: document.getElementById('sd-model').value.trim(),
-                 SEEDANCE_FLASH_MODEL_ID: document.getElementById('sd-flash').value.trim() };
+  const ids = {};  // 只填和默认不同的；留空 = 默认（按接口地址取国内或国际版 ID）
+  document.querySelectorAll('.sd-mid').forEach(i => { ids[i.dataset.key] = i.value.trim(); });
+  const body = { SEEDANCE_BASE_URL: document.getElementById('sd-base').value.trim(), SEEDANCE_MODEL_IDS: ids };
   const k = document.getElementById('sd-key').value.trim();
   if (removeKey) { if (!confirm('删掉本机保存的 Seedance Key？')) return; body.SEEDANCE_API_KEY = ''; }
   else if (k) body.SEEDANCE_API_KEY = k;

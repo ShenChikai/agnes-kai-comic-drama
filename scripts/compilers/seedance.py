@@ -25,6 +25,10 @@
 - 官方提示词规则里有符号约定：( ) 音乐、< > 音效、{ } 台词、【】字幕（BytePlus 2.5 文档 Prompt rules）。
   我们写「无配乐、无字幕」，台词仍用中文引号（API 文档 generate_audio 一节的官方建议是「台词放进双引号」），符号约定待 A/B。
 - 没有参考强度参数（文档里没有）。
+- 2026-12-09 补读火山方舟中文文档（创建 / 查询视频生成任务、Seedance 2.0 / 2.5 系列教程、模型列表、模型价格）：
+  国内地址 https://ark.cn-beijing.volces.com/api/v3，参数和国际版一致，模型 ID 是 doubao-seedance-…（国际版 dreamina-…）。
+  Seedance 2.0 系列（2.0 / fast / mini）同一个编译器：参考图 9 张、参考音 3 段合计 ≤15 秒、单次 4–15 秒；
+  2.0 的提示词规则要求用「图片1」「音频1」引用素材（不带 @，不支持用素材 ID 指代），2.5 写「@图片1」。
 """
 from __future__ import annotations
 
@@ -37,7 +41,7 @@ import series as S
 
 MAX_REFS = 9  # 一镜最多挂几张参考图（首帧 + 角色/场景/道具卡）：接口上限 30/10（注册表），挂太多指令过载，先收 9 张
 PHASE_SEC = 4  # 把「第0–2秒」式的 2 秒节拍合并成约 4 秒一段的阶段（时间段是预算不是剪辑点）
-VOICE_TOTAL = 30.0  # 2.5 系列：参考音频合计 ≤30 秒、单段 2–30 秒（BytePlus 文档）
+VOICE_TOTAL = 30.0  # 2.5 系列：参考音频合计 ≤30 秒、单段 2–30 秒；2.0 系列合计 ≤15 秒（注册表 max_audio_seconds）
 VOICE_MIN = 2.0
 PROMPT_MAX = 500  # 官方建议提示词不超过 500 个汉字
 
@@ -111,11 +115,11 @@ def media_uri(path: str, kind: str = "image") -> str:
     return f"data:image/{fmt};base64,{base64.b64encode(raw).decode()}"
 
 
-def voice_uris(paths: list, cache_dir: pathlib.Path) -> list[str]:
+def voice_uris(paths: list, cache_dir: pathlib.Path, total: float = VOICE_TOTAL) -> list[str]:
     """参考音 → data:audio/mp3;base64,…：每段截到 min(15, 30÷段数) 秒，合计不超过 30 秒；不到 2 秒的补静音到 2 秒（文档：单段 2–30 秒）。"""
     import base64
     import subprocess
-    cap = min(15.0, VOICE_TOTAL / max(1, len(paths))) - 0.05
+    cap = min(15.0, total / max(1, len(paths))) - 0.05  # 2.0 系列 total=15：每段 ≤15÷段数
     cache_dir.mkdir(parents=True, exist_ok=True)
     out = []
     for p in paths:
@@ -195,6 +199,7 @@ class SeedanceCompiler:
         mode=reference：分镜图当 @图片1 并写明作为首帧，再挂角色/场景/道具卡和参考音。"""
         names = {c["id"]: c.get("name", c["id"]) for c in script.get("characters", [])}
         images, notes = [], []
+        P = self.spec.get("ref_prefix", "@")  # 2.5 写「@图片1」，2.0 写「图片1」（注册表 ref_prefix）
         frame = frame_info.get("path") if frame_info.get("path") and pathlib.Path(frame_info["path"]).exists() \
             else frame_info.get("url")  # 本地图优先（Base64；清晰化过的图没有 url，url 也可能过期）
         if mode == "keyframe":
@@ -204,33 +209,33 @@ class SeedanceCompiler:
         cap = min(MAX_REFS, self.spec["max_images"])
         if frame:
             images.append(("首帧", frame))
-            notes.append(f"@图片{len(images)} 作为首帧：第 0 秒的画面就是它，人物站位、朝向、景别都从这一帧开始。")
+            notes.append(f"{P}图片{len(images)} 作为首帧：第 0 秒的画面就是它，人物站位、朝向、景别都从这一帧开始。")
         cm = R.load_char_manifest_from(project_dir)
         for cid in scene.get("characters", []):
             img = R.pick_storyboard_ref((cm.get(cid) or {}).get("images", []))
             if img and len(images) < cap:
                 images.append((names.get(cid, cid), img))
-                notes.append(f"@图片{len(images)} 用于{names.get(cid, cid)}的长相、发型和服装，不采用图片里的背景、姿势和构图。")
+                notes.append(f"{P}图片{len(images)} 用于{names.get(cid, cid)}的长相、发型和服装，不采用图片里的背景、姿势和构图。")
         sid = scene.get("scene_ref")
         if sid:
             imgs = [i for i in (R.load_scene_manifest(project_dir).get(sid) or {}).get("images", []) if pathlib.Path(i).exists()]
             if imgs and len(images) < cap:
                 images.append(("场景", imgs[0]))
-                notes.append(f"@图片{len(images)} 只用来确定这个场景的布局和陈设，光线按文字。")
+                notes.append(f"{P}图片{len(images)} 只用来确定这个场景的布局和陈设，光线按文字。")
         im = R.load_item_manifest(project_dir)
         for iid in (scene.get("ref_items") if "ref_items" in scene else scene.get("items")) or []:
             imgs = [i for i in (im.get(iid) or {}).get("images", []) if pathlib.Path(i).exists()]
             if imgs and len(images) < cap:
                 nm = (im.get(iid) or {}).get("name", iid)
                 images.append((nm, imgs[0]))
-                notes.append(f"@图片{len(images)} 只用于{nm}的形状、材质和辨认标记，大小和位置按文字。")
+                notes.append(f"{P}图片{len(images)} 只用于{nm}的形状、材质和辨认标记，大小和位置按文字。")
         if speakers is None:
             speakers = [c for c in R.scene_speakers(scene) if c in voice_refs and c != "N"]
         audios, audio_of = [], {}
         for c in speakers[:self.spec["max_audios"]]:
             audios.append(voice_refs[c])
             audio_of[c] = len(audios)
-            notes.append(f"@音频{len(audios)} 是{names.get(c, c)}的嗓音，只参考音色和腔调，不要把参考音频里的台词、音效和背景声放进视频。")
+            notes.append(f"{P}音频{len(audios)} 是{names.get(c, c)}的嗓音，只参考音色和腔调，不要把参考音频里的台词、音效和背景声放进视频。")
         return {"images": images, "audios": audios, "audio_of": audio_of, "notes": notes, "names": names}
 
     def video_prompt(self, scene: dict, style_info: dict, names: dict, audio_of: dict, notes: list[str],
@@ -256,7 +261,7 @@ class SeedanceCompiler:
             c = l.get("character", "")
             nm = names.get(c, c)
             emo = (l.get("emotion") or l.get("intent") or "").strip()
-            voice = f"，音色参考 @音频{audio_of[c]}" if c in audio_of else ""
+            voice = f"，音色参考 {self.spec.get('ref_prefix', '@')}音频{audio_of[c]}" if c in audio_of else ""
             if l.get("type") == "os":
                 speech.append(f"画外是{nm}的内心独白（{nm}不张嘴{('，' + emo) if emo else ''}）：“{l['text']}”{voice}")
             elif c not in on:
@@ -318,7 +323,8 @@ class SeedanceCompiler:
                                 "role": "reference_image"})
             if a["audios"]:
                 urls = ([str(x) for x in a["audios"]] if preview else
-                        voice_uris(a["audios"], pathlib.Path(project_dir) / "videos" / ".voice_refs_seedance"))
+                        voice_uris(a["audios"], pathlib.Path(project_dir) / "videos" / ".voice_refs_seedance",
+                                   float(self.spec.get("max_audio_seconds") or VOICE_TOTAL)))
                 for u in urls:
                     content.append({"type": "audio_url", "audio_url": {"url": u}, "role": "reference_audio"})
         body = {"model": model_id, "content": content, "duration": sec, "ratio": ratio, "resolution": res,
@@ -330,7 +336,7 @@ class SeedanceCompiler:
                  + f"，{len(a['images'])} 张图，{sec} 秒，{res}")
         req = {"prompt": prompt, "body": body, "model": model_id, "mode": mode, "duration": sec, "ratio": ratio,
                "audios": [pathlib.Path(x).name for x in a["audios"]],
-               "preview_refs": [{"label": f"@图片{i}·{r}", "path": str(pth)} for i, (r, pth) in enumerate(a["images"], 1)],
+               "preview_refs": [{"label": f"{self.spec.get('ref_prefix', '@')}图片{i}·{r}", "path": str(pth)} for i, (r, pth) in enumerate(a["images"], 1)],
                "warnings": warn}
         return req, label + (f"；⚠️ {'；'.join(warn)}" if warn else "")
 
