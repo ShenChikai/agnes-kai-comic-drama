@@ -8,8 +8,9 @@
 <link rel="stylesheet" href="/sidebar.css">
 <style>
 /* 制作流程页：每一站只画 输入 → 提示词拼接 → 输出。
-   拼接顺序照代码写：镜头稿 web/series_routes.py build_prompt；道具卡/场景卡 scripts/series.py cards；
-   分镜 scripts/run.py build_storyboard_prompt；视频 scripts/run.py build_video_prompt + reference_prompt_prefix。
+   拼接顺序照代码写（2026-12-09 更新）：镜头稿 scripts/prompt_builder.py build（圣经裁剪 scripts/bible_context.py，分层写 scripts/layered.py）；
+   道具卡/场景卡 scripts/series.py cards；分镜 scripts/continuity.py storyboard_request + compilers/agnes.py build_storyboard_prompt；
+   视频 compilers/agnes.py（Agnes）、compilers/seedance.py（Seedance），模型列表 compilers/registry.py。
    代码改了拼接顺序，这里跟着改。 */
 .flow *{box-sizing:border-box;min-width:0}
 .flow{max-width:1080px;margin:0 auto;padding:36px 28px 60px;color:var(--text-primary)}
@@ -33,6 +34,7 @@
 .prompt .att{margin-top:6px;padding-top:6px;border-top:1px dashed var(--border);color:var(--text-secondary)}
 .out{font-weight:600}
 .out small{display:block;font-weight:400;color:var(--text-secondary);margin-top:2px}
+.foot{margin-top:8px;font-size:13px;color:var(--text-secondary);line-height:1.7}
 code{font:12px/1.4 Consolas,"SFMono-Regular",monospace;background:var(--surface-3);padding:0 4px;border-radius:3px;overflow-wrap:anywhere}
 
 /* 横向箭头：线 + 三角 */
@@ -93,27 +95,26 @@ code{font:12px/1.4 Consolas,"SFMono-Regular",monospace;background:var(--surface-
    <li>设定圣经全文</li>
   </ol></div>
   <div class="arr"></div>
-  <div class="box out">卷N分集梗概.md</div>
+  <div class="box out">卷N分集梗概.md<small>每集写五个声明字段：开场状态、出场角色、道具、场景、专有名词</small></div>
  </section>
  <div class="down"></div>
 
  <!-- 4 镜头稿 -->
  <section class="stage">
-  <div class="tag"><b>04 镜头稿</b>每集 · 剧集页「复制提示词」</div>
-  <div class="box"><ul><li>圣经</li><li>本卷概要 + 上 / 本 / 下集梗概</li><li>上一集定稿</li><li><code>提示词谱模板.md</code></li><li><code>镜头展开格式.md</code></li></ul></div>
+  <div class="tag"><b>04 镜头稿</b>每集 · 剧集页「复制提示词」，或「分层写」骨架 → 按场景填充</div>
+  <div class="box"><ul><li>圣经（按梗概声明裁剪）</li><li>本卷概要 + 上 / 本 / 下集梗概</li><li>上一集状态账本 + 最后 3 镜</li><li><code>提示词谱模板.md</code></li><li><code>镜头展开格式.md</code></li><li>视频模型（决定用哪套规则）</li></ul></div>
   <div class="arr"></div>
   <div class="box prompt"><ol>
-   <li>提示词谱「镜头稿」一节（【主角】换成主角名）</li>
-   <li>输出格式：镜头展开格式.md 全文</li>
+   <li>提示词谱「镜头稿」一节：按视频模型取规则（Agnes / Seedance），程序会查的规则压成一句</li>
+   <li>输出格式：镜头展开格式「文件结构」一节</li>
    <li>任务：写第 N 集（或 S__–S__ 这几镜）</li>
-   <li>设定圣经全文</li>
    <li>本卷概要与通用约定</li>
-   <li>上一集梗概</li>
-   <li>上一集定稿：每镜 场景｜出场｜台词</li>
+   <li>上一集梗概 + 状态账本 + 最后 3 镜原文</li>
    <li>本集梗概</li>
    <li>下一集梗概（只用来避免提前写）</li>
    <li>已写好的部分 / 当前稿（分段写或修改时）</li>
-  </ol><div class="att">检查：<code>series.py lint</code></div></div>
+   <li>设定圣经：只带本集声明到的角色、道具、场景、名词，加常驻部分和主线精简版</li>
+  </ol><div class="att">检查：<code>series.py lint</code>（按模型选规则）· 梗概没写声明字段时带整本圣经</div></div>
   <div class="arr"></div>
   <div class="box out">epNN.md<small>→ 转换成 <code>script.json</code>，补上定妆和道具辨认标记</small></div>
  </section>
@@ -122,7 +123,7 @@ code{font:12px/1.4 Consolas,"SFMono-Regular",monospace;background:var(--surface-
  <!-- 5 分镜 -->
  <section class="stage">
   <div class="tag"><b>05 分镜</b>每镜一张 · <code>storyboard/generate-all</code></div>
-  <div class="box"><ul><li>script.json 本镜字段</li><li>画风预设</li><li>角色卡 · 场景卡 · 道具卡</li></ul></div>
+  <div class="box"><ul><li>script.json 本镜字段</li><li>画风预设</li><li>角色卡 · 场景卡 · 道具卡</li><li>可选：选中的构图格子、上一镜画面</li></ul></div>
   <div class="arr"></div>
   <div class="box prompt"><ol>
    <li>画风锚点</li>
@@ -136,15 +137,15 @@ code{font:12px/1.4 Consolas,"SFMono-Regular",monospace;background:var(--surface-
    <li>画风锚点（再压一次）</li>
    <li>参考图用法：只取长相和服装，不照搬姿势</li>
    <li>质量词 + avoid</li>
-  </ol><div class="att">参考图：角色卡 → 场景卡 → 道具卡，合计最多 4 张</div></div>
+  </ol><div class="att">参考图：角色卡 → 上一镜 → 构图格子 → 场景卡 → 道具卡，合计最多 4 张（挂了上一镜就不挂场景卡）</div></div>
   <div class="arr"></div>
-  <div class="box out">S01.png …<small>就是视频的第一帧</small></div>
+  <div class="box out">S01.png …<small>就是视频的第一帧。可选：先出 2×2 / 3×3 构图预览自动打分选格；推演、锁定、顺推重出</small></div>
  </section>
  <div class="down"></div>
 
  <!-- 6 视频 -->
  <section class="stage">
-  <div class="tag"><b>06 视频</b>每镜一条 · <code>videos/generate-all</code>，三个 Key 并行</div>
+  <div class="tag"><b>06 视频 · Agnes</b>每镜一条 · <code>videos/generate-all</code>，三个 Key 并行</div>
   <div class="box"><ul><li>分镜图</li><li>script.json 本镜字段 + 台词</li><li>角色定妆 + 音色</li><li>参考音（有的话）</li></ul></div>
   <div class="arr"></div>
   <div class="box prompt"><ol>
@@ -164,6 +165,24 @@ code{font:12px/1.4 Consolas,"SFMono-Regular",monospace;background:var(--surface-
  </section>
  <div class="down"></div>
 
+ <!-- 6b 视频 Seedance -->
+ <section class="stage">
+  <div class="tag"><b>06 视频 · Seedance</b>项目或单镜选 Seedance 2.5 / 2.0 系列 · 火山方舟 · 出片前显示估价</div>
+  <div class="box"><ul><li>分镜图</li><li>script.json 本镜字段 + 台词</li><li>角色卡 · 场景卡 · 道具卡</li><li>参考音（有的话）</li></ul></div>
+  <div class="arr"></div>
+  <div class="box prompt"><ol>
+   <li>素材说明，每份一句：图片1 作为首帧、图片2 是谁的长相…、音频1 是谁的嗓音</li>
+   <li>秒数 · 场景 · 出场的人 · 一种运镜</li>
+   <li>表情</li>
+   <li>motion 按阶段写（约 4 秒一段）</li>
+   <li>台词按顺序，画外音单独写</li>
+   <li>画风 + 无配乐、无字幕</li>
+  </ol><div class="att">没人说话：只发首帧（第一帧严格一致）；有参考音：全模态参考（首帧近似）——两种不能混用</div></div>
+  <div class="arr"></div>
+  <div class="box out">S01.mp4 …<small>每镜 4–15 秒；记下模型、实际时长、计费 token</small></div>
+ </section>
+ <div class="down"></div>
+
  <!-- 7 成片 -->
  <section class="stage">
   <div class="tag"><b>07 成片</b>每集 · <code>render</code></div>
@@ -173,6 +192,7 @@ code{font:12px/1.4 Consolas,"SFMono-Regular",monospace;background:var(--surface-
   <div class="arr"></div>
   <div class="box out">final.mp4</div>
  </section>
+ <p class="foot">每一站出完都记下用了哪些输入。上游改了（圣经、卡片、keyframe、台词……），项目页「📋 镜头板」会说出是哪一项变了；只是提示词措辞变了或换了视频模型，不催你重出。</p>
 </div>
 <script src="/sidebar.js"></script>
 </body>
