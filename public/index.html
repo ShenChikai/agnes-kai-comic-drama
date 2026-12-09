@@ -1652,6 +1652,7 @@ async function loadContinuity() {
   let c; try { c = await api(`/api/projects/${currentProject}/continuity`); } catch (e) { return; }
   bar.innerHTML = `<div style="font-size:13px;margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
     <a href="/board.html?project=${encodeURIComponent(currentProject)}" target="_blank" title="每镜一行看镜头稿、构图预览、分镜图、视频的状态和过期原因">📋 镜头板 ↗</a>
+    <a href="/trace.html?project=${encodeURIComponent(currentProject)}" target="_blank" title="整集每镜从镜头稿到提示词到成品一行看完，提示词按来源着色；对照模型、新旧提示词、视频版本；记评价（只读，不花钱）">🔎 追溯视图 ↗</a>
     <span>🔗 画面推演：</span>
     <select onchange="setContinuity(this.value)">
       <option value="off" ${c.mode === 'off' ? 'selected' : ''}>关（每镜独立出图）</option>
