@@ -3,6 +3,8 @@
 
     PYTHONUTF8=1 .venv/Scripts/python scripts/checks/compare_agnes.py --save 基线.json   # 重构前存一份
     PYTHONUTF8=1 .venv/Scripts/python scripts/checks/compare_agnes.py --check 基线.json  # 重构后比对
+
+第三轮任务 1（2026-12-10）起另查一项：带来源的片段（分镜、Agnes / Seedance 2.5 / 2.0 视频）按顺序拼起来和提示词逐字一致。
 """
 from __future__ import annotations
 
@@ -16,6 +18,13 @@ sys.path.insert(0, str(R / "scripts"))
 import run as g  # noqa: E402
 
 W = pathlib.Path.home() / ".qclaw" / "workspace" / "output"
+SEG = {"n": 0, "bad": []}
+
+
+def seg_ok(key: str, prompt: str, segs: list) -> None:
+    SEG["n"] += 1
+    if "".join(x["text"] for x in segs) != prompt or any(x["ref"] == "片段拼接和提示词对不上" for x in segs):
+        SEG["bad"].append(key)
 
 
 def collect() -> dict:
@@ -46,6 +55,15 @@ def collect() -> dict:
                     sc = {**s, "video_mode": mode}
                     req, label = g.video_request(p, sc, script, si, sb_man.get(s["id"], {}), preview=True)
                     out[k + f"/req_{mode}"] = json.dumps(req, ensure_ascii=False, sort_keys=True) + "|" + label
+                    if st == meta.get("style"):
+                        for m in ("agnes", "seedance", "seedance2"):
+                            r2, _ = g.video_request(p, {**sc, "video_model": m}, script, si, sb_man.get(s["id"], {}),
+                                                    preview=True, segments=True)
+                            seg_ok(f"{k}/{m}/{mode}", r2["prompt"], r2["segments"])
+                if st == meta.get("style"):
+                    import continuity
+                    r3 = continuity.storyboard_request(p, s, si, script, segments=True)
+                    seg_ok(f"{k}/sb", r3["prompt"], r3["segments"])
     return out
 
 
@@ -63,9 +81,12 @@ def main():
     diff = [k for k in base if cur.get(k) != base[k]]
     miss = [k for k in base if k not in cur]
     print(f"{len(base) - len(diff)}/{len(base)} 逐字一致" + (f"；缺 {len(miss)} 条" if miss else ""))
+    print(f"片段拼接 {SEG['n'] - len(SEG['bad'])}/{SEG['n']} 和提示词逐字一致")
+    for k in SEG["bad"][:10]:
+        print("❌ 片段", k)
     for k in diff[:10]:
         print("❌", k)
-    sys.exit(1 if diff else 0)
+    sys.exit(1 if diff or SEG["bad"] else 0)
 
 
 if __name__ == "__main__":

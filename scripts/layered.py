@@ -197,6 +197,26 @@ def rules_for(d: pathlib.Path, cfg: dict, layer: str, lean: bool, ep: int, model
     return ""
 
 
+SEP = "=" * 20 + " 以下是参考资料 " + "=" * 20
+
+
+def _rule_pieces(text: str) -> list[dict]:
+    """rules_for 的结果（「【规则】\n」+ 提示词谱某一层）→ 片段。"""
+    if text.startswith("【规则】\n"):
+        return [{"text": "【规则】\n", "source": "template", "ref": "规则"}] + PB.template_pieces(text[len("【规则】\n"):])
+    return PB.template_pieces(text)
+
+
+def _join_pieces(parts: list[tuple[str, list[dict]]]) -> list[dict]:
+    """像 "\n\n".join(文本)：每段的片段之间插段落分隔。"""
+    out: list[dict] = []
+    for i, (_, pcs) in enumerate(parts):
+        if i:
+            out.append({"text": "\n\n", "source": "template", "ref": "段落分隔"})
+        out += pcs
+    return out
+
+
 def skeleton_prompt(d: pathlib.Path, ep: int, body: dict | None = None) -> dict:
     """骨架提示词：参考资料和一步出稿相同（裁剪圣经、上一集状态、本集/下一集梗概），规则只取骨架层。"""
     body = dict(body or {})
@@ -211,13 +231,25 @@ def skeleton_prompt(d: pathlib.Path, ep: int, body: dict | None = None) -> dict:
     if body.get("revise") and sp.exists():
         refs += "\n\n【当前的骨架（在它的基础上修改）】\n" + sp.read_text(encoding="utf-8")
     prompt = "\n\n".join(head) + "\n\n" + "=" * 20 + " 以下是参考资料 " + "=" * 20 + refs
+    # 片段（第三轮任务 1.4）：参考资料部分直接沿用一步出稿的片段（分隔线之后那些）
+    bp = base.get("pieces") or []
+    k = next((i for i, x in enumerate(bp) if x["text"] == SEP), None)
+    ref_pcs = bp[k + 1:] if k is not None else [{"text": parts[1] if len(parts) == 2 else "", "source": "template", "ref": "参考资料"}]
+    if body.get("revise") and sp.exists():
+        ref_pcs = ref_pcs + PB._head_split("\n\n【当前的骨架（在它的基础上修改）】\n" + sp.read_text(encoding="utf-8"), "draft", "当前的骨架")
+    fmt = head[2]
+    pieces = _join_pieces([(head[0], [{"text": head[0], "source": "template", "ref": "提示词谱·骨架"}]),
+                           (head[1], _rule_pieces(head[1])),
+                           (fmt, PB._head_split(fmt, "template", "镜头展开格式"))])
+    pieces += [{"text": "\n\n", "source": "template", "ref": "段落分隔"}, {"text": SEP, "source": "template", "ref": "分隔线"}] + ref_pcs
+    pieces = PB.seg_checked(prompt, [x for x in pieces if x["text"]], "骨架提示词")
     return {"prompt": prompt, "chars": len(prompt), "layer": "skeleton", "context": base["context"],
-            "warnings": base["warnings"],
+            "warnings": base["warnings"], "pieces": pieces, "piece_stats": PB.piece_stats(pieces),
             "segments": [{"name": "骨架说明+规则+格式", "chars": len("\n\n".join(head))},
                          {"name": "参考资料（同一步出稿）", "chars": len(refs)}]}
 
 
-def fill_context(d: pathlib.Path, ep: int, e: S.Episode, ids: list[str], body: dict) -> tuple[str, list]:
+def fill_context(d: pathlib.Path, ep: int, e: S.Episode, ids: list[str], body: dict) -> tuple[str, list, list]:
     cfg, bible = e.cfg, e.bible
     shots = [s for s in e.shots if s["id"] in ids]
     chars = sorted({bible.chars[c]["name"] for s in shots for c in s["characters"] + [l["character"] for l in s["lines"]]
@@ -234,7 +266,8 @@ def fill_context(d: pathlib.Path, ep: int, e: S.Episode, ids: list[str], body: d
     st = BC.load_state(d, ep)
     ctx = BC.Context(bible, cfg, ep, resolved, [], set(st.get("include", [])) | set(body.get("include") or []),
                      set(body.get("exclude") or []), profile="fill")
-    return ctx.build(), ctx.entry_list()
+    txt = ctx.build()
+    return txt, ctx.entry_list(), ctx.pieces(txt)  # 第三个：圣经片段（第三轮任务 1.4）
 
 
 def fill_prompt(d: pathlib.Path, ep: int, group: int, body: dict | None = None, feedback: str = "") -> dict:
@@ -256,30 +289,38 @@ def fill_prompt(d: pathlib.Path, ep: int, group: int, body: dict | None = None, 
     first, last = order.index(g["ids"][0]), order.index(g["ids"][-1])
     fp = full_path(d, ep)
     full = dict(split_shots(fp.read_text(encoding="utf-8"))[1]) if fp.exists() else {}
-    parts = [layer_section(d, e.cfg, "填充", ep), rules_for(d, e.cfg, "填充", lean, ep),
-             "【输出格式——程序会直接解析，必须一字不差地遵守】\n" + PB.format_doc(lean)]
+    rules = rules_for(d, e.cfg, "填充", lean, ep)
+    fmt = "【输出格式——程序会直接解析，必须一字不差地遵守】\n" + PB.format_doc(lean)
+    sec = layer_section(d, e.cfg, "填充", ep)
+    parts = [(sec, [{"text": sec, "source": "template", "ref": "提示词谱·填充"}]), (rules, _rule_pieces(rules)),
+             (fmt, PB._head_split(fmt, "template", "镜头展开格式"))]
     if feedback:
-        parts.append(feedback)
-    parts.append("=" * 20 + " 以下是参考资料 " + "=" * 20)
+        parts.append((feedback, [{"text": feedback, "source": "template", "ref": "回喂（lint 问题）"}]))
+    parts.append((SEP, [{"text": SEP, "source": "template", "ref": "分隔线"}]))
+
+    def add(text: str, source: str, ref: str):
+        parts.append((text, PB._head_split(text, source, ref)))
     director = "\n".join(ln for ln in head.split("\n") if ln.startswith(">"))
     if director:
-        parts.append("【导演阐述（站位、状态账本照它写）】\n" + director)
+        add("【导演阐述（站位、状态账本照它写）】\n" + director, "draft", "骨架·导演阐述")
     if first > 0:
         prev = order[first - 1]
         if prev in full and block_fields(full[prev]).get("keyframe"):
-            parts.append(f"【上一镜（已经写好，这一组第一镜从它的结束状态接）】\n{full[prev]}")
+            add(f"【上一镜（已经写好，这一组第一镜从它的结束状态接）】\n{full[prev]}", "draft", f"上一镜 {prev}（已写好）")
         else:
-            parts.append(f"【上一镜（骨架，画面还没写）】\n{by[prev]}")
-    parts.append(f"【这一组：{'、'.join(g['ids'])}（{g['location']}）的骨架，给每一镜补画面字段】\n"
-                 + "\n\n".join(by[sid] for sid in g["ids"]))
+            add(f"【上一镜（骨架，画面还没写）】\n{by[prev]}", "draft", f"上一镜 {prev}（骨架）")
+    add(f"【这一组：{'、'.join(g['ids'])}（{g['location']}）的骨架，给每一镜补画面字段】\n"
+        + "\n\n".join(by[sid] for sid in g["ids"]), "draft", "这一组的骨架")
     if last + 1 < len(order):
-        parts.append(f"【下一镜（骨架，只用来接上，不要写它）】\n{by[order[last + 1]]}")
-    bible_text, entries = fill_context(d, ep, e, g["ids"], body)
-    parts.append("【设定圣经（这一组用到的角色、道具、场景、持握规则、法术特效；外观由程序按名字自动补，"
-                 "keyframe 里写朝向、姿态和持握，不用写服装长相）】\n" + bible_text)
-    prompt = "\n\n".join(parts)
+        add(f"【下一镜（骨架，只用来接上，不要写它）】\n{by[order[last + 1]]}", "draft", f"下一镜 {order[last + 1]}（骨架）")
+    bible_text, entries, bible_pcs = fill_context(d, ep, e, g["ids"], body)
+    bh = ("【设定圣经（这一组用到的角色、道具、场景、持握规则、法术特效；外观由程序按名字自动补，"
+          "keyframe 里写朝向、姿态和持握，不用写服装长相）】\n")
+    parts.append((bh + bible_text, [{"text": bh, "source": "template", "ref": "设定圣经"}] + bible_pcs))
+    prompt = "\n\n".join(x for x, _ in parts)
+    pieces = PB.seg_checked(prompt, [x for x in _join_pieces(parts) if x["text"]], "填充提示词")
     return {"prompt": prompt, "chars": len(prompt), "layer": "fill", "group": g, "groups": gs,
-            "context": {"entries": entries}, "warnings": []}
+            "context": {"entries": entries}, "warnings": [], "pieces": pieces, "piece_stats": PB.piece_stats(pieces)}
 
 
 # ============================================================

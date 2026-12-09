@@ -154,6 +154,50 @@ def t_registry():
     eq("国内 ID", VR.default_model_id("seedance2", "https://ark.cn-beijing.volces.com/api/v3"), "doubao-seedance-2-0-260128")
 
 
+# ---------------- 第三轮任务 1：带来源的片段 ----------------
+@case
+def t_segments():
+    import bible_context as BC
+    r = {"chars": [], "temps": [], "items": [], "scenes": [], "terms": []}
+    c = BC.Context(_B(BIBLE), {}, 25, r, [])
+    txt = c.build()
+    ps = c.pieces(txt)
+    eq("圣经片段拼接", "".join(p["text"] for p in ps), txt)
+    main = [p for p in ps if "玉佩是师父留下的" in p["text"]]
+    eq("主线片段来源", [(p["ref"], p["layer"]) for p in main], [("主线:主线：玉佩", "常驻")])
+
+    from compilers import agnes
+    from compilers.seedance import SeedanceCompiler
+    si = {"prefix": "PFX", "lighting": "LIGHT", "palette": "PAL", "quality": "Q", "negative": "NEG", "video_face": "稳脸词"}
+    chars = [{"id": "C01", "name": "周拾", "visual": "瘦高少年，人物材质：手绘质感，不是扁平插画平涂。上下各一排连续的牙齿", "voice": "少年音"},
+             {"id": "C02", "name": "阿荞", "visual": "短发姑娘"}]
+    sc = {"id": "S01", "characters": ["C01", "C02"], "extras": [], "faces": ["C01"], "location": "院子", "time": "夜",
+          "keyframe": "周拾蹲在井边；场景——院子：青砖。画面中每个人的外观——周拾：瘦高少年；阿荞：短发姑娘。周拾笑或张嘴时：上下各一排连续的牙齿。参考图依次是：周拾的角色设定图。",
+          "motion": "第0–2秒周拾起身；第2–4秒阿荞递水，real-time speed, quick decisive movements, no slow motion",
+          "visual": "月光；水桶：木桶", "sb_visual": "月光", "camera": "中景，推近后摇向井口", "mood": "紧张", "seconds": 4,
+          "lines": [{"type": "dialogue", "character": "C01", "text": "水呢？"}, {"type": "os", "character": "C02", "text": "急什么"},
+                    {"type": "dialogue", "character": "C01", "text": "快点"}]}
+    sb = agnes.storyboard_segments(sc, si, True, 1, style_name="测试画风")
+    eq("分镜片段拼接", sb.text(), agnes.build_storyboard_prompt(sc, si, True, 1))
+    src = {(x["source"], x["ref"]) for x in sb.items}
+    for want in [("field", "keyframe"), ("scene", "场景描述（转换时并入 keyframe）"), ("char", "定妆（转换时并入 keyframe，按本镜过滤）"),
+                 ("model", "参考图顺序（转换时并入 keyframe）"), ("style", "测试画风·prefix"), ("field", "sb_visual")]:
+        eq(f"分镜片段含 {want}", want in src, True)
+    v = agnes.video_segments(sc, si, chars, "测试画风")
+    eq("视频片段拼接", v.text(), agnes.build_video_prompt(sc, si, chars))
+    eq("材质话已去掉", "不是扁平插画平涂" in v.text(), False)
+    vsrc = {(x["source"], x["ref"]) for x in v.items}
+    for want in [("field", "lines[0]"), ("char", "C01·音色"), ("model", "稳脸（测试画风·video_face）"),
+                 ("model", "real-time speed（转换时接在 motion 末尾）"), ("item", "道具、场景描述（转换时并入 visual）")]:
+        eq(f"视频片段含 {want}", want in vsrc, True)
+    sd = SeedanceCompiler("seedance")
+    s2, warn = sd.video_segments(sc, si, {"C01": "周拾", "C02": "阿荞"}, {"C01": 1}, [("@图片1 作为首帧。", "素材说明·@图片1 首帧")], "测试画风")
+    cam = [x for x in s2.items if x["ref"] == "camera"]
+    eq("运镜提醒挂在 camera 片段", len(cam) == 1 and "只留了第一种" in cam[0]["warnings"][0], True)
+    eq("台词超两句提醒挂在台词片段", any("3 句台词" in w for x in s2.items for w in x.get("warnings", [])), True)
+    eq("Seedance 提醒仍在整体列表", len(warn), 2)
+
+
 def main():
     for fn in CASES:
         try:
