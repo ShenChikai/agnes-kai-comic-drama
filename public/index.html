@@ -1568,7 +1568,8 @@ async function refreshProduction() {
             <button class="btn-secondary btn-small" onclick="openDerive('${s.id}')" title="拿这一镜的分镜图当参考，写「N 秒后/前、换到什么机位」，推演出一张新图，可以设为某一镜的分镜">🔮 推演</button>
             <button class="btn-secondary btn-small" onclick="toggleLock('${s.id}', ${sbInfo.locked ? 'false' : 'true'})" title="锁定：接受当前画面，上游变了也不提示过期">${sbInfo.locked ? '🔓 解锁' : '🔒 锁定'}</button>
             <button class="btn-secondary btn-small" id="chain-${s.id}" style="display:none" onclick="chainFrom('${s.id}')" title="从这一镜往后顺推重出到场景结束：一镜出完再出下一镜，下一镜挂上一镜的新图">⏩ 顺推</button>
-            <button class="btn-secondary btn-small" onclick="generateVideoScene('${s.id}')">📹 视频</button>
+            <button class="btn-secondary btn-small" onclick="generateVideoScene('${s.id}')" title="每次出片都另存一个版本；这一镜已经有视频时，新版本默认不替换当前视频（勾了右边「出完直接采用」才替换）">📹 视频</button>
+            <label style="font-size:12px;color:var(--text-secondary)" title="勾上：新出的视频直接替换当前视频。不勾：只另存一个版本，点「📼 版本」再挑"><input type="checkbox" id="adopt-${s.id}"> 出完直接采用</label>
             <button class="btn-secondary btn-small" onclick="previewPrompt('${s.id}', 'storyboard')" title="看这一镜出分镜图时实际发出去的提示词和参考图（不出图、不花钱）">🔍 分镜提示词</button>
             <button class="btn-secondary btn-small" onclick="previewPrompt('${s.id}', 'video')" title="看这一镜出视频时实际发出去的提示词、第一帧和参考音（不出片、不花钱）">🔍 视频提示词</button>
             <button class="btn-secondary btn-small" onclick="editSceneBySid('${s.id}')">✏️</button>
@@ -1581,6 +1582,7 @@ async function refreshProduction() {
           <div class="no-video" id="vid-status-${s.id}">
             <button class="btn-secondary btn-small" onclick="checkVideo('${s.id}')">检查视频</button>
           </div>
+          <div id="takes-${s.id}" style="font-size:12px;margin-top:4px"></div>
         </div>
       </div>
     `;
@@ -1595,6 +1597,22 @@ async function refreshProduction() {
   loadVideoModels();
   loadStale();
   loadContinuity();
+  loadTakes();
+}
+
+// ---- 视频版本（第三轮任务 2）：每镜显示有几个版本，点开弹窗播放、设为当前、标废弃（public/takes.js） ----
+async function loadTakes() {
+  if (!currentProject || !window.Takes) return;
+  let s = {};
+  try { s = await Takes.summary(currentProject); } catch (e) { return; }
+  (script.scenes || []).forEach(sc => {
+    const el = document.getElementById(`takes-${sc.id}`); const v = s[sc.id];
+    if (!el) return;
+    el.innerHTML = v && v.n ? `<button class="btn-secondary btn-small" onclick="openTakes('${sc.id}')" title="同一镜的所有视频版本：播放、设为当前、标废弃">📼 版本 ${v.n}${v.current ? '' : '（当前视频不是任何版本）'}</button>` : '';
+  });
+}
+function openTakes(sid) {
+  Takes.open(currentProject, sid, () => { checkVideo(sid); loadTakes(); loadStale(); });
 }
 
 // ---- 过期检查：已出的分镜/视频和现在的提示词、参考图对不上（圣经、画风、卡片、展开稿改过） ----
@@ -1852,16 +1870,16 @@ async function loadVideoModes() {
 function renderVideoMode(sid) {
   const el = document.getElementById(`vmode-${sid}`); const v = videoModes && videoModes.scenes[sid];
   if (!el || !v) return;
-  const label = { keyframe: '首尾帧', reference: 'reference' };
+  const label = { keyframe: '首帧', reference: '参考' };
   const opt = (val, txt) => `<option value="${val}" ${v.setting === val ? 'selected' : ''}>${txt}</option>`;
   const voices = v.mode === 'reference'
     ? (v.voices.length ? v.voices.map(cid => { const r = videoModes.voices[cid] || {};
         return `<button class="btn-secondary btn-small" style="padding:2px 8px" title="试听这段参考音" onclick="playVoiceRef('${r.url}', this)">🎙 ${r.name || cid} ▶</button>`; }).join('')
       : '<span style="color:var(--text-muted)">没有参考音，只挂分镜图</span>')
     : '';
-  el.innerHTML = `<span style="color:var(--text-secondary)" title="首尾帧：严格从分镜图开始，声音每镜随机。reference：挂角色参考音固定音色，第一帧不保证和分镜图一样。自动：有说话的角色带参考音就用 reference">🎬 视频模式</span>
+  el.innerHTML = `<span style="color:var(--text-secondary)" title="首帧（Agnes 首尾帧 / Seedance 首帧）：严格从分镜图开始，声音每镜随机。参考（Agnes reference / Seedance 全能参考）：挂角色参考音固定音色，Seedance 还挂角色卡、场景卡、道具卡，第一帧不保证和分镜图一样。两种在 Seedance 里互斥。自动：有说话的角色带参考音就用参考">🎬 视频模式</span>
     <select style="font-size:12px;padding:2px 4px" onchange="setVideoMode('${sid}', this.value)">
-      ${opt('auto', `自动（${label[v.mode]}）`)}${opt('keyframe', '首尾帧')}${opt('reference', 'reference')}
+      ${opt('auto', `自动（${label[v.mode]}）`)}${opt('keyframe', '首帧')}${opt('reference', '参考')}
     </select>${voices}`;
 }
 async function setVideoMode(sid, mode) {
@@ -2144,7 +2162,8 @@ async function generateVideoScene(sid) {
   if (!currentProject) return;
   if (!(await confirmVideoCost([sid]))) return;
   try {
-    const data = await api(`/api/projects/${currentProject}/videos/${sid}/generate`, { method: 'POST' });
+    const adopt = !!(document.getElementById(`adopt-${sid}`) || {}).checked;
+    const data = await api(`/api/projects/${currentProject}/videos/${sid}/generate`, { method: 'POST', body: { adopt } });
     pollJob(data.job_id, 'prod-job', () => refreshProduction());
   } catch (e) { alert(e.message); }
 }
@@ -2520,5 +2539,6 @@ document.addEventListener('DOMContentLoaded', () => {
 </script>
 <!-- 统一左侧菜单栏组件（所有页面共用） -->
 <script src="/sidebar.js"></script>
+<script src="/takes.js"></script>
 </body>
 </html>

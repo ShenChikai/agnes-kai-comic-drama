@@ -880,23 +880,30 @@ def video_sig(project_dir: pathlib.Path, scene: dict, script: dict, style_info: 
     return output_sig(req["prompt"], [frame] + list(req.get("audios") or [])), req["prompt"]
 
 
-def record_video_sig(project_dir: pathlib.Path, scene: dict, script: dict, style_info: dict,
-                     frame_info: dict, voice_refs: dict | None = None, extra: dict | None = None) -> None:
-    """出片后记下总指纹、当时的提示词和分项指纹（parts，任务阶段 7：过期时报出具体是哪一项变了）。
+def video_sig_record(project_dir: pathlib.Path, scene: dict, script: dict, style_info: dict,
+                     frame_info: dict, voice_refs: dict | None = None, extra: dict | None = None) -> dict:
+    """视频指纹记录（写进 videos/.sigs/<镜号>.json 的内容）：总指纹、当时的提示词和分项指纹（parts，任务阶段 7：过期时报出具体是哪一项变了）。
     第二轮任务 2/3：另记用的哪个模型（video_model、model_id），extra 里放实际时长、任务 ID、token 用量等出片信息。
-    旧记录没有 video_model 的，一律当作 Agnes 出的（2026-12-09 之前只有 Agnes 能出片）。"""
+    旧记录没有 video_model 的，一律当作 Agnes 出的（2026-12-09 之前只有 Agnes 能出片）。
+    第三轮任务 2：每个视频版本都存一份（scripts/takes.py），设为当前时原样写回 .sigs。"""
     import compilers
     import deps
     from compilers import registry
     sig, prompt = video_sig(project_dir, scene, script, style_info, frame_info, voice_refs)
     req, label = video_request(project_dir, scene, script, style_info, frame_info, voice_refs, preview=True)
     m = compilers.model_of(project_dir, scene)
+    return {"sig": sig, "prompt": prompt, "parts": deps.video_parts(project_dir, scene, script, style_info, req, label),
+            "video_model": m, "model_id": registry.MODELS[m]["model_id"], "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            **(extra or {})}
+
+
+def record_video_sig(project_dir: pathlib.Path, scene: dict, script: dict, style_info: dict,
+                     frame_info: dict, voice_refs: dict | None = None, extra: dict | None = None) -> None:
+    """把视频指纹记录（video_sig_record）写进 videos/.sigs/<镜号>.json。"""
     d = project_dir / "videos" / ".sigs"
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{scene['id']}.json").write_text(json.dumps(
-        {"sig": sig, "prompt": prompt, "parts": deps.video_parts(project_dir, scene, script, style_info, req, label),
-         "video_model": m, "model_id": registry.MODELS[m]["model_id"], "at": time.strftime("%Y-%m-%d %H:%M:%S"),
-         **(extra or {})},
+        video_sig_record(project_dir, scene, script, style_info, frame_info, voice_refs, extra),
         ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -1391,31 +1398,87 @@ def scene_provider(project_dir: pathlib.Path, scene: dict) -> str:
 
 def generate_scene_video(agnes_client, project_dir: pathlib.Path, scene: dict, script: dict, style_info: dict,
                          frame_info: dict, out_path: pathlib.Path, scene_duration: int = 5,
-                         voice_refs: dict | None = None, style_name: str | None = None, log=print) -> dict:
+                         voice_refs: dict | None = None, style_name: str | None = None, log=print,
+                         adopt: bool = False) -> dict:
     """出一镜视频（单镜接口和批量共用）：按这一镜的模型编译请求、选客户端、出片、插帧补一拍二、记指纹和出片信息。
-    Agnes：agnes_client.generate_video_full（和改动前完全一样）；其他模型：provider_client(...)。返回出片信息。"""
+    Agnes：agnes_client.generate_video_full（和改动前完全一样）；其他模型：provider_client(...)。返回出片信息。
+
+    第三轮任务 2：每次出片都另存一个版本（videos/_takes/<镜号>/，scripts/takes.py），客户端先写 videos/.incoming/<镜号>.mp4；
+    out_path（videos/<镜号>.mp4）是当前采用的版本，只有这一镜还没有视频、或 adopt=True（出完直接采用）时才替换它。"""
     import compilers
+    import takes as T
     from compilers import registry
     from seedance_client import probe_duration
+    sid = scene["id"]
     key = compilers.model_of(project_dir, scene)
     prov = registry.MODELS[key]["provider"]
     req, label = video_request(project_dir, scene, script, style_info, frame_info, voice_refs, style_name=style_name)
     log(f"🎬 {registry.label(key)}：{label}")
+    T.adopt_old_pending(project_dir, sid)  # 升级前提交、没取回的任务号：接着等，不重新提交
+    stage = T.stage_path(project_dir, sid)
+    stage.parent.mkdir(parents=True, exist_ok=True)
+    marker = T.adopt_marker(project_dir, sid)
+    if adopt:
+        marker.write_text("1", encoding="utf-8")
+    adopt = adopt or marker.exists()  # 断电续跑：沿用上次出片时的选择
     info: dict = {}
     if prov == "agnes":
-        agnes_client.generate_video_full(out_path=out_path, seconds=scene_seconds(scene, scene_duration), **req)
+        agnes_client.generate_video_full(out_path=stage, seconds=scene_seconds(scene, scene_duration), **req)
     else:
-        res = provider_client(prov).generate_video_full(out_path=out_path, **req)
+        res = provider_client(prov).generate_video_full(out_path=stage, **req)
         info = {k: v for k, v in (res or {}).items() if k != "path" and v is not None}
     try:
-        fix_on_twos(out_path)
+        fix_on_twos(stage)
     except Exception as ex:  # 插帧只是补救，出错不影响这一镜
-        log(f"  ⚠️ {scene['id']} 一拍二检测失败：{ex}")
-    info["actual_seconds"] = probe_duration(out_path)
+        log(f"  ⚠️ {sid} 一拍二检测失败：{ex}")
+    info["actual_seconds"] = probe_duration(stage)
     info["requested_seconds"] = req.get("duration") or scene_seconds(scene, scene_duration)
-    record_video_sig(project_dir, scene, script, style_info, frame_info, voice_refs,
-                     extra={**info, "model_id": info.get("model_id") or req.get("model") or registry.MODELS[key]["model_id"]})
-    return {"model": key, **info}
+    info["model_id"] = info.get("model_id") or req.get("model") or registry.MODELS[key]["model_id"]
+    sig_rec = video_sig_record(project_dir, scene, script, style_info, frame_info, voice_refs, extra=info)
+    take = T.add_take(project_dir, sid, stage,
+                      take_record(project_dir, scene, script, style_info, frame_info, voice_refs, style_name, key, info, sig_rec))
+    first = not pathlib.Path(out_path).exists()
+    if first or adopt:
+        T.set_current(project_dir, sid, take["id"])
+        log(f"  📼 新版本 {take['id']}，{'这一镜原来没有视频，' if first else ''}已设为当前版本")
+    else:
+        log(f"  📼 新版本 {take['id']} 已另存，当前版本没换（在项目页或追溯视图里可以设为当前）")
+    marker.unlink(missing_ok=True)
+    return {"model": key, "take": take["id"], "adopted": bool(first or adopt), **info}
+
+
+def take_record(project_dir: pathlib.Path, scene: dict, script: dict, style_info: dict, frame_info: dict,
+                voice_refs: dict | None, style_name: str | None, key: str, info: dict, sig_rec: dict) -> dict:
+    """一个视频版本的出片记录（scripts/takes.py 存）：模型、模式、分辨率、请求时的提示词和片段、参考图和参考音清单、写法。"""
+    from compilers import registry
+    vr = voice_refs if voice_refs is not None else project_voice_refs(project_dir)
+    mode, _ = resolve_video_mode(scene, vr)
+    preq, label = video_request(project_dir, scene, script, style_info, frame_info, vr, preview=True,
+                                style_name=style_name, segments=True)
+
+    def rel(x):
+        try:
+            return pathlib.Path(x).resolve().relative_to(pathlib.Path(project_dir).resolve()).as_posix()
+        except Exception:
+            return str(x)
+    if preq.get("preview_refs"):
+        refs = [{"label": r["label"], "path": rel(r["path"])} for r in preq["preview_refs"]]
+    elif preq.get("first_frame"):
+        refs = [{"label": "首帧（分镜图）", "path": rel(preq["first_frame"])}]
+    else:
+        refs = [{"label": f"<Picture {i}>（分镜图）", "path": rel(x)} for i, x in enumerate(preq.get("images") or [], 1)]
+    body = preq.get("body") or {}
+    name = pathlib.Path(project_dir).name
+    variant = name.split("_v-", 1)[1] if "_v-" in name else None
+    return {"model": key, "model_label": registry.label(key), "model_id": info.get("model_id"), "mode": mode,
+            "mode_label": label, "resolution": body.get("resolution") or info.get("resolution"),
+            "ratio": body.get("ratio") or info.get("ratio") or preq.get("aspect_ratio"),
+            "actual_seconds": info.get("actual_seconds"), "requested_seconds": info.get("requested_seconds"),
+            "tokens": info.get("tokens"), "task_id": info.get("task_id"),
+            "writing": "重写稿" if (variant or "").endswith("-rw") else "原稿", "variant": variant,
+            "prompt": preq["prompt"], "segments": preq.get("segments"), "refs": refs,
+            "audios": [pathlib.Path(a).name for a in (preq.get("audios") or [])],
+            "storyboard_sig": frame_info.get("sig"), "sig_record": sig_rec}
 
 
 def _generate_videos_workers(clients: list, script: dict, sb_manifest: dict,
@@ -1454,7 +1517,9 @@ def _generate_videos_workers(clients: list, script: dict, sb_manifest: dict,
             continue
         todo.append((scene, 0))  # (镜头, 已失败次数)
     # 上次中断时已经提交过的镜头排到最前面，先把它们接回来
-    todo = collections.deque(sorted(todo, key=lambda x: not (vid_dir / ".pending" / f"{x[0]['id']}.json").exists()))
+    import takes as T
+    pend = set(T.pending_sids(project_dir))  # 新旧两个任务号位置（第三轮任务 2）
+    todo = collections.deque(sorted(todo, key=lambda x: x[0]["id"] not in pend))
 
     lock = threading.Lock()  # 保护 todo / manifest / checkpoint 文件
 

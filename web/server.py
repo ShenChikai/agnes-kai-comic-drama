@@ -1250,7 +1250,8 @@ def api_generate_video_scene(project_id: str, sid: str):
     if not st["ok"]:  # 没接入 / 没配 Key：出片前就明确拦下（第二轮任务 2.5）
         return jsonify({"error": st["why"]}), 400
 
-    return jsonify({"job_id": start_video_scene_job(project_id, p, script, scene, frame_info), "status": "pending"})
+    adopt = bool((request.get_json(force=True, silent=True) or {}).get("adopt"))  # 出完直接采用（第三轮任务 2）
+    return jsonify({"job_id": start_video_scene_job(project_id, p, script, scene, frame_info, adopt), "status": "pending"})
 
 
 @app.route("/api/projects/<project_id>/scenes/<sid>/prompt-preview", methods=["GET"])
@@ -1337,7 +1338,10 @@ def api_stale(project_id: str):
     return jsonify(generator.stale_report(p, load_script(p) or {}, style_info))
 
 
-def start_video_scene_job(project_id: str, p: pathlib.Path, script: dict, scene: dict, frame_info: dict) -> str:
+def start_video_scene_job(project_id: str, p: pathlib.Path, script: dict, scene: dict, frame_info: dict,
+                          adopt: bool = False) -> str:
+    """单镜出片。第三轮任务 2：每次出片另存一个版本（videos/_takes/），这一镜已经有视频时默认不替换，
+    adopt=True（出片时勾了「出完直接采用」）才替换当前版本。"""
     sid = scene["id"]
     # 不提前删除旧视频：新视频下载校验成功后才原子替换，重做失败时旧视频保留
     vid_dir = p / "videos"
@@ -1371,8 +1375,9 @@ def start_video_scene_job(project_id: str, p: pathlib.Path, script: dict, scene:
             vid_dir.mkdir(parents=True, exist_ok=True)
             # 与批量生成共用（run.generate_scene_video）：按这一镜的视频模型选客户端；首尾帧 / reference 按镜头选；
             # 出完插帧补一拍二（原片留成 .raw.mp4），记指纹和出片信息（模型、模型 ID、实际时长）
-            generator.generate_scene_video(client, p, scene, script, style_info, frame_info, old_vid,
-                                           scene_duration, None, style, log=log)
+            res = generator.generate_scene_video(client, p, scene, script, style_info, frame_info, old_vid,
+                                                 scene_duration, None, style, log=log, adopt=adopt)
+            jobs[job_id]["result"] = {"take": res.get("take"), "adopted": res.get("adopted")}
 
             # 更新 checkpoint
             cp = generator.Checkpoint(p)
@@ -1397,7 +1402,8 @@ def resume_interrupted_videos() -> None:
         if not p.is_dir() or p.name.startswith("_"):
             continue
         batch = (p / VIDEO_BATCH_MARKER).exists()
-        pending = sorted((p / "videos" / ".pending").glob("*.json"))
+        import takes as T
+        pending = T.pending_sids(p)  # videos/.pending（升级前提交的）和 videos/.incoming/.pending（第三轮任务 2 起）
         if not batch and not pending:
             continue
         script = load_script(p)
@@ -1409,11 +1415,11 @@ def resume_interrupted_videos() -> None:
                 print(f"♻️ 续跑批量出片：{p.name}（{len(pending)} 镜已提交过）→ {job}")
                 continue
             sb = load_sb_manifest(p)
-            for f in pending:
-                scene = next((s for s in script.get("scenes", []) if s["id"] == f.stem), None)
+            for sid in pending:
+                scene = next((s for s in script.get("scenes", []) if s["id"] == sid), None)
                 if scene:
-                    job = start_video_scene_job(p.name, p, script, scene, sb.get(f.stem, {}))
-                    print(f"♻️ 续跑单镜：{p.name} {f.stem} → {job}")
+                    job = start_video_scene_job(p.name, p, script, scene, sb.get(sid, {}))  # 采用与否看 .incoming/<镜号>.adopt
+                    print(f"♻️ 续跑单镜：{p.name} {sid} → {job}")
         except Exception as e:
             print(f"⚠️ {p.name} 续跑失败：{e}")
 
@@ -2960,6 +2966,11 @@ apply_provider_settings()
 MODEL_CTX = model_routes.register(app, {"SKILL_DIR": SKILL_DIR, "validate_project": validate_project,
                                         "load_script": load_script, "has_key": has_provider_key,
                                         "project_busy": project_busy})
+
+# 同一镜的多个视频版本：接口在 web/take_routes.py（第三轮任务 2）
+import take_routes  # noqa: E402
+
+take_routes.register(app, {"validate_project": validate_project, "load_script": load_script})
 
 # 分镜的构图预览（宫格）、画面推演、锁定、顺推重出：接口在 web/storyboard_routes.py（任务阶段 4）
 import storyboard_routes  # noqa: E402
