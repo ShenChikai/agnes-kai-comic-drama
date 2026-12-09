@@ -263,6 +263,7 @@ class Context:
         self.entries: dict[str, dict] = {}
         self.kept_units = 0
         self.warnings: list[str] = []  # 组装时的醒目提醒（非标准标题被关键词排除等），给网页和提示词组装结果
+        self.line_key: dict[str, str] = {}  # 带进去的每一行属于哪个条目（第三轮任务 1：片段按条目标来源）
         self.chars = set(resolved.get("chars", [])) | set(resolved.get("temps", []))
         self.items = set(resolved.get("items", []))
         self.scenes = set(resolved.get("scenes", []))
@@ -278,6 +279,7 @@ class Context:
         keep = (default or key in self.include) and key not in self.exclude
         if keep:
             self.kept_units += 1
+            self._own(text, key)
         e = self.entries.setdefault(key, {"key": key, "layer": layer, "chars": 0, "kept": keep,
                                           "default": default, "where": []})
         e["chars"] += len(text) + 1
@@ -286,6 +288,36 @@ class Context:
         if layer == "episode" and e["layer"] != "episode":
             e["layer"] = "episode"
         return keep
+
+    def _own(self, text: str, key: str) -> None:
+        """记下这些行属于 key（同一行先到先得；表格分隔线不记）。"""
+        for ln in (text or "").split("\n"):
+            s = ln.strip()
+            if s and not re.fullmatch(r"[|:\-\s]+", s):
+                self.line_key.setdefault(s, key)
+
+    def pieces(self, txt: str) -> list[dict]:
+        """build() 的结果按行切成片段 [{text, source: "bible", ref: 条目键, layer}]，拼起来和 txt 逐字一致。
+        标题行记「章节标题」，表头行记「表头」，空行和表格分隔线跟着上一行。"""
+        out: list[dict] = []
+        cur = "章节标题"
+        for ln in txt.splitlines(keepends=True):
+            s = ln.strip()
+            key = self.line_key.get(s)
+            if key is None:
+                if s.startswith("#"):
+                    key = "章节标题"
+                elif s.startswith("|") and not re.fullmatch(r"[|:\-\s]+", s):
+                    key = "表头"
+                else:
+                    key = cur
+            cur = key
+            layer = LAYER_NAMES.get((self.entries.get(key) or {}).get("layer"), "结构")
+            if out and out[-1]["ref"] == key:
+                out[-1]["text"] += ln
+            else:
+                out.append({"text": ln, "source": "bible", "ref": key, "layer": layer})
+        return out
 
     def _char_key(self, name: str) -> tuple[str, bool]:
         nm = re.sub(r"[（(].*$", "", name or "").strip()
@@ -384,6 +416,7 @@ class Context:
                     continue
                 self.entries[f"主线:{title}"]["how"] = how
                 if text:
+                    self._own(s["heading"] + "\n（精简版：" + how + "）", f"主线:{title}")
                     parts.append(s["heading"] + "\n\n（精简版：" + how + "）\n" + text)
                 continue
             if self.profile == "fill" and (cat in FILL_SKIP_CATS or (
@@ -401,8 +434,10 @@ class Context:
                 for kind, blk in _table_blocks(s["lines"]):
                     kept_lines += self._filter_table("resident", blk, s["title"]) if kind == "table" else blk
                 self.entries[f"常驻:{title}"]["chars"] += len("\n".join(kept_lines).strip())  # 按裁剪后的字数记
+                self._own("\n".join(kept_lines), f"常驻:{title}")
             elif cat == "resident":  # 圣经第一个标题之前的内容
                 kept_lines = s["lines"]
+                self._own("\n".join(kept_lines), "常驻:开头")
             else:
                 before = self.kept_units
                 kept_lines = []

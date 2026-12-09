@@ -20,6 +20,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import bible_context as BC  # noqa: E402
 import series as S  # noqa: E402
 from compilers import registry as VR  # noqa: E402  视频模型注册表
+from compilers.segments import checked as seg_checked  # noqa: E402
 import synopsis as SY  # noqa: E402
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -103,6 +104,65 @@ def render_template(t: str, lean: bool, layer: str = "全稿", model: str = "agn
     return "\n".join(out)
 
 
+RULE_NO = re.compile(r"规则\s*([0-9]+[a-z]?)")
+SECTION_HEAD = re.compile(r"^【([^】]+)】")
+
+
+def template_pieces(text: str) -> list[dict]:
+    """提示词谱「镜头稿」一节按行切片段（第三轮任务 1.4）：规则行 source=rule，ref=所在小节（+ 行里提到的规则号）；
+    标题、说明、空行 source=template。lean 模式压成一句的〔查〕汇总行 ref=「程序会查的规则（汇总）」。"""
+    out: list[dict] = []
+    sec = ""
+    for ln in text.splitlines(keepends=True):
+        s = ln.strip()
+        m = SECTION_HEAD.match(s)
+        if m:
+            sec = m.group(1)
+        elif s and not s.startswith("-") and s.endswith(("：", ":")) and len(s) < 60:
+            sec = s.rstrip("：:")  # keyframe（视频第一帧，用于出图）： 这类小标题
+        if s.startswith("- 下面这些程序会逐条检查"):
+            src, ref = "rule", "程序会查的规则（汇总）"
+        elif s.startswith("-") or (m and s[m.end():].strip()):
+            no = RULE_NO.findall(s)
+            src, ref = "rule", (sec or "总则") + (f" · 规则 {'、'.join(dict.fromkeys(no))}" if no else "")
+        else:
+            src, ref = "template", "提示词谱·镜头稿"
+        if out and out[-1]["source"] == src and out[-1]["ref"] == ref:
+            out[-1]["text"] += ln
+        else:
+            out.append({"text": ln, "source": src, "ref": ref})
+    return out
+
+
+SEG_SOURCE = {  # 提示词各段默认的来源（第三轮任务 1.4）
+    "镜头展开格式": "template", "输出要求": "template", "改写要求": "template", "分隔线": "template",
+    "本集点子": "synopsis", "本卷概要": "synopsis", "本集梗概": "synopsis", "下一集梗概": "synopsis",
+    "上一集梗概": "prev", "状态账本": "prev", "上一集最后几镜": "prev", "上一集定稿": "prev",
+    "已写好的部分": "draft", "当前镜头稿": "draft",
+}
+
+
+def _head_split(text: str, source: str, ref: str) -> list[dict]:
+    """「【……】\n正文」：标题行算模板文字，正文按 source。"""
+    if text.startswith("【"):
+        k = text.find("\n")
+        if k > 0 and text[:k].rstrip().endswith("】"):
+            body = text[k + 1:]
+            return [{"text": text[:k + 1], "source": "template", "ref": ref}] + (
+                [{"text": body, "source": source, "ref": ref}] if body else [])
+    return [{"text": text, "source": source, "ref": ref}]
+
+
+def piece_stats(pieces: list[dict]) -> dict:
+    """各来源字数：圣经按层（圣经·常驻 / 本集 / 设定 / 结构），其余按 source 的中文名。"""
+    from compilers.segments import LABELS
+    out: dict[str, int] = {}
+    for p in pieces:
+        k = f"圣经·{p.get('layer') or '整本'}" if p["source"] == "bible" else LABELS.get(p["source"], p["source"])
+        out[k] = out.get(k, 0) + len(p["text"])
+    return out
+
+
 def draft_section(d: pathlib.Path, cfg: dict, lean: bool, model: str = "agnes") -> str | None:
     t = template_path(d, S.is_anthology(cfg)).read_text(encoding="utf-8")
     hero = (cfg.get("os_only") or ["主角"])[0]
@@ -143,7 +203,8 @@ def full_bible(bible) -> str:
 
 
 def build(d: pathlib.Path, ep: int, body: dict | None = None) -> dict:
-    """返回 {prompt, chars, mode, segments: [{name, chars}], context: {entries, decl, warnings} | None, warnings}。
+    """返回 {prompt, chars, mode, segments: [{name, chars}], pieces, piece_stats, context: {entries, decl, warnings} | None, warnings}。
+    pieces：带来源的片段 [{text, source, ref, layer?}]，按顺序拼起来和 prompt 逐字一致（第三轮任务 1.4）。
     body：mode（lean/full）、from/to（分段写）、revise（在当前稿上改）、include/exclude（手动增删圣经条目键）。"""
     body = body or {}
     cfg, bible = S.load_series(d)
@@ -163,14 +224,18 @@ def build(d: pathlib.Path, ep: int, body: dict | None = None) -> dict:
     if draft is None:
         raise PromptError("提示词谱里找不到「镜头稿」提示词（一级标题要含「镜头稿」）")
     segs: list[tuple[str, str]] = []
+    pcs: dict[int, list[dict]] = {}  # 段序号 → 片段（没给的按 SEG_SOURCE 整段一个来源）
 
-    def add(name: str, text: str):
+    def add(name: str, text: str, pieces: list[dict] | None = None):
+        if pieces is not None:
+            pcs[len(segs)] = pieces
         segs.append((name, text))
 
     xp = ep_path(d, ep)
     a, b = body.get("from"), body.get("to")
     part_only = bool(a and b)
-    add("提示词谱·镜头稿", draft.replace("【N】", str(ep)).strip())
+    dtxt = draft.replace("【N】", str(ep)).strip()
+    add("提示词谱·镜头稿", dtxt, template_pieces(dtxt))
     add("镜头展开格式", "【输出格式——程序会直接解析，必须一字不差地遵守】\n" + format_doc(lean))
     if part_only:
         what = f"S{int(a):02d}–S{int(b):02d} 这几镜" + ("，连同集头（导演阐述、episode、title、extras、states）" if int(a) == 1 else "")
@@ -238,9 +303,10 @@ def build(d: pathlib.Path, ep: int, body: dict | None = None) -> dict:
         exclude = set(body.get("exclude") or [])
         ctx = BC.Context(bible, cfg, ep, resolved, syn.get("foreshadow"), include, exclude)
         text = ctx.build()
-        add("设定圣经（按本集声明裁剪）",
-            "【设定圣经（按本集梗概声明的出场角色、道具、场景、专有名词裁剪；没出场的主要角色只有速查一行；"
-            "后面的剧情和外观描述不在这里，外观由程序按名字自动补，keyframe 里写朝向、姿态和持握，不用写服装长相）】\n" + text)
+        bh = ("【设定圣经（按本集梗概声明的出场角色、道具、场景、专有名词裁剪；没出场的主要角色只有速查一行；"
+              "后面的剧情和外观描述不在这里，外观由程序按名字自动补，keyframe 里写朝向、姿态和持握，不用写服装长相）】\n")
+        add("设定圣经（按本集声明裁剪）", bh + text,
+            [{"text": bh, "source": "template", "ref": "设定圣经"}] + ctx.pieces(text))
         warnings += ctx.warnings
         unknown = [f"{k}「{'、'.join(v)}」" for k, v in resolved["unknown"].items()]
         if unknown:
@@ -255,8 +321,20 @@ def build(d: pathlib.Path, ep: int, body: dict | None = None) -> dict:
         add("设定圣经（整本）", "【设定圣经（已省略「全剧总纲」和「4.3 定妆描述」：后面的剧情以各集梗概为准；"
                               "人物外观由程序按名字自动补，keyframe 里写朝向、姿态和持握，不用写服装长相）】\n" + full_bible(bible))
     prompt = "\n\n".join(t for _, t in segs)
+    pieces: list[dict] = []
+    for i, (n, t) in enumerate(segs):
+        if i:
+            pieces.append({"text": "\n\n", "source": "template", "ref": "段落分隔"})
+        if i in pcs:
+            pieces += pcs[i]
+        elif n == "设定圣经（整本）":
+            pieces += _head_split(t, "bible", "整本圣经")
+        else:
+            pieces += _head_split(t, SEG_SOURCE.get(n, "template"), n)
+    pieces = seg_checked(prompt, pieces, "镜头稿提示词")
     return {"prompt": prompt, "chars": len(prompt), "mode": "lean" if lean else "full",
             "segments": [{"name": n, "chars": len(t)} for n, t in segs],
+            "pieces": pieces, "piece_stats": piece_stats(pieces),
             "context": ctx_info, "warnings": warnings}
 
 

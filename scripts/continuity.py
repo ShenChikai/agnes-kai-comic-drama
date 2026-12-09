@@ -250,9 +250,23 @@ def choose_cell(p: pathlib.Path, sid: str, grid_file: str | None, cell: int | No
 # ============================================================
 
 def storyboard_request(p: pathlib.Path, scene: dict, style_info: dict, script: dict | None = None,
-                       char_manifest: dict | None = None) -> dict:
+                       char_manifest: dict | None = None, segments: bool = False) -> dict:
     """返回 {prompt, refs, sig, sig_base, missing, dropped, n_item_refs, prev, grid, roles}。
-    没挂上一镜、没选构图格子时，提示词、参考图、指纹和 2026-12-09 之前完全一样（不会让旧图过期）。"""
+    没挂上一镜、没选构图格子时，提示词、参考图、指纹和 2026-12-09 之前完全一样（不会让旧图过期）。
+    segments=True 时另带 segments（带来源的片段，第三轮任务 1，给追溯视图），不进指纹。"""
+    req = _storyboard_request(p, scene, style_info, script, char_manifest)
+    if segments:
+        from compilers import agnes
+        from compilers.segments import checked
+        a = req.pop("_seg_args")
+        sname = generator.style_key(generator.project_style(p))
+        req["segments"] = checked(req["prompt"], agnes.storyboard_segments(*a, style_name=sname), "分镜提示词")
+    else:
+        req.pop("_seg_args", None)
+    return req
+
+
+def _storyboard_request(p, scene, style_info, script, char_manifest) -> dict:
     cm = char_manifest if char_manifest is not None else generator.load_char_manifest_from(p)
     refs, missing, n_item, dropped = generator.collect_storyboard_refs(
         scene, cm, generator.load_item_manifest(p), generator.load_scene_manifest(p))
@@ -269,7 +283,7 @@ def storyboard_request(p: pathlib.Path, scene: dict, style_info: dict, script: d
     if not prev and not grid:
         prompt, sig = plain_prompt, sig_plain
         return {"prompt": prompt, "refs": refs, "sig": sig, "sig_base": sig, "sig_plain": sig, "missing": missing, "dropped": dropped,
-                "n_item_refs": n_item, "prev": None, "grid": None,
+                "n_item_refs": n_item, "prev": None, "grid": None, "_seg_args": (scene, style_info, bool(refs), n_item),
                 "roles": ["场景" if r == scene_img else "角色" for r in head] + ["道具"] * n_item}
     # 有上一镜画面或构图格子：按优先级重排（角色 > 上一镜 > 构图格子 > 场景卡 > 道具），合计 ≤4
     chars = [r for r in head if r != scene_img]
@@ -302,7 +316,8 @@ def storyboard_request(p: pathlib.Path, scene: dict, style_info: dict, script: d
             "sig_plain": sig_plain,
             "missing": missing, "dropped": dropped, "n_item_refs": roles.count("道具"),
             "prev": ({k: prev[k] for k in ("sid", "hash", "source")} if kept_prev else None),
-            "grid": ({k: grid[k] for k in ("grid", "cell", "hash")} if kept_grid else None), "roles": roles}
+            "grid": ({k: grid[k] for k in ("grid", "cell", "hash")} if kept_grid else None), "roles": roles,
+            "_seg_args": (sc, style_info, True, roles.count("道具"), roles if (kept_prev or kept_grid) else None)}
 
 
 def manifest_extra(req: dict) -> dict:

@@ -1277,7 +1277,8 @@ def api_prompt_preview(project_id: str, sid: str):
 
     if request.args.get("kind") == "video":
         frame_info = load_sb_manifest(p).get(sid, {})
-        req, label = generator.video_request(p, scene, script, style_info, frame_info, preview=True, style_name=style)
+        req, label = generator.video_request(p, scene, script, style_info, frame_info, preview=True, style_name=style,
+                                             segments=True)
         image = req.get("first_frame") or (req.get("images") or [None])[0]
         sig_path = p / "videos" / ".sigs" / f"{sid}.json"
         used = json.loads(sig_path.read_text(encoding="utf-8")).get("prompt") if sig_path.exists() else None
@@ -1298,7 +1299,7 @@ def api_prompt_preview(project_id: str, sid: str):
         est = registry.estimate(mkey, req.get("duration") or generator.scene_seconds(scene, meta.get("scene_duration", 5)),
                                 (req.get("body") or {}).get("resolution"))
         return jsonify({
-            "kind": "video", "style": style, "mode": label, "prompt": req["prompt"],
+            "kind": "video", "style": style, "mode": label, "prompt": req["prompt"], "segments": req.get("segments"),
             "model": mkey, "model_label": registry.label(mkey), "model_ok": status["ok"],
             "estimate": est,
             "seconds": generator.scene_seconds(scene, meta.get("scene_duration", 5)),
@@ -1308,7 +1309,7 @@ def api_prompt_preview(project_id: str, sid: str):
             "used_prompt": used,
         })
     import continuity
-    req = continuity.storyboard_request(p, scene, style_info, script, load_char_manifest(p))
+    req = continuity.storyboard_request(p, scene, style_info, script, load_char_manifest(p), segments=True)
     ref_images, missing, dropped = req["refs"], req["missing"], req["dropped"]
     warnings = []
     if missing:
@@ -1316,7 +1317,7 @@ def api_prompt_preview(project_id: str, sid: str):
     if dropped:
         warnings.append(f"参考图超过 {generator.MAX_STORYBOARD_REFS} 张，没挂上：{dropped}")
     return jsonify({
-        "kind": "storyboard", "style": style, "prompt": req["prompt"],
+        "kind": "storyboard", "style": style, "prompt": req["prompt"], "segments": req.get("segments"),
         "size": generator.image_size_for(project_aspect(meta)),
         "refs": [{"label": f"{role}·{pathlib.Path(r).stem}", "url": url_of(r)} for r, role in zip(ref_images, req["roles"])],
         "warnings": warnings,

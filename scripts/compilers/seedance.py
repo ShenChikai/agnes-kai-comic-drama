@@ -39,6 +39,8 @@ import re
 import run as R
 import series as S
 
+from .segments import Segs, checked, seg
+
 MAX_REFS = 9  # 一镜最多挂几张参考图（首帧 + 角色/场景/道具卡）：接口上限 30/10（注册表），挂太多指令过载，先收 9 张
 PHASE_SEC = 4  # 把「第0–2秒」式的 2 秒节拍合并成约 4 秒一段的阶段（时间段是预算不是剪辑点）
 VOICE_TOTAL = 30.0  # 2.5 系列：参考音频合计 ≤30 秒、单段 2–30 秒；2.0 系列合计 ≤15 秒（注册表 max_audio_seconds）
@@ -196,7 +198,8 @@ class SeedanceCompiler:
     def assets(self, project_dir, scene: dict, script: dict, frame_info: dict, voice_refs: dict,
                mode: str = "reference", speakers: list | None = None) -> dict:
         """mode=keyframe：只有首帧（role=first_frame，不挂别的，提示词里不写素材说明）；
-        mode=reference：分镜图当 @图片1 并写明作为首帧，再挂角色/场景/道具卡和参考音。"""
+        mode=reference：分镜图当 @图片1 并写明作为首帧，再挂角色/场景/道具卡和参考音。
+        notes 是 [(素材说明句, 来源说明)]（第三轮任务 1：片段要知道每句说的是哪份素材）。"""
         names = {c["id"]: c.get("name", c["id"]) for c in script.get("characters", [])}
         images, notes = [], []
         P = self.spec.get("ref_prefix", "@")  # 2.5 写「@图片1」，2.0 写「图片1」（注册表 ref_prefix）
@@ -209,86 +212,137 @@ class SeedanceCompiler:
         cap = min(MAX_REFS, self.spec["max_images"])
         if frame:
             images.append(("首帧", frame))
-            notes.append(f"{P}图片{len(images)} 作为首帧：第 0 秒的画面就是它，人物站位、朝向、景别都从这一帧开始。")
+            notes.append((f"{P}图片{len(images)} 作为首帧：第 0 秒的画面就是它，人物站位、朝向、景别都从这一帧开始。",
+                          f"素材说明·{P}图片{len(images)} 首帧（分镜图）"))
         cm = R.load_char_manifest_from(project_dir)
         for cid in scene.get("characters", []):
             img = R.pick_storyboard_ref((cm.get(cid) or {}).get("images", []))
             if img and len(images) < cap:
                 images.append((names.get(cid, cid), img))
-                notes.append(f"{P}图片{len(images)} 用于{names.get(cid, cid)}的长相、发型和服装，不采用图片里的背景、姿势和构图。")
+                notes.append((f"{P}图片{len(images)} 用于{names.get(cid, cid)}的长相、发型和服装，不采用图片里的背景、姿势和构图。",
+                              f"素材说明·{P}图片{len(images)} 角色卡 {cid}"))
         sid = scene.get("scene_ref")
         if sid:
             imgs = [i for i in (R.load_scene_manifest(project_dir).get(sid) or {}).get("images", []) if pathlib.Path(i).exists()]
             if imgs and len(images) < cap:
                 images.append(("场景", imgs[0]))
-                notes.append(f"{P}图片{len(images)} 只用来确定这个场景的布局和陈设，光线按文字。")
+                notes.append((f"{P}图片{len(images)} 只用来确定这个场景的布局和陈设，光线按文字。",
+                              f"素材说明·{P}图片{len(images)} 场景卡 {sid}"))
         im = R.load_item_manifest(project_dir)
         for iid in (scene.get("ref_items") if "ref_items" in scene else scene.get("items")) or []:
             imgs = [i for i in (im.get(iid) or {}).get("images", []) if pathlib.Path(i).exists()]
             if imgs and len(images) < cap:
                 nm = (im.get(iid) or {}).get("name", iid)
                 images.append((nm, imgs[0]))
-                notes.append(f"{P}图片{len(images)} 只用于{nm}的形状、材质和辨认标记，大小和位置按文字。")
+                notes.append((f"{P}图片{len(images)} 只用于{nm}的形状、材质和辨认标记，大小和位置按文字。",
+                              f"素材说明·{P}图片{len(images)} 道具卡 {iid}"))
         if speakers is None:
             speakers = [c for c in R.scene_speakers(scene) if c in voice_refs and c != "N"]
         audios, audio_of = [], {}
         for c in speakers[:self.spec["max_audios"]]:
             audios.append(voice_refs[c])
             audio_of[c] = len(audios)
-            notes.append(f"{P}音频{len(audios)} 是{names.get(c, c)}的嗓音，只参考音色和腔调，不要把参考音频里的台词、音效和背景声放进视频。")
+            notes.append((f"{P}音频{len(audios)} 是{names.get(c, c)}的嗓音，只参考音色和腔调，不要把参考音频里的台词、音效和背景声放进视频。",
+                          f"素材说明·{P}音频{len(audios)} 参考音 {c}"))
         return {"images": images, "audios": audios, "audio_of": audio_of, "notes": notes, "names": names}
 
-    def video_prompt(self, scene: dict, style_info: dict, names: dict, audio_of: dict, notes: list[str],
-                     style_name: str = "") -> tuple[str, list[str]]:
-        """返回 (提示词, 编译提醒)。"""
+    def video_segments(self, scene: dict, style_info: dict, names: dict, audio_of: dict, notes: list,
+                       style_name: str = "") -> tuple[Segs, list[str]]:
+        """返回 (片段, 编译提醒)。片段拼起来就是提示词；提醒同时挂在对应片段的 warnings 上（第三轮任务 1）。
+        notes：assets() 给的 [(素材说明句, 来源说明)]，也接受纯字符串。"""
         warn = []
+        P = self.spec.get("ref_prefix", "@")
         sec = int(R.scene_seconds(scene))
         cam, extra = one_camera(scene.get("camera", ""))
-        if extra:
-            warn.append(f"camera 里有多种运镜，只留了第一种（去掉：{'、'.join(extra)}）")
+        out = Segs()
+        for n in notes:
+            txt, ref = (n, "素材说明") if isinstance(n, str) else n
+            out.add(txt, "model", ref)
         on = list(scene.get("characters", [])) + list(scene.get("extras") or [])
         who = "、".join(names.get(c, c) for c in on) or "无人"
-        head = [f"{sec} 秒单镜头。场景：{scene.get('location', '')}，{scene.get('time', '')}。画面里：{who}。"
-                + (f"镜头：{cam}，全程只用这一种运镜，不切镜。" if cam else "")]
+        out.add(f"{sec}", "field", "seconds").glue(" 秒单镜头。场景：").add(scene.get("location", ""), "field", "location")
+        out.glue("，").add(scene.get("time", ""), "field", "time").glue("。画面里：").add(who, "field", "characters").glue("。")
+        if cam:
+            cw = []
+            if extra:
+                cw = [f"camera 里有多种运镜，只留了第一种（去掉：{'、'.join(extra)}）"]
+                warn += cw
+            out.glue("镜头：").add(cam, "field", "camera", warnings=cw).add("，全程只用这一种运镜，不切镜。", "model", "一镜一种运镜")
+        elif extra:  # 不会发生（有多余运镜就一定有第一种），留着防止提醒丢失
+            warn.append(f"camera 里有多种运镜，只留了第一种（去掉：{'、'.join(extra)}）")
         if (scene.get("expression") or "").strip():
-            head.append(f"表情：{scene['expression'].strip()}。")
+            out.glue("表情：").add(scene["expression"].strip(), "field", "expression").glue("。")
         ph = phases(scene.get("motion") or scene.get("action", ""), sec)
-        body = [f"{_sec(a)}–{_sec(b)} 秒：{t.rstrip('。；;')}。" for a, b, t in ph if t]
+        mfield = "motion" if scene.get("motion") else "action"
+        body = [(a, b, t) for a, b, t in ph if t]
+        first_body = len(out.items)
+        for a, b, t in body:
+            out.glue(f"{_sec(a)}–{_sec(b)} 秒：").add(t.rstrip("。；;"), "field", f"{mfield}（{_sec(a)}–{_sec(b)} 秒）").glue("。")
         # 台词：按顺序，说话人 + 语气 + 引号里的话；OS 写画外音；旁白剪辑时叠，不进视频
-        lines = [l for l in R._scene_lines(scene) if l.get("character") != "N"]
-        speech = []
-        for l in lines:
+        speech = Segs()
+        n_speech = 0
+        for i, l in enumerate(R._scene_lines(scene)):
+            if l.get("character") == "N":
+                continue
             c = l.get("character", "")
             nm = names.get(c, c)
             emo = (l.get("emotion") or l.get("intent") or "").strip()
-            voice = f"，音色参考 {self.spec.get('ref_prefix', '@')}音频{audio_of[c]}" if c in audio_of else ""
+            one = Segs()
             if l.get("type") == "os":
-                speech.append(f"画外是{nm}的内心独白（{nm}不张嘴{('，' + emo) if emo else ''}）：“{l['text']}”{voice}")
+                one.add(f"画外是{nm}的内心独白（{nm}不张嘴", "model", "画外音写法（OS 不张嘴）")
+                if emo:
+                    one.glue("，").add(emo, "field", f"lines[{i}].emotion")
+                one.glue("）：“")
             elif c not in on:
-                speech.append(f"画外传来{nm}的声音（{nm}不在画面里，画面里的人不张嘴{('，' + emo) if emo else ''}）：“{l['text']}”{voice}")
+                one.add(f"画外传来{nm}的声音（{nm}不在画面里，画面里的人不张嘴", "model", "画外音写法（不在画面）")
+                if emo:
+                    one.glue("，").add(emo, "field", f"lines[{i}].emotion")
+                one.glue("）：“")
             else:
-                speech.append(f"{nm}{('（' + emo + '）') if emo else ''}说：“{l['text']}”{voice}")
-        sound = []
-        if speech:
-            sound.append("台词按顺序：" + "；".join(speech) + "。")
-            if len(speech) > 2:
-                warn.append(f"这一镜有 {len(speech)} 句台词：Seedance 建议每镜一两句短句，长独白口型容易对不上（外部参考 C8，待验证）")
+                one.glue(nm)
+                if emo:
+                    one.glue("（").add(emo, "field", f"lines[{i}].emotion").glue("）")
+                one.glue("说：“")
+            one.add(l["text"], "field", f"lines[{i}]").glue("”")
+            if c in audio_of:
+                one.add(f"，音色参考 {P}音频{audio_of[c]}", "model", f"素材引用·{P}音频{audio_of[c]}")
+            speech.items += ([{"text": "；", "source": "glue", "ref": ""}] if n_speech else []) + one.items
+            n_speech += 1
+        if n_speech:
+            sw = []
+            if n_speech > 2:
+                sw = [f"这一镜有 {n_speech} 句台词：Seedance 建议每镜一两句短句，长独白口型容易对不上（外部参考 C8，待验证）"]
+                warn += sw
+            out.add("台词按顺序：", "glue", "", warnings=sw).extend(speech).glue("。")
         if scene.get("silence"):
-            sound.append(f"其中有 {_sec(float(scene['silence']))} 秒没有人声，只有动作里写的音效。")
+            out.glue("其中有 ").add(_sec(float(scene["silence"])), "field", "silence").glue(" 秒没有人声，只有动作里写的音效。")
         style = style_name or ""
-        tail = [f"画风：{style}，和首帧一致。" if style else "画风和首帧一致。",
-                "真实速度。无配乐，无字幕，画面里没有任何文字。"]
-        prompt = "".join(notes) + "".join(head) + "".join(body) + "".join(sound) + "".join(tail)
-        n_ins = len(body) + len(speech) + len(notes)
+        if style:
+            out.glue("画风：").add(style, "style", f"{style}·预设名").glue("，和首帧一致。")
+        else:
+            out.glue("画风和首帧一致。")
+        out.add("真实速度。无配乐，无字幕，画面里没有任何文字。", "model", "固定尾巴·真实速度、无配乐、无字幕")
+        n_ins = len(body) + n_speech + len(notes)
         if n_ins > 12:
-            warn.append(f"指令 {n_ins} 条（素材说明 + 阶段 + 台词），Seedance 指南说超过 8 条只命中一半，考虑拆镜（外部参考 C9，待验证）")
-        return prompt, warn
+            msg = f"指令 {n_ins} 条（素材说明 + 阶段 + 台词），Seedance 指南说超过 8 条只命中一半，考虑拆镜（外部参考 C9，待验证）"
+            warn.append(msg)
+            tgt = out.items[first_body + 1] if body and len(out.items) > first_body + 1 else (out.items[0] if out.items else None)
+            if tgt is not None:
+                tgt.setdefault("warnings", []).append(msg)
+        return out, warn
+
+    def video_prompt(self, scene: dict, style_info: dict, names: dict, audio_of: dict, notes: list,
+                     style_name: str = "") -> tuple[str, list[str]]:
+        """返回 (提示词, 编译提醒)。"""
+        s, warn = self.video_segments(scene, style_info, names, audio_of, notes, style_name)
+        return s.text(), warn
 
     def video_request(self, project_dir, scene, script, style_info, frame_info, voice_refs=None, preview=False,
-                      style_name=None):
+                      style_name=None, segments=False):
         """→ (请求, 日志说明)。请求里：prompt、body（发给接口的请求体；preview 时素材写文件名，不编码）、model（模型 ID，
         进过期指纹）、mode、duration、ratio、audios（参考音文件名，进指纹）、preview_refs（网页逐张显示用途）、warnings。
-        出片：SeedanceClient.generate_video_full(out_path, **请求) 只用 body。"""
+        出片：SeedanceClient.generate_video_full(out_path, **请求) 只用 body。
+        segments=True 时请求里另带 segments（带来源的片段，第三轮任务 1），只给网页和出片记录用。"""
         if voice_refs is None:
             voice_refs = R.project_voice_refs(project_dir)
         mode, speakers = R.resolve_video_mode(scene, voice_refs)  # 和 Agnes 同一个判断：有说话的角色带参考音 → reference
@@ -296,7 +350,8 @@ class SeedanceCompiler:
         # 中文提示词不夹英文：画风只写预设的中文名，不带英文技术词（外部参考 C12）
         # 画风名显式传进来（第二轮任务 1.4）；没传按项目配置读，不再拿 style_info 对象去反查
         style_name = R.style_key(style_name or R.project_style(project_dir))
-        prompt, warn = self.video_prompt(scene, style_info, a["names"], a["audio_of"], a["notes"], style_name)
+        segs, warn = self.video_segments(scene, style_info, a["names"], a["audio_of"], a["notes"], style_name)
+        prompt = segs.text()
         if len(prompt) > PROMPT_MAX:
             warn.append(f"提示词 {len(prompt)} 字，官方建议不超过 {PROMPT_MAX} 字（太长模型会只抓重点、漏细节）")
         lo, hi = self.seconds_range
@@ -338,6 +393,8 @@ class SeedanceCompiler:
                "audios": [pathlib.Path(x).name for x in a["audios"]],
                "preview_refs": [{"label": f"{self.spec.get('ref_prefix', '@')}图片{i}·{r}", "path": str(pth)} for i, (r, pth) in enumerate(a["images"], 1)],
                "warnings": warn}
+        if segments:
+            req["segments"] = checked(prompt, segs, "视频提示词")
         return req, label + (f"；⚠️ {'；'.join(warn)}" if warn else "")
 
     # ---- 生成单元：同场景连续正反打合成一个多镜头请求（数据结构 + 开关，见 units.py） ----

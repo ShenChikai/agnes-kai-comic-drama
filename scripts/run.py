@@ -1173,13 +1173,15 @@ def reference_prompt_prefix(names: list) -> str:
 
 def video_request(project_dir: pathlib.Path, scene: dict, script: dict, style_info: dict,
                   frame_info: dict, voice_refs: dict | None = None, preview: bool = False,
-                  style_name: str | None = None) -> tuple[dict, str]:
+                  style_name: str | None = None, segments: bool = False) -> tuple[dict, str]:
     """组装一镜视频请求（批量、单镜接口和网页提示词预览共用）：按这一镜的视频模型选 compiler（scripts/compilers/，任务阶段 5）。
     style_name：画风名（Seedance 提示词里写中文画风名用）；不传就按项目配置读（project_style），不靠 style_info 反查。
+    segments：请求里另带 segments（带来源的片段，第三轮任务 1），只给网页和出片记录，不发给接口、不进指纹。
     返回 (请求参数, 日志说明)。"""
     import compilers
     return compilers.for_scene(project_dir, scene).video_request(project_dir, scene, script, style_info, frame_info,
-                                                                  voice_refs, preview, style_name=style_name)
+                                                                  voice_refs, preview, style_name=style_name,
+                                                                  segments=segments)
 
 
 def strip_material_notes(text: str) -> str:
