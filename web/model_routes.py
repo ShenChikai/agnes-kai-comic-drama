@@ -333,6 +333,8 @@ def register(app, ctx: dict):
         if "### S" not in text:
             return jsonify({"error": "没认出镜头稿（要有「### S01」这样的镜头）"}), 400
         try:
+            import drafts as DR  # AI 原始输出原样留一份（第三轮任务 5）
+            DR.save_raw(d, ep, text, "粘贴·变体重写", f"v:{V.variant_name(key, 'rewrite')}")
             return jsonify({"ok": True, **V.save(d, ep, key, text)})
         except ValueError as ex:
             return jsonify({"error": str(ex)}), 400
