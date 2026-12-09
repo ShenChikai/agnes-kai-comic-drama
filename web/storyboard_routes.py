@@ -121,6 +121,10 @@ def register(app, ctx: dict):
         def batch(kind):
             return any(f"_{kind}_all_" in j for j in running) or any(j.endswith("_batch") for j in running)
 
+        import evaluations as E
+        import takes as T
+        tk = T.summary(p, [s["id"] for s in script.get("scenes", [])])  # 视频版本数（第三轮任务 2）
+        ev = E.summary(p, {k: v["current"] for k, v in tk.items() if v.get("current")})  # 评价摘要（第三轮任务 4）
         rows = []
         for s in script.get("scenes", []):
             sid = s["id"]
@@ -154,6 +158,7 @@ def register(app, ctx: dict):
                 "storyboard": state("sb", has_sb, st["storyboard"], st["soft"]["storyboard"], ent.get("error", "")),
                 "video": state("vid", has_vid, st["video"], st["soft"]["video"]),
                 "thumb": f"/api/project-files/{pid}/storyboard/{sid}.png?v={int((p / 'storyboard' / f'{sid}.png').stat().st_mtime)}" if has_sb else "",
+                "takes": (tk.get(sid) or {}).get("n", 0), "eval": ev.get(sid, {}),
             })
         return jsonify({"rows": rows, "episode_reasons": whole, "series": meta.get("series"), "episode": meta.get("episode"),
                         "title": meta.get("theme", pid)})

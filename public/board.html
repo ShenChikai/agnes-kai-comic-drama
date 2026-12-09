@@ -51,6 +51,9 @@ async function api(path, opts = {}) {
   return j;
 }
 const chip = x => `<span class="st s-${esc(x.state)}">${esc(x.state)}</span>${x.reason ? `<div class="why">${esc(x.reason)}</div>` : ''}`;
+// 评价摘要（第三轮任务 4）：当前版本评了没有、有没有差评；详细评价在追溯视图里记
+const evTag = e => !e ? '' : `<div class="why" title="评价 ${e.n} 条，其中有差评 ${e.bad} 条（在追溯视图里看和改）">${
+  e.current === '有差评' ? '<span style="color:#e5534b">● 当前版本有差评</span>' : e.current === '已评' ? '<span style="color:#3fb950">● 当前版本已评</span>' : `已评 ${e.n} 个版本`}${e.bad && e.current !== '有差评' ? `，${e.bad} 个有差评` : ''}</div>`;
 async function load() {
   if (!PID) { $('t').innerHTML = '<tr><td>地址里要带 ?project=项目ID</td></tr>'; return; }
   $('back').href = '/?project=' + encodeURIComponent(PID);
@@ -66,8 +69,8 @@ async function load() {
       <td>${r.thumb ? `<img class="th" src="${r.thumb}">` : ''}</td>
       <td class="cell" onclick="toScript()">${chip(r.script)}</td>
       <td class="cell" onclick="grid('${r.id}')">${chip(r.grid)}</td>
-      <td class="cell" onclick="redo('${r.id}','storyboard')">${chip(r.storyboard)}</td>
-      <td class="cell" onclick="redo('${r.id}','videos')">${chip(r.video)}</td></tr>`).join('');
+      <td class="cell" onclick="redo('${r.id}','storyboard')">${chip(r.storyboard)}${evTag((r.eval || {}).storyboard)}</td>
+      <td class="cell" onclick="redo('${r.id}','videos')">${chip(r.video)}${r.takes > 1 ? `<div class="why">📼 ${r.takes} 个版本</div>` : ''}${evTag((r.eval || {}).video)}</td></tr>`).join('');
   if (DATA.rows.some(r => r.storyboard.state === '生成中' || r.video.state === '生成中')) setTimeout(load, 5000);
 }
 function toScript() {

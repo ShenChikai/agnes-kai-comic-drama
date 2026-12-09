@@ -68,6 +68,7 @@ details summary{cursor:pointer;font-size:12px;color:var(--mute)}
     <label><input type="checkbox" id="f-stale" onchange="applyFilter()"> 只看过期的镜</label>
     <label>角色 <select id="f-char" onchange="applyFilter()"><option value="">全部</option></select></label>
     <label>模型 <select id="f-model" onchange="applyFilter()"><option value="">全部</option></select></label>
+    <label>评价 <select id="f-eval" onchange="applyFilter()"><option value="">全部</option><option value="none">当前视频没评</option><option value="bad">有差评</option></select></label>
     <span style="width:16px"></span>
     <label title="同一镜按另一个模型编译一份视频提示词，并排显示（不出片）">模型对照 <select id="c-model" onchange="load()"><option value="">不对照</option></select></label>
     <label title="出片时实际用的视频提示词（当前版本）和现在会发出去的逐片段对比：红框 = 这段变了，虚线框 = 新加的"><input type="checkbox" id="c-old" onchange="render()"> 新旧对照</label>
@@ -106,7 +107,12 @@ async function load() {
   const j = D.jump || {};
   $('links').innerHTML = `<a class="btn-secondary btn-small" href="/?project=${encodeURIComponent(PID)}">← 项目页</a>
     <a class="btn-secondary btn-small" href="/board.html?project=${encodeURIComponent(PID)}">📋 镜头板</a>
-    ${j.series ? `<a class="btn-secondary btn-small" href="${editLink()}">📝 剧集页（第 ${j.episode} 集${j.variant ? ' · 变体 ' + esc(j.variant) : ''}）</a>` : ''}`;
+    ${j.series ? `<a class="btn-secondary btn-small" href="${editLink()}">📝 剧集页（第 ${j.episode} 集${j.variant ? ' · 变体 ' + esc(j.variant) : ''}）</a>` : ''}
+    <span class="muted">导出评价：</span>
+    <a class="btn-secondary btn-small" href="/api/projects/${encodeURIComponent(PID)}/evaluations/export?format=csv" title="本集，给人看（Excel 能直接打开）">本集 CSV</a>
+    <a class="btn-secondary btn-small" href="/api/projects/${encodeURIComponent(PID)}/evaluations/export?format=json" title="本集，给 Claude 下一轮读（带提示词片段）">本集 JSON</a>
+    ${j.series ? `<a class="btn-secondary btn-small" href="/api/series/${encodeURIComponent(j.series)}/evaluations/export?format=csv">整部剧 CSV</a>
+      <a class="btn-secondary btn-small" href="/api/series/${encodeURIComponent(j.series)}/evaluations/export?format=json">整部剧 JSON</a>` : ''}`;
   const L = D.legend.labels;
   $('legend').innerHTML = ['field', 'char', 'item', 'scene', 'style', 'model', 'glue'].map(k => `<span class="s-${k}">${esc(L[k])}</span>`).join('')
     + '<span class="muted">占比条：</span>' + GROUP_ORDER.map(g => `<span class="g-${g}" style="color:#fff">${g}</span>`).join('');
@@ -219,7 +225,55 @@ function takesHtml(r) {
     + `<div class="bar"><button class="btn-secondary btn-small" ${pick.length === 2 ? '' : 'disabled'} onclick="openCmp('${r.id}')">并排对照</button>
        ${list.length ? `<button class="btn-secondary btn-small" onclick="Takes.open(PID,'${r.id}',()=>load())">管理版本</button>` : ''}</div>`;
 }
-function evalHtml(r) { return `<h4>评价</h4><div class="muted">（评价栏见任务 4）</div>`; }
+// ---- 评价栏（第三轮任务 4）：视频按版本评、分镜按当前这张图评；存项目 evaluations.json，不写 script.json 和镜头稿 ----
+let EVSEL = {};
+function evChip(rec) {
+  if (!rec || !(Object.keys(rec.items || {}).length || rec.note || rec.usable)) return '<span class="st gray">未评</span>';
+  const bad = Object.values(rec.items || {}).includes('差') || rec.usable === '不能用';
+  return bad ? '<span class="st red">有差评</span>' : '<span class="st blue">已评</span>';
+}
+function evSelects(prefix, items, rec) {
+  const G = D.eval_defs.grades;
+  return items.map(([k, label]) => `<div class="fld" style="display:flex;gap:4px;align-items:center"><span style="flex:1">${esc(label)}</span>
+    <select id="${prefix}-${k}" style="font-size:12px">${['', ...G].map(g => `<option ${((rec.items || {})[k] || '') === g ? 'selected' : ''} value="${g}">${g || '—'}</option>`).join('')}</select></div>`).join('');
+}
+function evalHtml(r) {
+  const takes = r.takes.list.filter(t => !t.discarded);
+  const tid = EVSEL[r.id] || r.takes.current || (takes[takes.length - 1] || {}).id;
+  const vrec = (r.eval.video || {})[tid] || {};
+  const sbv = r.eval.sb_version, srec = sbv ? ((r.eval.storyboard || {})[sbv] || {}) : {};
+  const U = D.eval_defs.usable;
+  const v = tid ? `<div><b>视频</b> ${evChip(vrec)}
+      <select style="font-size:12px;max-width:100%" onchange="EVSEL['${r.id}']=this.value;document.getElementById('ev-${r.id}').innerHTML=evalHtml(D.rows.find(x=>x.id==='${r.id}'))">
+        ${takes.slice().reverse().map(t => `<option value="${esc(t.id)}" ${t.id === tid ? 'selected' : ''}>${t.current ? '● ' : ''}${esc(t.model_label || t.model)}·${t.legacy ? '旧' : (t.mode === 'keyframe' ? '首帧' : '参考')}·${esc((t.created_at || '').slice(5, 16))}${(r.eval.video || {})[t.id] ? ' ✓' : ''}</option>`).join('')}
+      </select></div>
+      ${evSelects(`evv-${r.id}`, D.eval_defs.video_items, vrec)}
+      <div class="fld" style="display:flex;gap:4px"><span style="flex:1"><b>整体能不能用</b></span><select id="evv-${r.id}-usable" style="font-size:12px">${['', ...U].map(g => `<option ${(vrec.usable || '') === g ? 'selected' : ''} value="${g}">${g || '—'}</option>`).join('')}</select></div>
+      <textarea id="evv-${r.id}-note" rows="2" style="width:100%;font-size:12px" placeholder="备注（哪里不对、哪一秒）">${esc(vrec.note || '')}</textarea>
+      <button class="btn-secondary btn-small" onclick="saveEval('${r.id}','video','${esc(tid)}')">保存视频评价</button>${vrec.at ? `<span class="muted"> ${esc(vrec.at)}</span>` : ''}`
+    : '<div class="muted">还没有视频版本</div>';
+  const s = sbv ? `<div style="margin-top:8px"><b>分镜图</b> ${evChip(srec)}</div>${evSelects(`evs-${r.id}`, D.eval_defs.storyboard_items, srec)}
+      <textarea id="evs-${r.id}-note" rows="2" style="width:100%;font-size:12px" placeholder="备注">${esc(srec.note || '')}</textarea>
+      <button class="btn-secondary btn-small" onclick="saveEval('${r.id}','storyboard','${esc(sbv)}')">保存分镜评价</button>${srec.at ? `<span class="muted"> ${esc(srec.at)}</span>` : ''}`
+    : '<div class="muted" style="margin-top:8px">还没有分镜图</div>';
+  return `<h4>评价</h4>${v}${s}`;
+}
+async function saveEval(sid, kind, ver) {
+  const r = D.rows.find(x => x.id === sid);
+  const pre = kind === 'video' ? `evv-${sid}` : `evs-${sid}`;
+  const defs = kind === 'video' ? D.eval_defs.video_items : D.eval_defs.storyboard_items;
+  const body = { items: {}, note: $(`${pre}-note`).value };
+  defs.forEach(([k]) => { const v = $(`${pre}-${k}`).value; if (v) body.items[k] = v; });
+  if (kind === 'video') body.usable = $(`${pre}-usable`).value; else body.version = ver;
+  const url = kind === 'video' ? `/api/projects/${encodeURIComponent(PID)}/evaluations/video/${sid}/${encodeURIComponent(ver)}`
+                               : `/api/projects/${encodeURIComponent(PID)}/evaluations/storyboard/${sid}`;
+  try {
+    const res = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await res.json(); if (!res.ok) throw new Error(j.error || res.statusText);
+    r.eval[kind][ver] = j.eval;
+    $(`ev-${sid}`).innerHTML = evalHtml(r);
+  } catch (e) { alert('保存失败：' + e.message); }
+}
 function render() {
   if (!D) return;
   $('rows').innerHTML = D.rows.map(r => `<div class="row" data-sid="${r.id}">
@@ -229,11 +283,14 @@ function render() {
 }
 function applyFilter() {
   if (!D) return;
-  const fl = $('f-lint').checked, fs = $('f-stale').checked, fc = $('f-char').value, fm = $('f-model').value;
+  const fl = $('f-lint').checked, fs = $('f-stale').checked, fc = $('f-char').value, fm = $('f-model').value, fe = $('f-eval').value;
+  const isBad = x => Object.values(x.items || {}).includes('差') || x.usable === '不能用';
+  const evOk = r => !fe || (fe === 'none' ? !(r.takes.current && r.eval.video[r.takes.current])
+    : Object.values(r.eval.video).some(isBad) || Object.values(r.eval.storyboard).some(isBad));
   let n = 0;
   D.rows.forEach(r => {
     const show = (!fl || r.lint.length) && (!fs || r.storyboard.stale || r.storyboard.soft || r.video.stale || r.video.soft)
-      && (!fc || r.on_screen.includes(fc)) && (!fm || r.video.model_label === fm);
+      && (!fc || r.on_screen.includes(fc)) && (!fm || r.video.model_label === fm) && evOk(r);
     const el = document.querySelector(`.row[data-sid="${r.id}"]`); if (el) el.classList.toggle('hide', !show);
     n += show ? 1 : 0;
   });
