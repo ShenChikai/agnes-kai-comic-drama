@@ -2888,12 +2888,17 @@ def api_auto_run(project_id: str):
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import series_routes  # noqa: E402
 
-series_routes.register(app, {"SKILL_DIR": SKILL_DIR, "PUBLIC_DIR": PUBLIC_DIR, "jobs": jobs,
+SERIES_CTX = series_routes.register(app, {"SKILL_DIR": SKILL_DIR, "PUBLIC_DIR": PUBLIC_DIR, "jobs": jobs,
                              "start_job_thread": start_job_thread,
                              # 系列页「批量分镜 / 批量视频」：逐集调用和项目页同一套生成逻辑
                              "validate_project": validate_project, "load_script": load_script,
                              "reset_step": reset_step, "project_busy": project_busy,
                              "run_storyboard_all": run_storyboard_all, "run_videos_all": run_videos_all})
+
+# 写稿对比：原始输出、写法稿、对比报告，接口在 web/draft_routes.py（第三轮任务 5）
+import draft_routes  # noqa: E402
+
+draft_routes.register(app, {"series_dir": SERIES_CTX["series_dir"]})
 
 # 视频模型切换（下拉框）、出片估价：接口在 web/model_routes.py（第二轮任务 2）
 import model_routes  # noqa: E402

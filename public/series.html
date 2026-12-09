@@ -608,16 +608,18 @@ async function renderEpisode() {
         ${ctxBox()}
         <div id="ex-edit" class="${e.expansion ? 'hidden' : ''}"><textarea id="ex-text" class="huge" placeholder="把 AI 写的镜头稿粘贴到这里">${esc(e.expansion)}</textarea>
           <div class="row" style="margin-top:8px"><button class="btn-primary" onclick="saveExpansion('replace')">保存并检查（整份替换）</button>
-            <button class="btn-secondary" onclick="saveExpansion('merge')">按镜号合并（分段写时用）</button></div></div>
+            <button class="btn-secondary" onclick="saveExpansion('merge')">按镜号合并（分段写时用）</button><label class="muted" title="勾上：保存前把粘贴的原文另存一份到 episodes/_raw/（写稿对比用来算你后来手改了多少）。只是手改稿子时不要勾"><input type="checkbox" id="ex-raw" ${e.expansion ? '' : 'checked'}> 这次粘贴的是 AI 原文</label></div></div>
         ${L ? `<div style="margin-top:10px"><div class="muted" style="margin-bottom:4px">${esc(L.stats || '')}</div>${report(L)}</div>` : ''}
         ${shotsTable(e)}
       </div>
       ${layerCard(e)}
       ${convertCard(e, '②')}
+      ${draftCard()}
       ${e.expansion ? `<div class="card step" id="variant-card"><div class="card-title">🔀 换模型变体（A/B，可选）</div><div class="muted">加载中…</div></div>` : ''}
     </div></div>`;
   $('app').innerHTML = h;
   if (e.expansion) loadVariant();
+  loadDrafts();
   if (Q.get('shot') && !JUMPED) { JUMPED = true; jumpToShot(Q.get('shot'), Q.get('v')); }
   if (e.gen_job) api('/api/jobs/' + e.gen_job).then(j => { if (j && (j.status === 'running' || j.status === 'pending')) watchLayer(e.gen_job); }).catch(() => {});
 }
@@ -780,14 +782,119 @@ function renderAnthEpisode() {
         ${ctxBox()}
         <div id="gen-log"></div>
         <div id="ex-edit" class="${e.expansion ? 'hidden' : ''}"><textarea id="ex-text" class="huge" placeholder="把 AI 写的镜头稿粘贴到这里">${esc(e.expansion)}</textarea>
-          <div class="row" style="margin-top:8px"><button class="btn-primary" onclick="saveExpansion('replace')">保存并检查</button></div></div>
+          <div class="row" style="margin-top:8px"><button class="btn-primary" onclick="saveExpansion('replace')">保存并检查</button><label class="muted" title="勾上：保存前把粘贴的原文另存一份到 episodes/_raw/（写稿对比用来算你后来手改了多少）。只是手改稿子时不要勾"><input type="checkbox" id="ex-raw" ${e.expansion ? '' : 'checked'}> 这次粘贴的是 AI 原文</label></div></div>
         ${L ? `<div style="margin-top:10px"><div class="muted" style="margin-bottom:4px">${esc(L.stats || '')}</div>${report(L)}</div>` : ''}
         ${shotsTable(e)}
       </div>
       ${convertCard(e, '②')}
+      ${draftCard()}
     </div></div>`;
+  setTimeout(loadDrafts, 0);
   // 刷新页面时如果一键生成还在跑，接着显示进度
   if (e.gen_job) api('/api/jobs/' + e.gen_job).then(j => { if (j && (j.status === 'running' || j.status === 'pending')) watchDraft(e.gen_job); }).catch(() => {});
+}
+// ===================== 写稿对比（第三轮任务 5）：同一集两种写法的客观差异，只摆数字不下结论 =====================
+function draftCard() {
+  return `<div class="card step" id="draft-card"><div class="card-title">📊 写稿对比（可选）</div><div class="muted">加载中…</div></div>`;
+}
+let DRAFTS = null;
+const DAPI = () => `/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/drafts`;
+async function loadDrafts() {
+  const el = $('draft-card'); if (!el) return;
+  try { DRAFTS = await api(DAPI()); } catch (e) { el.querySelector('.muted').textContent = '❌ ' + e.message; return; }
+  const opts = sel => DRAFTS.drafts.map(x => `<option value="${esc(x.key)}" ${x.key === sel ? 'selected' : ''}>${esc(x.label)}</option>`).join('');
+  const ws = DRAFTS.drafts.filter(x => x.kind !== '原始输出');
+  el.innerHTML = `<div class="card-title">📊 写稿对比（可选）</div>
+    <div class="muted" style="margin-bottom:8px">比较同一集的两种写法（比如整本圣经一步写 vs 裁剪圣经分层写）。每次粘贴 AI 原文或一键生成，原文都会先存一份到 episodes/_raw/（共 ${DRAFTS.raws.length} 份），之后你手改定稿就能算出改了多少。
+      另一种写法存成<b>写法稿</b>（ep${String(EP).padStart(2, '0')}.v-名字.md），不覆盖正式稿。报告只给数字，主观好坏写在下面的备注里。</div>
+    <div class="row" style="margin-bottom:6px"><span class="muted">另存写法稿：</span>
+      <select id="dr-src" style="max-width:360px"><option value="正式稿">正式稿</option>${DRAFTS.drafts.filter(x => x.kind === '原始输出').map(x => `<option value="${esc(x.key)}">${esc(x.label)}</option>`).join('')}</select>
+      <span class="muted">存成</span><input id="dr-name" style="width:110px" placeholder="full / layered">
+      <button class="btn-secondary" onclick="copyDraft()">另存</button></div>
+    <details style="margin-bottom:8px"><summary class="muted">粘贴一份写法稿（网页 AI 用另一种方式写的）</summary>
+      <div class="row" style="margin:6px 0"><span class="muted">名字</span><input id="dr-pname" style="width:110px" placeholder="full / layered"></div>
+      <textarea id="dr-text" class="big" placeholder="把 AI 的原文粘贴到这里（原文会先存一份）"></textarea>
+      <div class="row" style="margin-top:6px"><button class="btn-secondary" onclick="pasteDraft()">保存写法稿并检查</button><span class="muted" id="dr-msg"></span></div></details>
+    <div class="row" style="margin-bottom:6px"><span class="muted">A</span><select id="dr-a" style="max-width:340px">${opts(ws[0] && ws[0].key)}</select>
+      <span class="muted">B</span><select id="dr-b" style="max-width:340px">${opts(ws[1] && ws[1].key)}</select>
+      <button class="btn-primary" onclick="compareDrafts()">生成对比</button>
+      <a class="btn-secondary" id="dr-md" href="#" onclick="return drExport('md')">导出 Markdown</a>
+      <a class="btn-secondary" href="#" onclick="return drExport('download')">导出 JSON</a></div>
+    <div id="dr-report"></div>
+    <details><summary class="muted">AI 原始输出 ${DRAFTS.raws.length} 份 · 一键生成记录 ${DRAFTS.runs.length} 次</summary>
+      <table class="t" style="font-size:12px;width:100%"><tr><th>时间</th><th>方式</th><th>哪一步</th><th>存到</th><th>字数</th><th>当时提示词</th><th></th></tr>
+      ${DRAFTS.raws.map(r => `<tr><td>${esc(r.at)}</td><td>${esc(r.method)}</td><td>${esc(r.kind || '')}</td><td>${esc(r.target)}</td><td>${r.chars}</td>
+        <td>${r.prompt && r.prompt.chars ? r.prompt.chars + ' 字' + (r.prompt.mode ? '（' + esc(r.prompt.mode) + '）' : '') : '—'}</td>
+        <td><button class="btn-secondary btn-small" onclick="viewDraft('raw:${esc(r.file)}')">看原文</button></td></tr>`).join('')}</table>
+      ${DRAFTS.runs.map(r => `<div class="muted">${esc(r.started)} ${esc(r.method)}：${r.rounds.map(x => `${esc(x.step || '')}第 ${x.round} 轮后 ${x.errors} 错 ${x.warnings} 警${x.key_issues != null ? '（关键 ' + x.key_issues + '）' : ''}`).join('；')}</div>`).join('')}
+    </details>`;
+}
+async function copyDraft() {
+  const name = $('dr-name').value.trim(); if (!name) return toast('填个名字，如 full、layered');
+  try { const r = await api(DAPI() + '/copy', { method: 'POST', body: { src: $('dr-src').value, name } });
+    toast(`✅ 已存成 v-${name}：${r.lint.errors.length} 错 ${r.lint.warnings.length} 警`); loadDrafts(); } catch (e) { toast('❌ ' + e.message, 4000); }
+}
+async function pasteDraft() {
+  const name = $('dr-pname').value.trim(); if (!name) return toast('填个名字，如 full、layered');
+  $('dr-msg').textContent = '保存中…';
+  try { const r = await api(DAPI() + '/v/' + encodeURIComponent(name), { method: 'PUT', body: { text: $('dr-text').value } });
+    $('dr-msg').textContent = `✅ 已保存 v-${name}：${r.lint.errors.length} 错 ${r.lint.warnings.length} 警`; loadDrafts(); } catch (e) { $('dr-msg').textContent = '❌ ' + e.message; }
+}
+async function viewDraft(key) {
+  try { const r = await api(DAPI() + '/text?key=' + encodeURIComponent(key));
+    const w = window.open('', '_blank'); w.document.write(`<pre style="white-space:pre-wrap;font-size:13px">${esc(r.text)}</pre>`); w.document.title = key; } catch (e) { toast('❌ ' + e.message); }
+}
+function drExport(fmt) {
+  location.href = DAPI() + `/compare?a=${encodeURIComponent($('dr-a').value)}&b=${encodeURIComponent($('dr-b').value)}&format=${fmt}`; return false;
+}
+async function compareDrafts() {
+  const a = $('dr-a').value, b = $('dr-b').value; if (a === b) return toast('A 和 B 选了同一份');
+  $('dr-report').innerHTML = '<div class="muted">对比中…</div>';
+  let r; try { r = await api(DAPI() + `/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`); } catch (e) { $('dr-report').innerHTML = '❌ ' + esc(e.message); return; }
+  const A = r.a, B = r.b, row = (n, x, y) => `<tr><td>${n}</td><td>${x}</td><td>${y}</td></tr>`, j = v => esc((v || []).join('、') || '无');
+  const err = x => x.error ? `<div class="err">解析失败：${esc(x.error)}</div>` : '';
+  let h = `${err(A)}${err(B)}<table class="t" style="font-size:13px;width:100%"><tr><th>项</th><th>A：${esc(a)}</th><th>B：${esc(b)}</th></tr>`;
+  h += row('<b>lint 错误 / 警告</b>', `${A.lint.errors.length} / ${A.lint.warnings.length}`, `${B.lint.errors.length} / ${B.lint.warnings.length}`);
+  const br = x => Object.assign({}, ...(['errors', 'warnings'].map(k => ((x.lint.by_rule || {})[k]) || {})));
+  const rules = [...new Set([...Object.keys(br(A)), ...Object.keys(br(B))])].sort();
+  const cnt = (x, k) => (((x.lint.by_rule || {}).errors || {})[k] || 0) + (((x.lint.by_rule || {}).warnings || {})[k] || 0);
+  rules.forEach(k => h += row(k === '未标规则号' ? '　未标规则号' : '　规则 ' + esc(k), cnt(A, k), cnt(B, k)));
+  if (A.structure && B.structure) {
+    const sa = A.structure, sb = B.structure;
+    h += row('<b>结构</b> 镜数 / 总秒数', `${sa.shots} / ${sa.seconds}`, `${sb.shots} / ${sb.seconds}`);
+    h += row('台词条数 / 字数', `${sa.lines.count} / ${sa.lines.chars}`, `${sb.lines.count} / ${sb.lines.chars}`);
+    h += row('时空切换次数', sa.switches, sb.switches);
+    Object.keys(sa.fields).forEach(f => h += row(`${f} 字数 平均/最少/最多`, `${sa.fields[f].avg} / ${sa.fields[f].min} / ${sa.fields[f].max}`, `${sb.fields[f].avg} / ${sb.fields[f].min} / ${sb.fields[f].max}`));
+    const ca = A.consistency, cb = B.consistency;
+    h += row('<b>设定一致性</b> 临时人物（圣经里没有）', j(ca.extras), j(cb.extras));
+    h += row('圣经对不上的提醒', ca.bible_msgs.length, cb.bible_msgs.length);
+    if (ca.declared || cb.declared) {
+      h += row('梗概声明了但没出场', j(ca.chars_declared_missing), j(cb.chars_declared_missing));
+      h += row('出场了但梗概没声明', j(ca.chars_extra), j(cb.chars_extra));
+      h += row('道具：声明了没用 / 用了没声明', `${j(ca.items_declared_missing)} / ${j(ca.items_extra)}`, `${j(cb.items_declared_missing)} / ${j(cb.items_extra)}`);
+    } else h += row('梗概声明', '这一集梗概没写声明字段，比不了', '');
+  }
+  const fb = x => !x.feedback ? '没有一键生成记录' : esc(x.feedback.method) + '：' + x.feedback.rounds.map(y => `${esc(y.step || '')}第 ${y.round} 轮后 ${y.errors} 错 ${y.warnings} 警${y.key_issues != null ? '（关键 ' + y.key_issues + '）' : ''}`).join('；');
+  h += row('<b>回喂</b>', fb(A), fb(B));
+  const ed = x => !x.edits ? '找不到对应的 AI 原始输出' : `改了 ${x.edits.total_changed} 字（原始 ${x.edits.raw_chars} 字，${Math.round((x.edits.ratio || 0) * 1000) / 10}%）<br>` +
+    Object.entries(x.edits.per_field).slice(0, 5).map(([k, v]) => `${esc(k)} ${v}`).join('、') +
+    `<br><span class="muted">改得最多的镜：${Object.entries(x.edits.per_shot).sort((p, q) => q[1].total - p[1].total).slice(0, 4).map(([k, v]) => `${k} ${v.total}${v.status ? '（' + v.status + '）' : ''}`).join('、')}</span>`;
+  h += row('<b>人工改动量</b>（AI 原文 → 这份）', ed(A), ed(B));
+  const pr = x => !x.prompt ? '没有记录' : `${x.prompt.chars} 字 / ${x.prompt.n_prompts} 次${x.prompt.chars_with_feedback ? `（含回喂 ${x.prompt.chars_with_feedback} 字 / ${x.prompt.n_with_feedback} 次）` : ''}<br>` +
+    Object.entries(x.prompt.piece_stats || {}).map(([k, v]) => `${esc(k)} ${v}（${Math.round(v / (x.prompt.chars || 1) * 100)}%）`).join('、') + `<br><span class="muted">${esc(x.prompt.from || '')}</span>`;
+  h += row('<b>发给 AI 的提示词</b>', pr(A), pr(B));
+  h += '</table>';
+  h += `<details><summary class="muted">只有 A 有的提醒 ${r.lint_only_a.length} 类 · 只有 B 有的 ${r.lint_only_b.length} 类 · 两边都有 ${r.lint_both.length} 类</summary>
+    <div class="muted">A：${r.lint_only_a.map(esc).join('<br>') || '无'}</div><div class="muted" style="margin-top:6px">B：${r.lint_only_b.map(esc).join('<br>') || '无'}</div></details>`;
+  const note = r.note ? (r.note.note || r.note) : '';
+  h += `<div style="margin-top:8px"><div class="muted">备注（你的主观判断，存在 episodes/_raw/，导出报告时带上）</div>
+    <textarea id="dr-note" class="big" style="min-height:70px">${esc(note)}</textarea>
+    <button class="btn-secondary" onclick="saveDrNote()">保存备注</button></div>`;
+  $('dr-report').innerHTML = h;
+}
+async function saveDrNote() {
+  try { await api(DAPI() + '/note', { method: 'PUT', body: { a: $('dr-a').value, b: $('dr-b').value, note: $('dr-note').value } }); toast('✅ 备注已保存'); }
+  catch (e) { toast('❌ ' + e.message); }
 }
 function convertCard(e, num) {
   const pj = e.project, L = e.lint;
@@ -860,7 +967,7 @@ async function copyPrompt(stage) {
 }
 async function saveExpansion(mode) {
   $('ex-msg').textContent = '保存并检查中…';
-  try { const r = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/expansion`, { method: 'PUT', body: { text: $('ex-text').value, mode } });
+  try { const r = await api(`/api/series/${encodeURIComponent(SNAME)}/episodes/${EP}/expansion`, { method: 'PUT', body: { text: $('ex-text').value, mode, raw: !!($('ex-raw') && $('ex-raw').checked) } });
     toast('✅ 已保存并检查' + ((r.context_added || []).length ? `\n🧩 镜头稿用了提示词里没带的圣经条目：${r.context_added.join('、')}，下次复制提示词会自动带上` : ''), 5000); renderEpisode(); } catch (e) { $('ex-msg').textContent = '❌ ' + e.message; }
 }
 async function convertEp() {

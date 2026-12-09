@@ -420,6 +420,8 @@ def register(app, ctx: dict):
             r = PB.build(d, ep, body)
         except PromptError as ex:
             return jsonify({"error": str(ex)}), 400
+        import drafts as DR  # 写稿对比（第三轮任务 5）：记下这次复制的提示词有多大、各层占多少，粘贴回来时挂到原始输出上
+        DR.note_prompt(d, ep, "变体重写" if body.get("variant") else "一步写", r)
         return jsonify(r)
 
     # ---------------- 分层写：骨架 → 按场景填充（scripts/layered.py） ----------------
@@ -437,6 +439,8 @@ def register(app, ctx: dict):
                 r = L.skeleton_prompt(d, ep, body)
         except (PromptError, SystemExit) as ex:
             return jsonify({"error": str(ex)}), 400
+        import drafts as DR
+        DR.note_prompt(d, ep, "分层写·填充" if body.get("layer") == "fill" else "分层写·骨架", r)
         return jsonify(r)
 
     @app.route("/api/series/<name>/episodes/<int:ep>/skeleton", methods=["GET", "PUT"])
@@ -450,6 +454,8 @@ def register(app, ctx: dict):
             text = (request.get_json(force=True, silent=True) or {}).get("text") or ""
             if not text.strip():
                 return jsonify({"error": "内容是空的"}), 400
+            import drafts as DR
+            DR.save_raw(d, ep, text, "粘贴·分层写·骨架", "正式稿")  # AI 原始输出原样留一份（第三轮任务 5）
             L.save(sp, L.extract_markdown(text) if "```" in text else text)
             added = PB.check_missing(d, ep, "粘贴保存·骨架", layer="skeleton")
         return jsonify({"text": sp.read_text(encoding="utf-8") if sp.exists() else "",
@@ -466,6 +472,8 @@ def register(app, ctx: dict):
         if not sp.exists():
             return jsonify({"error": "还没有骨架"}), 400
         text = (request.get_json(force=True, silent=True) or {}).get("text") or ""
+        import drafts as DR
+        DR.save_raw(d, ep, text, "粘贴·分层写·填充", "正式稿")
         text = L.extract_markdown(text) if "```" in text else text
         merged, filled = L.merge(sp.read_text(encoding="utf-8"), text, fp.read_text(encoding="utf-8") if fp.exists() else "")
         if not filled:
@@ -574,7 +582,10 @@ def register(app, ctx: dict):
             def _run_layered():
                 jobs[job_id]["status"] = "running"
                 try:
-                    rep = L.run(S._client(), d, ep, steps, only or None, opts, log=print)
+                    import drafts as DR
+                    rec = DR.RunLog(d, ep, "一键分层写")  # 写稿对比（第三轮任务 5）
+                    rep = L.run(S._client(), d, ep, steps, only or None, opts, log=print, rec=rec)
+                    rec.done(rep)
                     jobs[job_id]["status"] = "done"
                     print("✅ 已保存" + ("，还有错误要手动改" if rep.get("errors") else ""))
                 except BaseException as ex:
@@ -626,12 +637,19 @@ def register(app, ctx: dict):
 
         def _run():
             jobs[job_id]["status"] = "running"
+            import drafts as DR
+            rec = DR.RunLog(d, ep, "一键一步写")  # 写稿对比（第三轮任务 5）：原始输出和每轮剩多少问题
             try:
                 client = S._client()
                 msgs = [{"role": "user", "content": prompt}]
                 print(f"✍️ 正在请 agnes-3.0-flash 写镜头稿（提示词 {len(prompt)} 字）…")
                 reply = client.chat(msgs, max_tokens=32000)
+                try:
+                    rec.raw(reply, "", "初稿", PB.build(d, ep, {}))
+                except Exception:  # noqa: BLE001  记录失败不影响写稿
+                    pass
                 rep = save(extract_markdown(reply))
+                rec.round("", 0, rep, [m for m in rep["warnings"] if any(k in m for k in KEY_WARNINGS)])
                 print(f"📋 初稿：{rep.get('stats', '')}；{len(rep['errors'])} 个错误，{len(rep['warnings'])} 条警告")
                 # 闭环（任务阶段 1 第 4 条）：用了没带进上下文的圣经条目 → 记进 include，带上它们重写一次
                 added = PB.check_missing(d, ep, "一键生成")
@@ -639,6 +657,7 @@ def register(app, ctx: dict):
                     print(f"🧩 镜头稿用了提示词里没带的圣经条目：{'、'.join(added)}；补进上下文重写一次…")
                     msgs = [{"role": "user", "content": build_prompt(d, ep, "draft", {})}]
                     reply = client.chat(msgs, max_tokens=32000)
+                    rec.raw(reply, "", "补圣经后重写", PB.build(d, ep, {}))
                     rep = save(extract_markdown(reply))
                     print(f"📋 重写后：{rep.get('stats', '')}；{len(rep['errors'])} 个错误，{len(rep['warnings'])} 条警告")
                 # 错误和关键警告发回去改，最多两轮。模型写的台词普遍偏少、motion 偏短，要给出每镜的具体字数
@@ -661,8 +680,11 @@ def register(app, ctx: dict):
                         fb.append("【警告，也要改】\n" + "\n".join("- " + m for m in other))
                     msgs += [{"role": "assistant", "content": reply}, {"role": "user", "content": "\n\n".join(fb)}]
                     reply = client.chat(msgs, max_tokens=32000)
+                    rec.raw(reply, "", f"回喂第 {rnd} 轮")
                     rep = save(extract_markdown(reply))
+                    rec.round("", rnd, rep, [m for m in rep["warnings"] if any(k in m for k in KEY_WARNINGS)])
                     print(f"📋 改后：{rep.get('stats', '')}；{len(rep['errors'])} 个错误，{len(rep['warnings'])} 条警告")
+                rec.done(rep)
                 jobs[job_id]["status"] = "done"
                 print("✅ 镜头稿已保存" + ("，还有错误要手动改" if rep["errors"] else ""))
             except BaseException as ex:
@@ -945,6 +967,10 @@ def register(app, ctx: dict):
         text = S.canonicalize(body.get("text") or "").strip()
         if not text:
             return jsonify({"error": "内容是空的"}), 400
+        import drafts as DR  # AI 原始输出原样留一份（第三轮任务 5）；body.raw=false 是人手改稿，不算 AI 输出
+        if body.get("raw", True):
+            DR.save_raw(d, ep, body.get("text") or "", "粘贴·" + ("一步写" if body.get("mode") != "merge" else "一步写（分段合并）"),
+                        "正式稿")
         xp = ep_path(d, ep)
         xp.parent.mkdir(exist_ok=True)
         if body.get("mode") == "merge" and xp.exists():
@@ -977,3 +1003,5 @@ def register(app, ctx: dict):
         except SystemExit as ex:
             return jsonify({"ok": False, "error": str(ex), "log": buf.getvalue()}), 400
         return jsonify({"ok": True, "project": p.name, "log": buf.getvalue()})
+
+    return {"series_dir": series_dir}  # 给别的路由模块用（写稿对比 web/draft_routes.py）

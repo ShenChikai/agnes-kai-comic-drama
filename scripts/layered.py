@@ -409,23 +409,40 @@ def issues_by_group(msgs: list[str], gs: list[dict]) -> dict[int, list[str]]:
 # ============================================================
 
 def run(client, d: pathlib.Path, ep: int, steps=("skeleton", "fill"), only_groups: list[int] | None = None,
-        body: dict | None = None, log=print) -> dict:
-    """steps 里有 skeleton：写骨架 + 回喂两轮；有 fill：按组填充 + 全量检查回喂两轮。返回最后的检查结果。"""
+        body: dict | None = None, log=print, rec=None) -> dict:
+    """steps 里有 skeleton：写骨架 + 回喂两轮；有 fill：按组填充 + 全量检查回喂两轮。返回最后的检查结果。
+    rec：drafts.RunLog（第三轮任务 5），每次回复存原始输出、每轮记剩多少问题；不给就不记。"""
     body = dict(body or {})
     rep = {}
+
+    def keep(text, step, kind, prompt=None):
+        if rec is not None:
+            try:
+                rec.raw(text, step, kind, prompt)
+            except Exception:  # noqa: BLE001  记录失败不影响写稿
+                pass
+
+    def mark(step, n, r, key=None):
+        if rec is not None:
+            rec.round(step, n, r, key)
     if "skeleton" in steps:
-        prompt = skeleton_prompt(d, ep, body)["prompt"]
+        sk = skeleton_prompt(d, ep, body)
+        prompt = sk["prompt"]
         log(f"🦴 写骨架（提示词 {len(prompt)} 字）…")
         msgs = [{"role": "user", "content": prompt}]
         reply = client.chat(msgs, max_tokens=32000)
+        keep(reply, "骨架", "初稿", sk)
         save(skeleton_path(d, ep), extract_markdown(reply))
         rep = lint_skeleton(d, ep)
+        mark("骨架", 0, rep, key_issues(rep, SKELETON_KEY_WARNINGS))
         log(f"📋 骨架：{rep.get('stats', '')}；{len(rep['errors'])} 个错误，{len(rep['warnings'])} 条警告")
         added = PB.check_missing(d, ep, "一键生成·骨架", layer="skeleton")
         if added:
             log(f"🧩 骨架用了提示词里没带的圣经条目：{'、'.join(added)}；补进上下文重写一次…")
-            msgs = [{"role": "user", "content": skeleton_prompt(d, ep, body)["prompt"]}]
+            sk = skeleton_prompt(d, ep, body)
+            msgs = [{"role": "user", "content": sk["prompt"]}]
             reply = client.chat(msgs, max_tokens=32000)
+            keep(reply, "骨架", "补圣经后重写", sk)
             save(skeleton_path(d, ep), extract_markdown(reply))
             rep = lint_skeleton(d, ep)
         prev = None
@@ -437,8 +454,10 @@ def run(client, d: pathlib.Path, ep: int, steps=("skeleton", "fill"), only_group
             msgs += [{"role": "assistant", "content": reply},
                      {"role": "user", "content": feedback(cur, prev, shot_targets(d, ep, "skeleton"), "骨架")}]
             reply = client.chat(msgs, max_tokens=32000)
+            keep(reply, "骨架", f"回喂第 {rnd} 轮")
             save(skeleton_path(d, ep), extract_markdown(reply))
             rep = lint_skeleton(d, ep)
+            mark("骨架", rnd, rep, key_issues(rep, SKELETON_KEY_WARNINGS))
             prev = cur
             log(f"📋 改后：{rep.get('stats', '')}；{len(rep['errors'])} 个错误，{len(rep['warnings'])} 条警告")
         if rep["errors"]:
@@ -453,6 +472,7 @@ def run(client, d: pathlib.Path, ep: int, steps=("skeleton", "fill"), only_group
             p = fill_prompt(d, ep, n, body, fb)
             log(f"🎨 填充第 {n}/{len(gs)} 组 {'、'.join(p['group']['ids'])}（提示词 {p['chars']} 字）…")
             reply = client.chat([{"role": "user", "content": p["prompt"]}], max_tokens=32000)
+            keep(reply, "填充", f"第 {n} 组" + ("（回喂重填）" if fb else ""), p)
             fp = full_path(d, ep)
             text, filled = merge(skeleton_path(d, ep).read_text(encoding="utf-8"), extract_markdown(reply),
                                  fp.read_text(encoding="utf-8") if fp.exists() else "")
@@ -464,6 +484,7 @@ def run(client, d: pathlib.Path, ep: int, steps=("skeleton", "fill"), only_group
         for n in todo:
             fill_one(n)
         rep = lint_full(d, ep)
+        mark("填充", 0, rep, key_issues(rep))
         log(f"📋 全稿：{rep.get('stats', '')}；{len(rep['errors'])} 个错误，{len(rep['warnings'])} 条警告")
         PB.check_missing(d, ep, "一键生成·填充")
         prev_by: dict[int, list[str]] = {}
@@ -480,6 +501,7 @@ def run(client, d: pathlib.Path, ep: int, steps=("skeleton", "fill"), only_group
                          + feedback(cur, prev_by.get(n), t, "这一组镜头"))
             prev_by = by
             rep = lint_full(d, ep)
+            mark("填充", rnd, rep, key_issues(rep))
             log(f"📋 改后：{rep.get('stats', '')}；{len(rep['errors'])} 个错误，{len(rep['warnings'])} 条警告")
     return rep
 
