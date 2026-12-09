@@ -2972,6 +2972,12 @@ import take_routes  # noqa: E402
 
 take_routes.register(app, {"validate_project": validate_project, "load_script": load_script})
 
+# 追溯视图（只读）：接口和页面在 web/trace_routes.py（第三轮任务 3）
+import trace_routes  # noqa: E402
+
+trace_routes.register(app, {"validate_project": validate_project, "load_script": load_script, "project_style": project_style,
+                            "voice_url": _voice_ref_url, "PUBLIC_DIR": PUBLIC_DIR})
+
 # 分镜的构图预览（宫格）、画面推演、锁定、顺推重出：接口在 web/storyboard_routes.py（任务阶段 4）
 import storyboard_routes  # noqa: E402
 

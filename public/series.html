@@ -618,7 +618,24 @@ async function renderEpisode() {
     </div></div>`;
   $('app').innerHTML = h;
   if (e.expansion) loadVariant();
+  if (Q.get('shot') && !JUMPED) { JUMPED = true; jumpToShot(Q.get('shot'), Q.get('v')); }
   if (e.gen_job) api('/api/jobs/' + e.gen_job).then(j => { if (j && (j.status === 'running' || j.status === 'pending')) watchLayer(e.gen_job); }).catch(() => {});
+}
+
+// 从追溯视图「去镜头稿里改」跳过来（?shot=S03，变体稿再带 &v=变体名）：打开编辑框，选中这一镜的标题行（第三轮任务 3）
+let JUMPED = false;
+function jumpToShot(sid, variant, tries = 0) {
+  const ta = $(variant ? 'var-text' : 'ex-text'), box = $(variant ? 'var-edit' : 'ex-edit');
+  if (!ta) { if (tries < 30) setTimeout(() => jumpToShot(sid, variant, tries + 1), 100); return; }
+  const m = new RegExp('^###[ \\t]+' + sid + '[ \\t]*$', 'm').exec(ta.value);
+  if (!m) { toast(`镜头稿里找不到 ${sid}`); return; }
+  if (box) box.classList.remove('hidden');
+  ta.focus();
+  ta.setSelectionRange(m.index, m.index + m[0].length);
+  const lh = parseFloat(getComputedStyle(ta).lineHeight) || 20;
+  ta.scrollTop = Math.max(0, (ta.value.slice(0, m.index).split('\n').length - 3) * lh);
+  ta.scrollIntoView({ block: 'center' });
+  toast(`已定位到 ${sid}`);
 }
 
 // ===================== 换模型变体（第二轮任务 4.2）：同一集按另一个模型另存一份镜头稿，转成单独的项目做 A/B =====================

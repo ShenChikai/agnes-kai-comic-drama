@@ -33,6 +33,7 @@
 <div class="bar">
   <a class="btn-secondary" id="back" href="/">← 回项目页</a>
   <button class="btn-secondary" onclick="load()">刷新</button>
+  <a class="btn-secondary" id="trace-link" href="#" target="_blank" title="每镜从镜头稿到提示词到成品一行看完，提示词按来源着色">🔎 追溯视图</a>
   <button class="btn-secondary" onclick="adopt(false)" title="旧的分镜和视频记录没有分项指纹，过期时说不出原因。给现在没过期的记录补上（不重出、不花钱），以后过期就能报出是哪一项变了，模板措辞改了也只算软过期">📝 给旧记录补分项指纹</button>
   <button class="btn-secondary" onclick="adopt(true)" title="把所有软过期（模板措辞、衔接）按现在的输入接受下来，不重出">🙈 忽略全部软过期</button>
   <button class="btn-secondary" onclick="redoSoft()">🔁 重出全部软过期的分镜</button>
@@ -53,6 +54,7 @@ const chip = x => `<span class="st s-${esc(x.state)}">${esc(x.state)}</span>${x.
 async function load() {
   if (!PID) { $('t').innerHTML = '<tr><td>地址里要带 ?project=项目ID</td></tr>'; return; }
   $('back').href = '/?project=' + encodeURIComponent(PID);
+  $('trace-link').href = '/trace.html?project=' + encodeURIComponent(PID);
   try { DATA = await api(`/api/projects/${encodeURIComponent(PID)}/board`); } catch (e) { $('t').innerHTML = `<tr><td>❌ ${esc(e.message)}</td></tr>`; return; }
   $('title').textContent = '镜头板 · ' + (DATA.title || PID);
   document.title = '镜头板 · ' + (DATA.title || PID);
