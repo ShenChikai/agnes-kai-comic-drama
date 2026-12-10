@@ -87,9 +87,11 @@ def _sec(x: float) -> str:
 _MODEL_ID_OVERRIDE: dict[str, str] = {}  # 设置页改过的模型 ID（国内方舟可能不同），server 启动和保存设置时写入
 
 
-def media_uri(path: str, kind: str = "image") -> str:
+def media_uri(path: str, kind: str = "image", ratio_range: tuple = (0.4, 2.5), min_side: int = 300,
+              max_bytes: int = 8 * 1024 * 1024) -> str:
     """本地图 → data:image/<格式>;base64,…（文档要求格式名小写）。公网 URL 原样返回。
-    宽高比超出 0.4–2.5（三视图拼图常见）就补白到范围内；短边不到 300 像素放大；超过 8MB 转 JPEG 压缩。"""
+    宽高比超出 0.4–2.5（三视图拼图常见）就补白到范围内；短边不到 300 像素放大；超过 8MB 转 JPEG 压缩。
+    第四轮任务 2：比例范围、最短边、大小上限可以按模型传（HappyWan：宽高比 ≤8:1、每边 ≥240 像素、≤30MB），默认值是 Seedance 的。"""
     import base64
     import io
     s = str(path)
@@ -101,16 +103,17 @@ def media_uri(path: str, kind: str = "image") -> str:
     fmt = (img.format or "PNG").lower()
     w, h = img.size
     changed = False
-    if w / h > 2.5 or w / h < 0.4:
-        nw, nh = (w, int(w / 2.5) + 1) if w / h > 2.5 else (int(h * 0.4) + 1, h)
+    lo_r, hi_r = ratio_range
+    if w / h > hi_r or w / h < lo_r:
+        nw, nh = (w, int(w / hi_r) + 1) if w / h > hi_r else (int(h * lo_r) + 1, h)
         canvas = Image.new("RGB", (max(nw, w), max(nh, h)), "white")
         canvas.paste(img.convert("RGB"), ((canvas.width - w) // 2, (canvas.height - h) // 2))
         img, changed = canvas, True
-    if min(img.size) < 300:
-        k = 300 / min(img.size)
+    if min(img.size) < min_side:
+        k = min_side / min(img.size)
         img, changed = img.resize((int(img.width * k) + 1, int(img.height * k) + 1)), True
     raw = pathlib.Path(s).read_bytes()
-    if changed or len(raw) > 8 * 1024 * 1024 or fmt not in ("png", "jpeg", "webp"):
+    if changed or len(raw) > max_bytes or fmt not in ("png", "jpeg", "webp"):
         buf = io.BytesIO()
         img.convert("RGB").save(buf, format="JPEG", quality=90)
         raw, fmt = buf.getvalue(), "jpeg"
@@ -203,47 +206,48 @@ class SeedanceCompiler:
         names = {c["id"]: c.get("name", c["id"]) for c in script.get("characters", [])}
         images, notes = [], []
         P = self.spec.get("ref_prefix", "@")  # 2.5 写「@图片1」，2.0 写「图片1」（注册表 ref_prefix）
+        IW, AW = self.spec.get("ref_image_word", "图片"), self.spec.get("ref_audio_word", "音频")  # HappyWan 写「图1」（第四轮任务 2）
         frame = frame_info.get("path") if frame_info.get("path") and pathlib.Path(frame_info["path"]).exists() \
             else frame_info.get("url")  # 本地图优先（Base64；清晰化过的图没有 url，url 也可能过期）
         if mode == "keyframe":
             if frame:
                 images.append(("首帧", frame))
             return {"images": images, "audios": [], "audio_of": {}, "notes": [], "names": names}
-        cap = min(MAX_REFS, self.spec["max_images"])
+        cap = min(self.spec.get("ref_cap", MAX_REFS), self.spec["max_images"])  # ref_cap：注册表可调（第四轮任务 2）
         if frame:
             images.append(("首帧", frame))
-            notes.append((f"{P}图片{len(images)} 作为首帧：第 0 秒的画面就是它，人物站位、朝向、景别都从这一帧开始。",
-                          f"素材说明·{P}图片{len(images)} 首帧（分镜图）"))
+            notes.append((f"{P}{IW}{len(images)} 作为首帧：第 0 秒的画面就是它，人物站位、朝向、景别都从这一帧开始。",
+                          f"素材说明·{P}{IW}{len(images)} 首帧（分镜图）"))
         cm = R.load_char_manifest_from(project_dir)
         for cid in scene.get("characters", []):
             img = R.pick_storyboard_ref((cm.get(cid) or {}).get("images", []))
             if img and len(images) < cap:
                 images.append((names.get(cid, cid), img))
-                notes.append((f"{P}图片{len(images)} 用于{names.get(cid, cid)}的长相、发型和服装，不采用图片里的背景、姿势和构图。",
-                              f"素材说明·{P}图片{len(images)} 角色卡 {cid}"))
+                notes.append((f"{P}{IW}{len(images)} 用于{names.get(cid, cid)}的长相、发型和服装，不采用图片里的背景、姿势和构图。",
+                              f"素材说明·{P}{IW}{len(images)} 角色卡 {cid}"))
         sid = scene.get("scene_ref")
         if sid:
             imgs = [i for i in (R.load_scene_manifest(project_dir).get(sid) or {}).get("images", []) if pathlib.Path(i).exists()]
             if imgs and len(images) < cap:
                 images.append(("场景", imgs[0]))
-                notes.append((f"{P}图片{len(images)} 只用来确定这个场景的布局和陈设，光线按文字。",
-                              f"素材说明·{P}图片{len(images)} 场景卡 {sid}"))
+                notes.append((f"{P}{IW}{len(images)} 只用来确定这个场景的布局和陈设，光线按文字。",
+                              f"素材说明·{P}{IW}{len(images)} 场景卡 {sid}"))
         im = R.load_item_manifest(project_dir)
         for iid in (scene.get("ref_items") if "ref_items" in scene else scene.get("items")) or []:
             imgs = [i for i in (im.get(iid) or {}).get("images", []) if pathlib.Path(i).exists()]
             if imgs and len(images) < cap:
                 nm = (im.get(iid) or {}).get("name", iid)
                 images.append((nm, imgs[0]))
-                notes.append((f"{P}图片{len(images)} 只用于{nm}的形状、材质和辨认标记，大小和位置按文字。",
-                              f"素材说明·{P}图片{len(images)} 道具卡 {iid}"))
+                notes.append((f"{P}{IW}{len(images)} 只用于{nm}的形状、材质和辨认标记，大小和位置按文字。",
+                              f"素材说明·{P}{IW}{len(images)} 道具卡 {iid}"))
         if speakers is None:
             speakers = [c for c in R.scene_speakers(scene) if c in voice_refs and c != "N"]
         audios, audio_of = [], {}
         for c in speakers[:self.spec["max_audios"]]:
             audios.append(voice_refs[c])
             audio_of[c] = len(audios)
-            notes.append((f"{P}音频{len(audios)} 是{names.get(c, c)}的嗓音，只参考音色和腔调，不要把参考音频里的台词、音效和背景声放进视频。",
-                          f"素材说明·{P}音频{len(audios)} 参考音 {c}"))
+            notes.append((f"{P}{AW}{len(audios)} 是{names.get(c, c)}的嗓音，只参考音色和腔调，不要把参考音频里的台词、音效和背景声放进视频。",
+                          f"素材说明·{P}{AW}{len(audios)} 参考音 {c}"))
         return {"images": images, "audios": audios, "audio_of": audio_of, "notes": notes, "names": names}
 
     def video_segments(self, scene: dict, style_info: dict, names: dict, audio_of: dict, notes: list,
@@ -252,6 +256,7 @@ class SeedanceCompiler:
         notes：assets() 给的 [(素材说明句, 来源说明)]，也接受纯字符串。"""
         warn = []
         P = self.spec.get("ref_prefix", "@")
+        AW = self.spec.get("ref_audio_word", "音频")
         sec = int(R.scene_seconds(scene))
         cam, extra = one_camera(scene.get("camera", ""))
         out = Segs()
@@ -305,7 +310,7 @@ class SeedanceCompiler:
                 one.glue("说：“")
             one.add(l["text"], "field", f"lines[{i}]").glue("”")
             if c in audio_of:
-                one.add(f"，音色参考 {P}音频{audio_of[c]}", "model", f"素材引用·{P}音频{audio_of[c]}")
+                one.add(f"，音色参考 {P}{AW}{audio_of[c]}", "model", f"素材引用·{P}{AW}{audio_of[c]}")
             speech.items += ([{"text": "；", "source": "glue", "ref": ""}] if n_speech else []) + one.items
             n_speech += 1
         if n_speech:
@@ -389,9 +394,10 @@ class SeedanceCompiler:
         label = (f"{self.spec['label']}·{'首帧' if mode == 'keyframe' else '全能参考'}"
                  + (f"，参考音：{'、'.join(a['names'].get(c, c) for c in a['audio_of'])}" if a["audio_of"] else "")
                  + f"，{len(a['images'])} 张图，{sec} 秒，{res}")
+        IW = self.spec.get("ref_image_word", "图片")
         req = {"prompt": prompt, "body": body, "model": model_id, "mode": mode, "duration": sec, "ratio": ratio,
                "audios": [pathlib.Path(x).name for x in a["audios"]],
-               "preview_refs": [{"label": f"{self.spec.get('ref_prefix', '@')}图片{i}·{r}", "path": str(pth)} for i, (r, pth) in enumerate(a["images"], 1)],
+               "preview_refs": [{"label": f"{self.spec.get('ref_prefix', '@')}{IW}{i}·{r}", "path": str(pth)} for i, (r, pth) in enumerate(a["images"], 1)],
                "warnings": warn}
         if segments:
             req["segments"] = checked(prompt, segs, "视频提示词")

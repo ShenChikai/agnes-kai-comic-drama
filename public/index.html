@@ -753,6 +753,19 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
       <div class="key-add"><button class="btn-secondary" onclick="saveSeedance()">保存 Seedance 设置</button>
         <button class="btn-secondary" onclick="saveSeedance(true)" title="删掉本机保存的 Seedance Key">删除 Key</button></div>
     </div>
+    <div class="form-group">
+      <label>HappyWan（阿里云百炼）</label>
+      <div class="key-hint">项目或镜头选了 HappyWan 才用。只接百炼官方接口：地址是 <code id="hw-base"></code>，
+        <b>不支持 dashscope.aliyuncs.com</b>。API Key、Workspace ID、地域必须是同一个地域的（百炼控制台「业务空间」里看 Workspace ID）。
+        Key 只存在本机 web/config.json，也认环境变量 DASHSCOPE_API_KEY。Workspace ID 没填时只能预览提示词。</div>
+      <div id="hw-state" class="key-hint"></div>
+      <div class="key-add"><input id="hw-key" type="password" placeholder="百炼 API Key（留空不修改）"></div>
+      <div class="key-add"><input id="hw-ws" placeholder="Workspace ID（业务空间 ID）"></div>
+      <div class="key-add"><span style="min-width:150px;display:inline-block">地域</span><select id="hw-region" style="width:auto"></select></div>
+      <div id="hw-models"></div>
+      <div class="key-add"><button class="btn-secondary" onclick="saveHappyWan()">保存 HappyWan 设置</button>
+        <button class="btn-secondary" onclick="saveHappyWan(true)" title="删掉本机保存的百炼 Key（环境变量里的不受影响）">删除 Key</button></div>
+    </div>
     <div class="settings-foot">
       <div id="settings-msg"></div>
       <button class="btn-secondary" onclick="closeModal('modal-settings')">关闭</button>
@@ -1086,7 +1099,32 @@ function renderKeyList(rows) {
 }
 
 function refreshSettings() {
-  return api('/api/config').then(cfg => { renderKeyList(cfg.video_keys || []); renderSeedanceSettings(cfg.seedance || {}); });
+  return api('/api/config').then(cfg => { renderKeyList(cfg.video_keys || []); renderSeedanceSettings(cfg.seedance || {});
+    renderHappyWanSettings(cfg.happywan || {}); });
+}
+function renderHappyWanSettings(s) {  // 第四轮任务 2
+  document.getElementById('hw-base').textContent = s.base_url || '';
+  document.getElementById('hw-state').textContent = (s.has_key ? `已配 Key：${s.HAPPYWAN_API_KEY}${s.key_from_env ? '（环境变量）' : ''}；` : '') +
+    (s.missing ? `⚠️ ${s.missing}` : '可以出片');
+  document.getElementById('hw-region').innerHTML = (s.regions || []).map(r =>
+    `<option value="${r.id}" ${r.id === s.HAPPYWAN_REGION ? 'selected' : ''}>${esc(r.label)}（${r.id}）</option>`).join('');
+  document.getElementById('hw-models').innerHTML = (s.models || []).map(m =>
+    `<div class="key-add"><span style="min-width:150px;display:inline-block">${esc(m.label)}</span>
+      <input class="hw-mid" data-key="${m.key}" value="${m.id !== m.default ? esc(m.id) : ''}" placeholder="默认 ${esc(m.default)}"></div>`).join('');
+  document.getElementById('hw-key').value = '';
+  document.getElementById('hw-ws').value = s.HAPPYWAN_WORKSPACE_ID || '';
+}
+function saveHappyWan(removeKey) {
+  const ids = {};
+  document.querySelectorAll('.hw-mid').forEach(i => { ids[i.dataset.key] = i.value.trim(); });
+  const body = { HAPPYWAN_WORKSPACE_ID: document.getElementById('hw-ws').value.trim(),
+                 HAPPYWAN_REGION: document.getElementById('hw-region').value, HAPPYWAN_MODEL_IDS: ids };
+  const k = document.getElementById('hw-key').value.trim();
+  if (removeKey) { if (!confirm('删掉本机保存的百炼 Key？（环境变量 DASHSCOPE_API_KEY 里的不受影响）')) return; body.HAPPYWAN_API_KEY = ''; }
+  else if (k) body.HAPPYWAN_API_KEY = k;
+  api('/api/config', { method: 'POST', body }).then(refreshSettings)
+    .then(() => { document.getElementById('settings-msg').textContent = '✅ HappyWan 设置已保存'; VM.models = []; })
+    .catch(e => { document.getElementById('settings-msg').textContent = '❌ ' + e.message; });
 }
 function renderSeedanceSettings(s) {  // 第二轮任务 3.3
   document.getElementById('sd-intl').textContent = (s.intl_base || '');
@@ -1797,7 +1835,7 @@ function copyPrompt(btn) {
 let VM = { models: [], proj: null, picked: new Set(), imodels: [], iproj: null };  // imodels / iproj：出图模型（第四轮任务 1）
 function vmLabel(m) {  // 下拉里标出没接入、没配 Key 的模型
   const st = m.status || {};
-  return m.label + (st.ok ? '' : (m.integrated ? '（未配 Key）' : '（未接入）')) + (m.price_per_sec_cny ? `（约 ¥${m.price_per_sec_cny}/秒）` : '');
+  return m.label + (st.ok ? '' : (m.integrated ? `（${st.short || '未配 Key'}）` : '（未接入）')) + (m.price_per_sec_cny ? `（约 ¥${m.price_per_sec_cny}/秒）` : '');
 }
 async function loadVideoModels() {
   try {
@@ -1828,7 +1866,7 @@ function renderModelBar() {
     <select onchange="setProjectModel(this.value)">${opts}</select>
     ${VM.proj.project_web ? `<button class="btn-secondary btn-small" onclick="setProjectModel('')" title="不再单独指定，跟随圣经制作参数「视频模型」（${esc(bible)}）">↩ 跟随圣经（${esc(bible)}）</button>` : `<span style="color:#8b949e">（跟随圣经）</span>`}
     ${cur.family === 'seedance' || VM.proj.shots.some(s => (VM.models.find(m => m.key === s.effective) || {}).family === 'seedance')
-      ? `<span title="Seedance 出片分辨率：480p 最便宜，适合先试；Flash 没有 1080p（选了按 720p 出）">分辨率</span>
+      ? `<span title="Seedance / HappyWan 出片分辨率：480p 最便宜，适合先试；Seedance Flash 没有 1080p（选了按 720p 出）；HappyWan 按 480P / 720P / 1080P 发">分辨率</span>
          <select onchange="setResolution(this.value)">${['', '480p', '720p', '1080p'].map(r => `<option value="${r}" ${VM.proj.resolution === r ? 'selected' : ''}>${r || '默认 720p'}</option>`).join('')}</select>` : ''}
     ${cur.status && !cur.status.ok ? `<span style="color:#d29922">⚠️ ${esc(cur.status.why)}：可以预览提示词，出片会被拦下</span>` : ''}
     </div><div style="font-size:13px;margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">

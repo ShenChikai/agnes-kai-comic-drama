@@ -1298,7 +1298,7 @@ def api_prompt_preview(project_id: str, sid: str):
         if not status["ok"]:
             warnings.insert(0, status["why"] + "：现在只能预览，出片会被拦下")
         est = registry.estimate(mkey, req.get("duration") or generator.scene_seconds(scene, meta.get("scene_duration", 5)),
-                                (req.get("body") or {}).get("resolution"))
+                                req.get("resolution") or (req.get("body") or {}).get("resolution"))
         return jsonify({
             "kind": "video", "style": style, "mode": label, "prompt": req["prompt"], "segments": req.get("segments"),
             "model": mkey, "model_label": registry.label(mkey), "model_ok": status["ok"],
@@ -2581,6 +2581,8 @@ def api_get_config():
                      "models": [{"key": k, "label": _seedance_label(k), "id": v,
                                  "default": _seedance_default_id(k, cfg)} for k, v in seedance_settings()["model_ids"].items()],
                      "default_base": _seedance_defaults()["default_base"], "intl_base": _seedance_defaults()["intl_base"]},
+        # HappyWan（阿里云百炼，第四轮任务 2）：Key 只显示打码值；Workspace ID、地域、模型 ID 显示实际用的值
+        "happywan": happywan_public(cfg),
     })
 
 
@@ -2647,6 +2649,9 @@ def api_set_config():
                 cfg[k] = v
             else:
                 cfg.pop(k, None)
+    err = _apply_happywan_body(body, cfg)
+    if err:
+        return jsonify({"ok": False, "error": err}), 400
     save_config(cfg)
     apply_provider_settings()
     return jsonify({"ok": True})
@@ -2915,7 +2920,89 @@ def has_provider_key(provider: str) -> bool:
         return bool(get_env()["AGNES_API_KEY"])
     if provider == "seedance":
         return bool(seedance_settings()["api_key"])
+    if provider == "happywan":  # Key 和 Workspace ID 都要有（地址里要用 Workspace ID）
+        s = happywan_settings()
+        return bool(s["api_key"] and s["workspace_id"])
     return False
+
+
+def provider_missing(provider: str) -> str:
+    """出片客户端缺什么配置（给下拉框和出片前的提示）；什么都不缺返回空串。"""
+    from compilers import registry
+    lab = (registry.PROVIDERS.get(provider) or {}).get("label", provider)
+    if provider == "happywan":
+        s = happywan_settings()
+        if not s["api_key"]:
+            return f"还没配 {lab} 的 API Key（设置页填写，或设环境变量 DASHSCOPE_API_KEY）"
+        if not s["workspace_id"]:
+            return f"还没配 {lab} 的 Workspace ID（设置页填写，百炼控制台「业务空间」里能看到）"
+        return ""
+    return "" if has_provider_key(provider) else f"还没配 {lab} 的 API Key（设置页填写）"
+
+
+# ---------------- HappyWan（阿里云百炼，第四轮任务 2） ----------------
+_WORKSPACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
+
+
+def happywan_settings() -> dict:
+    """HappyWan 的 Key、Workspace ID、地域、模型 ID（设置页填，只存本地 web/config.json；Key 也认环境变量
+    HAPPYWAN_API_KEY / DASHSCOPE_API_KEY，Workspace ID 也认 HAPPYWAN_WORKSPACE_ID；地域没填用 cn-beijing）。"""
+    from compilers import registry
+    cfg = load_config()
+    prov = registry.PROVIDERS["happywan"]
+    env_key = next((os.environ[k] for k in prov["env_keys"] if os.environ.get(k)), "")
+    custom = dict(cfg.get(prov["models_field"]) or {})
+    return {"api_key": cfg.get(prov["key_field"]) or env_key, "key_from_env": not cfg.get(prov["key_field"]) and bool(env_key),
+            "workspace_id": cfg.get(prov["workspace_field"]) or os.environ.get("HAPPYWAN_WORKSPACE_ID", ""),
+            "region": cfg.get(prov["region_field"]) or prov["default_region"],
+            "model_ids": {k: custom.get(k) or v["model_id"] for k, v in registry.MODELS.items() if v["provider"] == "happywan"}}
+
+
+def happywan_public(cfg: dict) -> dict:
+    from compilers import registry
+    import happywan_client
+    s = happywan_settings()
+    prov = registry.PROVIDERS["happywan"]
+    return {"has_key": bool(s["api_key"]), "key_from_env": s["key_from_env"],
+            "HAPPYWAN_API_KEY": _mask_key(s["api_key"]) if s["api_key"] else "",
+            "HAPPYWAN_WORKSPACE_ID": s["workspace_id"], "HAPPYWAN_REGION": s["region"],
+            "regions": [{"id": k, "label": v} for k, v in prov["regions"].items()],
+            "base_url": happywan_client.base_url(s["workspace_id"] or "{WorkspaceId}", s["region"]),
+            "models": [{"key": k, "label": registry.label(k), "id": v, "default": registry.MODELS[k]["model_id"]}
+                       for k, v in s["model_ids"].items()],
+            "missing": provider_missing("happywan")}
+
+
+def _apply_happywan_body(body: dict, cfg: dict) -> str:
+    """设置页「HappyWan」一栏保存：空 = 删掉这一项（地域回到 cn-beijing，模型 ID 回到默认）。返回错误说明或空串。"""
+    from compilers import registry
+    prov = registry.PROVIDERS["happywan"]
+    if "HAPPYWAN_WORKSPACE_ID" in body:
+        v = (body["HAPPYWAN_WORKSPACE_ID"] or "").strip()
+        if v and not _WORKSPACE_RE.match(v):
+            return "Workspace ID 只能是字母、数字和连字符（百炼控制台「业务空间」里复制）"
+    if "HAPPYWAN_REGION" in body:
+        v = (body["HAPPYWAN_REGION"] or "").strip()
+        if v and v not in prov["regions"]:
+            return f"地域只能是 {' / '.join(prov['regions'])}"
+    for k in ("HAPPYWAN_API_KEY", "HAPPYWAN_WORKSPACE_ID", "HAPPYWAN_REGION"):
+        if k in body:
+            v = (body[k] or "").strip()
+            if v and not (k == "HAPPYWAN_REGION" and v == prov["default_region"]):
+                cfg[k] = v
+            else:
+                cfg.pop(k, None)
+    if isinstance(body.get("HAPPYWAN_MODEL_IDS"), dict):  # 只存和默认不一样的
+        ids = {}
+        for k, v in body["HAPPYWAN_MODEL_IDS"].items():
+            v = (v or "").strip()
+            if k in registry.MODELS and registry.MODELS[k]["provider"] == "happywan" and v and v != registry.MODELS[k]["model_id"]:
+                ids[k] = v
+        if ids:
+            cfg["HAPPYWAN_MODEL_IDS"] = ids
+        else:
+            cfg.pop("HAPPYWAN_MODEL_IDS", None)
+    return ""
 
 
 def seedance_settings() -> dict:
@@ -2960,6 +3047,7 @@ def apply_provider_settings() -> None:
     s = seedance_settings()
     seedance_compiler._MODEL_ID_OVERRIDE.clear()
     seedance_compiler._MODEL_ID_OVERRIDE.update(s["model_ids"])
+    seedance_compiler._MODEL_ID_OVERRIDE.update(happywan_settings()["model_ids"])  # HappyWan 编译器继承 Seedance，共用这张表
     generator.reset_provider_clients()
 
 
@@ -2970,11 +3058,19 @@ def _make_seedance_client():
                                           log=lambda m: print(m, flush=True))
 
 
+def _make_happywan_client():
+    import happywan_client
+    s = happywan_settings()
+    return happywan_client.HappyWanClient(s["api_key"], s["workspace_id"], s["region"], log=lambda m: print(m, flush=True))
+
+
 generator.PROVIDER_FACTORIES["seedance"] = _make_seedance_client
+generator.PROVIDER_FACTORIES["happywan"] = _make_happywan_client
 apply_provider_settings()
 
 MODEL_CTX = model_routes.register(app, {"SKILL_DIR": SKILL_DIR, "validate_project": validate_project,
                                         "load_script": load_script, "has_key": has_provider_key,
+                                        "provider_missing": provider_missing,
                                         "project_busy": project_busy})
 
 # 同一镜的多个视频版本：接口在 web/take_routes.py（第三轮任务 2）
