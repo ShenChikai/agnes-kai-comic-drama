@@ -497,6 +497,8 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
 .switch input[type="checkbox"]:checked::after { left: 18px; }
 .switch b { color: var(--text-primary, inherit); font-weight: 600; }
 .toggle-row { display: flex; gap: 20px; flex-wrap: wrap; align-items: center; margin: 4px 0 8px; }
+/* 出图模型 / 视频模型下拉（第四轮任务 1）：theme.css 的 select 默认 width:100%，行内排布时会各占一整行 */
+#model-bar select, .scene-vmodel select { width: auto; max-width: 320px; padding: 4px 8px; font-size: 12px; }
 </style>
 <link rel="stylesheet" href="/sidebar.css">
 </head>
@@ -1759,6 +1761,7 @@ async function previewPrompt(sid, kind) {
   catch (e) { document.getElementById('pp-prompt').textContent = '预览失败：' + e.message; return; }
   const meta = [`画风预设：${d.style}`, `共 ${d.prompt.length} 字`];
   if (d.size) meta.push(`尺寸 ${d.size}`);
+  if (d.image_model_label) meta.push(`出图模型：${d.image_model_label}`);  // 第四轮任务 1
   if (d.model_label) meta.push(`视频模型：${d.model_label}`);
   if (d.mode) meta.push(`模式：${d.mode}`);
   if (d.seconds) meta.push(`${d.seconds} 秒`);
@@ -1791,7 +1794,7 @@ function copyPrompt(btn) {
 
 
 // ---- 视频模型（第二轮任务 2）：项目级下拉 + 每镜下拉 + 选中几镜一起改。模型列表从 /api/video-models（注册表）读，不写死 ----
-let VM = { models: [], proj: null, picked: new Set() };
+let VM = { models: [], proj: null, picked: new Set(), imodels: [], iproj: null };  // imodels / iproj：出图模型（第四轮任务 1）
 function vmLabel(m) {  // 下拉里标出没接入、没配 Key 的模型
   const st = m.status || {};
   return m.label + (st.ok ? '' : (m.integrated ? '（未配 Key）' : '（未接入）')) + (m.price_per_sec_cny ? `（约 ¥${m.price_per_sec_cny}/秒）` : '');
@@ -1799,7 +1802,9 @@ function vmLabel(m) {  // 下拉里标出没接入、没配 Key 的模型
 async function loadVideoModels() {
   try {
     if (!VM.models.length) VM.models = (await api('/api/video-models')).models;
-    VM.proj = await api(`/api/projects/${currentProject}/video-models`);
+    if (!VM.imodels.length) VM.imodels = (await api('/api/image-models')).models;
+    [VM.proj, VM.iproj] = await Promise.all([api(`/api/projects/${currentProject}/video-models`),
+                                             api(`/api/projects/${currentProject}/image-models`)]);
   } catch (e) { return; }
   renderModelBar();
   VM.proj.shots.forEach(s => renderShotModel(s.id));
@@ -1809,15 +1814,29 @@ function renderModelBar() {
   const opts = VM.models.map(m => `<option value="${m.key}" ${VM.proj.project === m.key ? 'selected' : ''}>${esc(vmLabel(m))}</option>`).join('');
   const bible = (VM.models.find(m => m.key === VM.proj.bible) || {}).label || VM.proj.bible;
   const cur = VM.models.find(m => m.key === VM.proj.project) || {};
+  // 出图模型（第四轮任务 1）：和视频模型并排，各自只列自己那一类
+  const ip = VM.iproj || { project: 'agnes-image', bible: 'agnes-image', shots: [] };
+  const iopts = VM.imodels.map(m => `<option value="${m.key}" ${ip.project === m.key ? 'selected' : ''}>${esc(imLabel(m))}</option>`).join('');
+  const ibible = (VM.imodels.find(m => m.key === ip.bible) || {}).label || ip.bible;
+  const icur = VM.imodels.find(m => m.key === ip.project) || {};
   bar.innerHTML = `<div style="font-size:13px;margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-    <span title="写进项目 meta.video_model，立刻生效：之后出的视频、视频提示词预览、写稿规则和 lint 都按它；已出的视频不算过期（镜头板标「模型已切换」）">🎞️ 视频模型：</span>
+    <span title="写进项目 meta.image_model，立刻生效：之后出的分镜图、构图预览、画面推演、顺推重出、清晰化重画都按它；已出的分镜图不算过期（镜头板标「出图模型已切换」）。角色卡、道具卡用系列默认的出图模型">🖼️ 出图模型：</span>
+    <select onchange="setProjectImageModel(this.value)">${iopts}</select>
+    ${ip.project_web ? `<button class="btn-secondary btn-small" onclick="setProjectImageModel('')" title="不再单独指定，跟随圣经制作参数「出图模型」（${esc(ibible)}）">↩ 跟随圣经（${esc(ibible)}）</button>` : `<span style="color:#8b949e">（跟随圣经）</span>`}
+    ${icur.status && !icur.status.ok ? `<span style="color:#d29922">⚠️ ${esc(icur.status.why)}</span>` : ''}
+    <span style="margin-left:10px" title="写进项目 meta.video_model，立刻生效：之后出的视频、视频提示词预览、写稿规则和 lint 都按它；已出的视频不算过期（镜头板标「模型已切换」）">🎞️ 视频模型：</span>
     <select onchange="setProjectModel(this.value)">${opts}</select>
     ${VM.proj.project_web ? `<button class="btn-secondary btn-small" onclick="setProjectModel('')" title="不再单独指定，跟随圣经制作参数「视频模型」（${esc(bible)}）">↩ 跟随圣经（${esc(bible)}）</button>` : `<span style="color:#8b949e">（跟随圣经）</span>`}
     ${cur.family === 'seedance' || VM.proj.shots.some(s => (VM.models.find(m => m.key === s.effective) || {}).family === 'seedance')
       ? `<span title="Seedance 出片分辨率：480p 最便宜，适合先试；Flash 没有 1080p（选了按 720p 出）">分辨率</span>
          <select onchange="setResolution(this.value)">${['', '480p', '720p', '1080p'].map(r => `<option value="${r}" ${VM.proj.resolution === r ? 'selected' : ''}>${r || '默认 720p'}</option>`).join('')}</select>` : ''}
     ${cur.status && !cur.status.ok ? `<span style="color:#d29922">⚠️ ${esc(cur.status.why)}：可以预览提示词，出片会被拦下</span>` : ''}
-    <span style="margin-left:12px">选中 <b id="vm-picked">${VM.picked.size}</b> 镜改成</span>
+    </div><div style="font-size:13px;margin-bottom:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <span>选中 <b id="vm-picked">${VM.picked.size}</b> 镜：</span>
+    <span>🖼️ 出图改成</span>
+    <select id="im-bulk"><option value="">跟随项目</option>${VM.imodels.map(m => `<option value="${m.key}">${esc(m.label)}</option>`).join('')}</select>
+    <button class="btn-secondary btn-small" onclick="bulkShotImageModel()">应用</button>
+    <span style="margin-left:8px">🎞️ 视频改成</span>
     <select id="vm-bulk"><option value="">跟随项目</option>${VM.models.map(m => `<option value="${m.key}">${esc(m.label)}</option>`).join('')}</select>
     <button class="btn-secondary btn-small" onclick="bulkShotModel()">应用</button>
     <button class="btn-secondary btn-small" onclick="pickAllShots(true)">全选</button>
@@ -1830,8 +1849,18 @@ function renderShotModel(sid) {
   const opt = (val, txt) => `<option value="${val}" ${s.model === val ? 'selected' : ''}>${esc(txt)}</option>`;
   const by = s.video_by && s.video_by !== s.effective
     ? `<span style="color:#a371f7" title="切模型不让已出的视频过期，要不要重出你定">现有视频是 ${esc((VM.models.find(m => m.key === s.video_by) || {}).label || s.video_by)} 出的</span>` : '';
-  el.innerHTML = `<input type="checkbox" ${VM.picked.has(sid) ? 'checked' : ''} onchange="pickShot('${sid}', this.checked)" title="勾选后在顶部「选中 N 镜改成」里一起改">
-    <span style="color:var(--text-secondary)">🎞️ 视频模型</span>
+  // 出图模型（第四轮任务 1）
+  const is = ((VM.iproj || {}).shots || []).find(x => x.id === sid) || { model: '', effective: 'agnes-image' };
+  const ieff = VM.imodels.find(m => m.key === is.effective) || { label: is.effective };
+  const iopt = (val, txt) => `<option value="${val}" ${is.model === val ? 'selected' : ''}>${esc(txt)}</option>`;
+  const iby = is.image_by && is.image_by !== is.effective
+    ? `<span style="color:#a371f7" title="切出图模型不让已出的分镜图过期，要不要重出你定">现有分镜图是 ${esc((VM.imodels.find(m => m.key === is.image_by) || {}).label || is.image_by)} 出的</span>` : '';
+  el.innerHTML = `<input type="checkbox" ${VM.picked.has(sid) ? 'checked' : ''} onchange="pickShot('${sid}', this.checked)" title="勾选后在顶部「选中 N 镜」里一起改">
+    <span style="color:var(--text-secondary)">🖼️ 出图模型</span>
+    <select style="font-size:12px;padding:2px 4px;width:auto" onchange="setShotImageModel(['${sid}'], this.value)">
+      ${iopt('', is.model ? '跟随项目' : `跟随项目（${ieff.label}）`)}${VM.imodels.map(m => iopt(m.key, imLabel(m))).join('')}
+    </select>${iby}
+    <span style="color:var(--text-secondary);margin-left:6px">🎞️ 视频模型</span>
     <select style="font-size:12px;padding:2px 4px" onchange="setShotModel(['${sid}'], this.value)">
       ${opt('', s.model ? '跟随项目' : `跟随项目（${eff.label}）`)}${VM.models.map(m => opt(m.key, vmLabel(m))).join('')}
     </select>${by}`;
@@ -1859,6 +1888,29 @@ async function setShotModel(sids, model) {
 function bulkShotModel() {
   if (!VM.picked.size) return showToast('先在镜头上勾选要改的镜');
   setShotModel([...VM.picked], document.getElementById('vm-bulk').value);
+}
+// ---- 出图模型（第四轮任务 1）：和视频模型同样的三处（项目、每镜、批量），接口 /api/projects/<pid>/image-model ----
+function imLabel(m) {
+  const st = m.status || {};
+  return m.label + (st.ok ? '' : (m.integrated ? '（未配 Key）' : '（未接入）'));
+}
+async function setProjectImageModel(model) {
+  try { const r = await api(`/api/projects/${currentProject}/image-model`, { method: 'PUT', body: { model } });
+    showToast(`出图模型：${(VM.imodels.find(m => m.key === r.project) || {}).label || r.project}${r.status.ok ? '' : '（' + r.status.why + '）'}`);
+    loadVideoModels(); loadStale(); }
+  catch (e) { showToast('❌ ' + e.message); }
+}
+async function setShotImageModel(sids, model) {
+  try { await api(`/api/projects/${currentProject}/scenes/image-model`, { method: 'PUT', body: { sids, model } });
+    // 本地剧本同步，否则之后用「✏️」保存整镜时会把设置覆盖掉
+    (script.scenes || []).filter(s => sids.includes(s.id)).forEach(s => {
+      if (model) { s.image_model = model; s.image_model_web = true; } else { delete s.image_model; delete s.image_model_web; } });
+    loadVideoModels(); loadStale(); }
+  catch (e) { showToast('❌ ' + e.message); loadVideoModels(); }
+}
+function bulkShotImageModel() {
+  if (!VM.picked.size) return showToast('先在镜头上勾选要改的镜');
+  setShotImageModel([...VM.picked], document.getElementById('im-bulk').value);
 }
 
 // ---- 视频模式：首尾帧 / reference（挂角色参考音，音色固定）。每镜可选，默认「自动」 ----

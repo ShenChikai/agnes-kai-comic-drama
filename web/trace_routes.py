@@ -98,7 +98,7 @@ def register(app, ctx: dict) -> None:
             st = generator.stale_report(p, script, si)
         except Exception as ex:  # noqa: BLE001  过期检查出错不影响只读预览
             st = {"storyboard": {}, "video": {}, "soft": {"storyboard": {}, "video": {}}, "locked": [], "switched": {},
-                  "error": str(ex)}
+                  "image_switched": {}, "error": str(ex)}
         shots_src, lint, jump = source_shots(p, meta)
         ev = E.load(p)  # 评价（第三轮任务 4）
         files = f"/api/project-files/{pid}/"
@@ -148,6 +148,13 @@ def register(app, ctx: dict) -> None:
             sb["locked"] = sid in st["locked"]
             sb["stale"] = st["storyboard"].get(sid)
             sb["soft"] = st["soft"]["storyboard"].get(sid)
+            # 出图模型（第四轮任务 1）：这一镜现在用哪个；已有的分镜图是哪个出的；切过就标出来
+            ikey = compilers.image_model_of(p, s)
+            sb.update({"image_model": ikey, "image_model_label": registry.image_label(ikey),
+                       "image_switched": st.get("image_switched", {}).get(sid)})
+            if has_sb:
+                by, by_id = generator.recorded_image_model(info)
+                sb.update({"image_by": by, "image_by_label": registry.image_label(by), "image_by_id": by_id})
             gs = C.grid_state(p, sid)
             if gs.get("grids"):
                 ch = gs.get("chosen") or {}

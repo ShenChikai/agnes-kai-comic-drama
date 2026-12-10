@@ -6,7 +6,7 @@
 4b 画面推演：link 是「动作 / 反应 / 视线」、和上一镜同一地点的镜头，挂上一镜的分镜图（或上一镜视频的最后一帧）当参考，
    保持场景、光线、服装、站位连续。项目 meta.continuity：off（默认）/ storyboard / video。
 
-参考图名额（Agnes 最多 4 张）按这个优先级取，排在后面的放不下就丢（规则 9c）：
+参考图名额（按这一镜的出图模型，Agnes 最多 4 张，registry.IMAGE_MODELS 的 max_refs）按这个优先级取，排在后面的放不下就丢（规则 9c）：
    角色三视图（按 keyframe 里第一次提到的顺序）> 上一镜画面 > 构图格子 > 场景卡 > 道具卡
    挂了上一镜画面时不再挂场景卡：上一镜已经画了这个场景，两张都挂只会多占一个名额。
 
@@ -151,12 +151,15 @@ GRID_PLANS = {
 }
 
 
-def grid_prompt(scene: dict, style_info: dict, has_refs: bool, n_item_refs: int, n: int) -> str:
+def grid_prompt(scene: dict, style_info: dict, has_refs: bool, n_item_refs: int, n: int, ic=None) -> str:
+    """宫格构图预览的提示词。ic：这一镜的出图编译器（第四轮任务 1；不给 = 按 agnes-image 写）。"""
     rows = {4: "2×2", 9: "3×3"}[n]
     head = (f"构图预览草稿：整张图画成 {rows} 宫格，一共 {n} 格，格子之间留出明显的纯白色粗分隔线"
             f"（线宽约画面宽度的百分之二，横竖贯通整张图），每一格都是同一个瞬间、同样的人物和动作，只换机位、景别和构图。"
             f"{GRID_PLANS[n]}。每一格都是完整的一幅画，格子里没有编号、没有文字、没有边框以外的装饰。"
             "人物在每一格里的服装、发型、手里的东西都一样。以下是这一瞬间的内容——")
+    if ic is not None:
+        return head + ic.storyboard_prompt(scene, style_info, has_refs, n_item_refs)
     return head + generator.build_storyboard_prompt(scene, style_info, has_refs, n_item_refs)
 
 
@@ -212,7 +215,8 @@ def split_grid(img, n: int) -> tuple[list, str]:
     return cells, method
 
 
-def save_grid(p: pathlib.Path, sid: str, grid_path: pathlib.Path, n: int, prompt: str, url: str = "") -> dict:
+def save_grid(p: pathlib.Path, sid: str, grid_path: pathlib.Path, n: int, prompt: str, url: str = "",
+              image_model: str | None = None) -> dict:
     from PIL import Image
     d = grid_dir(p, sid)
     img = Image.open(grid_path).convert("RGB")
@@ -226,6 +230,8 @@ def save_grid(p: pathlib.Path, sid: str, grid_path: pathlib.Path, n: int, prompt
     st = grid_state(p, sid)
     entry = {"file": str(grid_path), "n": n, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "split": method,
              "cells": files, "prompt": prompt, "url": url}
+    if image_model:  # 第四轮任务 1：宫格是哪个出图模型出的
+        entry["image_model"] = image_model
     st.setdefault("grids", []).append(entry)
     save_json(d / "grid.json", st)
     return entry
@@ -256,23 +262,33 @@ def storyboard_request(p: pathlib.Path, scene: dict, style_info: dict, script: d
     segments=True 时另带 segments（带来源的片段，第三轮任务 1，给追溯视图），不进指纹。"""
     req = _storyboard_request(p, scene, style_info, script, char_manifest)
     if segments:
-        from compilers import agnes
+        import compilers
         from compilers.segments import checked
         a = req.pop("_seg_args")
         sname = generator.style_key(generator.project_style(p))
-        req["segments"] = checked(req["prompt"], agnes.storyboard_segments(*a, style_name=sname), "分镜提示词")
+        ic = compilers.image_get(req["image_model"])
+        req["segments"] = checked(req["prompt"], ic.storyboard_segments(*a, style_name=sname), "分镜提示词")
     else:
         req.pop("_seg_args", None)
     return req
 
 
 def _storyboard_request(p, scene, style_info, script, char_manifest) -> dict:
+    req = _storyboard_request_inner(p, scene, style_info, script, char_manifest)
+    req["image_model"], req["image_model_id"] = req["_ic"].key, req["_ic"].model_id()  # 第四轮任务 1：不进指纹
+    req.pop("_ic")
+    return req
+
+
+def _storyboard_request_inner(p, scene, style_info, script, char_manifest) -> dict:
+    import compilers
+    ic = compilers.image_for_scene(p, scene)  # 出图编译器：参考图名额、提示词写法（第四轮任务 1）
     cm = char_manifest if char_manifest is not None else generator.load_char_manifest_from(p)
-    refs, missing, n_item, dropped = generator.collect_storyboard_refs(
+    refs, missing, n_item, dropped = ic.collect_refs(
         scene, cm, generator.load_item_manifest(p), generator.load_scene_manifest(p))
     prev = prev_frame(p, scene, script)
     grid = grid_choice(p, scene["id"])
-    plain_prompt = generator.build_storyboard_prompt(scene, style_info, bool(refs), n_item)
+    plain_prompt = ic.storyboard_prompt(scene, style_info, bool(refs), n_item)
     sig_plain = generator.output_sig(plain_prompt, refs)  # 不挂上一镜、不挂构图格子时的指纹（= 2026-12-09 之前的算法）
     sm = generator.load_scene_manifest(p)
     scene_img = None
@@ -283,9 +299,9 @@ def _storyboard_request(p, scene, style_info, script, char_manifest) -> dict:
     if not prev and not grid:
         prompt, sig = plain_prompt, sig_plain
         return {"prompt": prompt, "refs": refs, "sig": sig, "sig_base": sig, "sig_plain": sig, "missing": missing, "dropped": dropped,
-                "n_item_refs": n_item, "prev": None, "grid": None, "_seg_args": (scene, style_info, bool(refs), n_item),
+                "n_item_refs": n_item, "prev": None, "grid": None, "_seg_args": (scene, style_info, bool(refs), n_item), "_ic": ic,
                 "roles": ["场景" if r == scene_img else "角色" for r in head] + ["道具"] * n_item}
-    # 有上一镜画面或构图格子：按优先级重排（角色 > 上一镜 > 构图格子 > 场景卡 > 道具），合计 ≤4
+    # 有上一镜画面或构图格子：按优先级重排（角色 > 上一镜 > 构图格子 > 场景卡 > 道具），合计 ≤ 出图模型的参考图上限
     chars = [r for r in head if r != scene_img]
     items = refs[len(refs) - n_item:] if n_item else []
     ranked = [(r, "角色") for r in chars]
@@ -296,15 +312,15 @@ def _storyboard_request(p, scene, style_info, script, char_manifest) -> dict:
     if scene_img and not prev:
         ranked.append((scene_img, "场景"))
     ranked += [(r, "道具") for r in items]
-    keep = ranked[:generator.MAX_STORYBOARD_REFS]
-    dropped = dropped + [role for _, role in ranked[generator.MAX_STORYBOARD_REFS:]]
+    keep = ranked[:ic.max_refs]
+    dropped = dropped + [role for _, role in ranked[ic.max_refs:]]
     roles = [role for _, role in keep]
     send = [r for r, _ in keep]
     kept_prev = "上一镜" in roles
     kept_grid = "构图" in roles
     sc = scene if "场景" in roles else {**scene, "scene_ref": None}
-    prompt = generator.build_storyboard_prompt(sc, style_info, True, roles.count("道具"),
-                                               ref_roles=roles if (kept_prev or kept_grid) else None)
+    prompt = ic.storyboard_prompt(sc, style_info, True, roles.count("道具"),
+                                  ref_roles=roles if (kept_prev or kept_grid) else None)
 
     def sig_refs(prev_hash):
         out = []
@@ -317,12 +333,14 @@ def _storyboard_request(p, scene, style_info, script, char_manifest) -> dict:
             "missing": missing, "dropped": dropped, "n_item_refs": roles.count("道具"),
             "prev": ({k: prev[k] for k in ("sid", "hash", "source")} if kept_prev else None),
             "grid": ({k: grid[k] for k in ("grid", "cell", "hash")} if kept_grid else None), "roles": roles,
-            "_seg_args": (sc, style_info, True, roles.count("道具"), roles if (kept_prev or kept_grid) else None)}
+            "_seg_args": (sc, style_info, True, roles.count("道具"), roles if (kept_prev or kept_grid) else None), "_ic": ic}
 
 
 def manifest_extra(req: dict) -> dict:
-    """写进 storyboard/manifest.json 的附加字段（上一镜、构图格子、不含上一镜的指纹）。"""
+    """写进 storyboard/manifest.json 的附加字段（上一镜、构图格子、不含上一镜的指纹；第四轮起还有出图模型和模型 ID）。"""
     out = {}
+    if req.get("image_model"):
+        out["image_model"], out["image_model_id"] = req["image_model"], req.get("image_model_id", "")
     if req.get("prev") or req.get("grid"):
         out["sig_base"] = req["sig_base"]
     if req.get("prev"):
@@ -349,14 +367,16 @@ def layout_check(p: pathlib.Path, sid: str, req: dict) -> float | None:
 # 推演：任选一张分镜图 + 「N 秒后/前，换到某机位」→ 新图
 # ============================================================
 
-def derive_prompt(style_info: dict, text: str, target: dict | None = None, has_char_refs: bool = False) -> str:
+def derive_prompt(style_info: dict, text: str, target: dict | None = None, has_char_refs: bool = False, ic=None) -> str:
+    """画面推演的提示词。ic：出图编译器（第四轮任务 1；不给 = 按 agnes-image 写）。"""
     base = ("第一张参考图是同一场戏里的一帧画面。画出「" + text.strip() + "」时的这一帧："
             "场景、光线、人物的服装和发型、人物之间的站位关系都和第一张参考图连续，"
             "机位、景别、人物的动作和朝向按这句话来，不要照搬第一张参考图的构图。")
     if has_char_refs:
         base += "后面的参考图是角色设定图，只用来确定长相、发型和服装。"
     if target:
-        return base + "这一帧要画成下面这个镜头——" + generator.build_storyboard_prompt(target, style_info, True, 0)
+        sbp = ic.storyboard_prompt if ic is not None else generator.build_storyboard_prompt
+        return base + "这一帧要画成下面这个镜头——" + sbp(target, style_info, True, 0)
     return (f"画风：{style_info['prefix']}，{base}{style_info['lighting']}，{style_info['palette']}，"
             f"画面中不要出现任何文字，整张图统一画风：{style_info['prefix']}，"
             f"{style_info.get('sb_quality') or style_info.get('quality', '')}")
@@ -375,6 +395,8 @@ def apply_derived(p: pathlib.Path, sid: str, src: pathlib.Path, info: dict) -> d
     man[sid] = {"path": str(dst), "url": info.get("url", ""), "prompt": info.get("prompt", ""),
                 "sig": info.get("sig", ""), "source": "derive", "locked": True,
                 "derived_from": info.get("src", ""), "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    if info.get("image_model"):  # 第四轮任务 1：推演图是哪个出图模型出的
+        man[sid]["image_model"], man[sid]["image_model_id"] = info["image_model"], info.get("image_model_id", "")
     save_json(sb / "manifest.json", man)
     return man[sid]
 

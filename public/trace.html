@@ -195,17 +195,19 @@ function sbHtml(r) {
   if (b.stale) st.push(`<span class="st red" title="${esc(b.stale)}">过期</span>`);
   if (b.soft) st.push(`<span class="st gray" title="${esc(b.soft)}">软过期</span>`);
   if (b.locked) st.push('<span class="st blue">锁定</span>');
+  if (b.image_switched) st.push(`<span class="st purple" title="${esc(b.image_switched)}">出图模型已切换</span>`);
   const grids = (b.grids || []).map(g => `<details><summary>宫格 ${esc(g.name)}</summary><div class="grid-cells">${g.cells.map(c =>
       `<figure class="${c.chosen ? 'on' : ''}"><a href="${esc(c.url)}" target="_blank"><img loading="lazy" src="${esc(c.url)}"></a>第 ${c.cell} 格${c.total != null ? ` · ${c.total} 分` : ''}${c.chosen ? ' · 已选' : ''}${c.reason ? `<div class="muted">${esc(c.reason)}</div>` : ''}</figure>`).join('')}</div></details>`).join('');
   const top = `<div class="top"><div class="topimg">${b.url ? `<a href="${esc(b.url)}" target="_blank"><img class="sbimg" loading="lazy" src="${esc(b.url)}"></a>` : '<div class="muted">还没出分镜</div>'}</div>
     <div class="topside"><div>${st.join('')}</div>${b.stale ? `<div class="muted">${esc(b.stale)}</div>` : ''}
+      ${b.image_by_label ? `<div class="muted" title="出这张分镜图的出图模型（模型 ID ${esc(b.image_by_id || '')}）">🖼️ ${esc(b.image_by_label)} 出的</div>` : ''}
       <div class="thumbs">${thumbs((b.refs || []).map((x, i) => ({ url: x.url, label: `参考图${i + 1}·${x.role}` }))) || '<span class="muted">没有参考图</span>'}</div>
       ${(b.missing || []).length ? `<div class="lint">缺角色卡：${esc(b.missing.join('、'))}</div>` : ''}
       ${(b.dropped || []).length ? `<div class="lint warning">没挂上：${esc(b.dropped.join('、'))}</div>` : ''}${grids}</div></div>`;
   if (b.error) return `<h4>分镜</h4>${top}<div class="lint">编译出错：${esc(b.error)}</div>`;
   const old = $('c-old').checked && b.used_prompt && b.used_prompt !== b.prompt
     ? `<details open><summary style="color:#e5534b">出图时用的提示词和现在不一样（分镜只有整段记录）</summary><div class="pr">${esc(b.used_prompt)}</div></details>` : '';
-  return `<h4>分镜图和分镜提示词</h4>${top}${segHtml(b.segments)}${statBar(b.stats)}${old}`;
+  return `<h4>分镜图和分镜提示词 · ${esc(b.image_model_label || '')}</h4>${top}${segHtml(b.segments)}${statBar(b.stats)}${old}`;
 }
 // 视频一栏：上面是视频版本（左）+ 首帧、参考图、参考音（右），下面是提示词和对照
 function vidHtml(r) {

@@ -134,6 +134,9 @@ def export_rows(p: pathlib.Path, project: str, meta: dict | None = None) -> list
                 rows.append({"project": project, "series": meta.get("series"), "episode": meta.get("episode"),
                              "kind": "视频" if kind == "video" else "分镜图", "shot": sid, "version": ver,
                              "model": snap.get("model"), "model_label": snap.get("model_label"), "model_id": snap.get("model_id"),
+                             # 出图模型（第四轮任务 1）：分镜图评价 = 出这张图的模型；视频评价 = 出首帧分镜图的模型（旧记录没有就空着）
+                             "image_model": (snap.get("model_label") or "").replace("（分镜）", "") if kind == "storyboard"
+                             else snap.get("frame_image_model_label"),
                              "mode": snap.get("mode"), "resolution": snap.get("resolution"),
                              "writing": snap.get("writing") or "原稿", "variant": snap.get("variant"),
                              "items": {names[k]: v for k, v in (r.get("items") or {}).items()},
@@ -144,9 +147,11 @@ def export_rows(p: pathlib.Path, project: str, meta: dict | None = None) -> list
 
 def to_csv(rows: list[dict]) -> str:
     """CSV 给人看（Excel 直接打开，带 BOM）：不含提示词片段，只有提示词全文。"""
-    cols = ["project", "episode", "kind", "shot", "version", "model_label", "mode", "resolution", "writing", "variant"]
+    cols = ["project", "episode", "kind", "shot", "version", "model_label", "image_model", "mode", "resolution", "writing",
+            "variant"]
     item_cols = [n for _, n in VIDEO_ITEMS] + [n for _, n in SB_ITEMS if n not in dict(VIDEO_ITEMS).values()]
     head = {"project": "项目", "episode": "集", "kind": "类型", "shot": "镜号", "version": "版本", "model_label": "模型",
+            "image_model": "出图模型",
             "mode": "模式", "resolution": "分辨率", "writing": "写法", "variant": "变体"}
     buf = io.StringIO()
     w = csv.writer(buf)

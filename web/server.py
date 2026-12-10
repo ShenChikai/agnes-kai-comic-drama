@@ -50,6 +50,7 @@ safe_paths.install(app)
 # 导入 run.py 的函数
 # ============================================================
 import agnes_client
+import compilers  # 出图模型 / 视频模型编译器（scripts/compilers）
 import run as generator
 
 # ============================================================
@@ -1018,28 +1019,29 @@ def storyboard_one(project_id: str, p: pathlib.Path, script: dict, scene: dict, 
         char_manifest = load_char_manifest(p)
 
         # 与批量生成共用：角色优先三视图（规则 7c），开了画面推演再挂上一镜画面，选过构图格子挂格子，
-        # 再挂场景卡、道具卡，合计不超过 4 张（scripts/continuity.py）
+        # 再挂场景卡、道具卡，合计不超过出图模型的参考图上限（Agnes 4 张，scripts/continuity.py）
         import continuity
         req = continuity.storyboard_request(p, scene, style_info, script, char_manifest)
+        ic = compilers.image_get(req["image_model"])  # 这一镜的出图模型（第四轮任务 1）
+        ist = MODEL_CTX["image_status"](ic.key)
+        if not ist["ok"]:  # 没接入 / 没配 Key：出图前就拦下
+            raise RuntimeError(ist["why"])
         ref_images, missing, dropped = req["refs"], req["missing"], req["dropped"]
         if missing:
             # 缺参考图时直接失败，不再静默退化为文生图（否则会画出错误的角色）
             raise RuntimeError(f"出场角色 {missing} 缺少全身立绘参考图，请先生成角色卡")
         if dropped:
-            log(f"⚠️ 参考图超过 {generator.MAX_STORYBOARD_REFS} 张，没挂上：{dropped}")
+            log(f"⚠️ 参考图超过 {ic.max_refs} 张（{ic.label}），没挂上：{dropped}")
         if req["prev"]:
             log(f"🔗 挂上一镜 {req['prev']['sid']} 的画面（{req['prev']['source']}）")
+        if ic.key != compilers.registry.DEFAULT_IMAGE:
+            log(f"🖼️ 出图模型：{ic.label}")
 
         # 与批量生成共用同一套提示词（含 visual/blocking/负面词/角色一致性约束）
         prompt = req["prompt"]
 
         rl.wait()
-        img_url = client.generate_image(
-            prompt=prompt,
-            size=generator.image_size_for(project_aspect(meta)),
-            reference_images=ref_images if ref_images else None,
-            response_format="url",
-        )
+        img_url = ic.generate(client, prompt, ic.size_for(project_aspect(meta)), ref_images if ref_images else None)
 
         # 下载：临时文件 + 校验 + 原子替换（成功后才覆盖旧分镜，失败时旧图保留）
         sb_dir.mkdir(parents=True, exist_ok=True)
@@ -1245,7 +1247,6 @@ def api_generate_video_scene(project_id: str, sid: str):
     frame_path = frame_info.get("path", "")
     if not frame_url and not (frame_path and pathlib.Path(frame_path).exists()):
         return jsonify({"error": "该场景尚无分镜帧，请先生成分镜帧"}), 400
-    import compilers
     st = MODEL_CTX["model_status"](compilers.model_of(p, scene))
     if not st["ok"]:  # 没接入 / 没配 Key：出片前就明确拦下（第二轮任务 2.5）
         return jsonify({"error": st["why"]}), 400
@@ -1284,7 +1285,6 @@ def api_prompt_preview(project_id: str, sid: str):
         sig_path = p / "videos" / ".sigs" / f"{sid}.json"
         used = json.loads(sig_path.read_text(encoding="utf-8")).get("prompt") if sig_path.exists() else None
         # 按这一镜当前选的视频模型编译（第二轮任务 2.5）；编译器给了逐张参考图（preview_refs）就逐张列出用途
-        import compilers
         from compilers import registry
         mkey = compilers.model_of(p, scene)
         status = MODEL_CTX["model_status"](mkey)
@@ -1312,14 +1312,19 @@ def api_prompt_preview(project_id: str, sid: str):
     import continuity
     req = continuity.storyboard_request(p, scene, style_info, script, load_char_manifest(p), segments=True)
     ref_images, missing, dropped = req["refs"], req["missing"], req["dropped"]
+    ic = compilers.image_get(req["image_model"])
     warnings = []
     if missing:
         warnings.append(f"出场角色 {missing} 缺少角色卡，出分镜会失败")
     if dropped:
-        warnings.append(f"参考图超过 {generator.MAX_STORYBOARD_REFS} 张，没挂上：{dropped}")
+        warnings.append(f"参考图超过 {ic.max_refs} 张（{ic.label}），没挂上：{dropped}")
+    sw = generator.image_switch_reason(p, scene, load_sb_manifest(p).get(sid) or {})         if (p / "storyboard" / f"{sid}.png").exists() else None
+    if sw:
+        warnings.append(sw)
     return jsonify({
         "kind": "storyboard", "style": style, "prompt": req["prompt"], "segments": req.get("segments"),
-        "size": generator.image_size_for(project_aspect(meta)),
+        "image_model": ic.key, "image_model_label": ic.label, "image_model_id": ic.model_id(),
+        "size": ic.size_for(project_aspect(meta)),
         "refs": [{"label": f"{role}·{pathlib.Path(r).stem}", "url": url_of(r)} for r, role in zip(ref_images, req["roles"])],
         "warnings": warnings,
         "used_prompt": (load_sb_manifest(p).get(sid) or {}).get("prompt") or None,

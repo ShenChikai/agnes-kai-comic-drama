@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""视频模型注册表（第二轮任务 2.4，2026-12-09）：网页下拉框、秒数检查、写稿规则、出片和估价都从这里读，前端不写死。
+"""模型注册表（视频：第二轮任务 2.4，2026-12-09；出图：第四轮任务 1，2026-12-11）：网页下拉框、秒数检查、写稿规则、
+出片和估价都从这里读，前端不写死。每项有 kind：video（MODELS）/ image（IMAGE_MODELS）。
 
 以后加一个模型（比如 MiniMax H3）：在 MODELS 里加一项、写一个 compiler（scripts/compilers/<compiler>.py，
 提供 video_request / video_prompt），要出片再写一个客户端并在 PROVIDERS 里声明 Key 存在哪。
@@ -27,15 +28,15 @@ import re
 
 USD_CNY = 7.2  # 只用来把人民币价折成美元显示（国际版参考）
 
-_S25 = {"family": "seedance", "compiler": "seedance", "provider": "seedance", "voice_ref": True, "integrated": True,
+_S25 = {"kind": "video", "family": "seedance", "compiler": "seedance", "provider": "seedance", "voice_ref": True, "integrated": True,
         "seconds": (4, 15), "unit_seconds": 15, "max_audio_seconds": 30, "ref_prefix": "@"}
-_S20 = {"family": "seedance", "compiler": "seedance", "provider": "seedance", "voice_ref": True, "integrated": True,
+_S20 = {"kind": "video", "family": "seedance", "compiler": "seedance", "provider": "seedance", "voice_ref": True, "integrated": True,
         "seconds": (4, 15), "unit_seconds": 15, "max_images": 9, "max_audios": 3, "max_audio_seconds": 15,
         "ref_prefix": ""}
 
 MODELS: dict[str, dict] = {
     "agnes": {
-        "label": "Agnes", "family": "agnes", "compiler": "agnes", "provider": "agnes", "model_id": "agnes-video-2.5",
+        "kind": "video", "label": "Agnes", "family": "agnes", "compiler": "agnes", "provider": "agnes", "model_id": "agnes-video-2.5",
         # 上限见 scripts/agnes_client.py generate_video_full：reference 模式参考图最多 5 张、参考音最多 3 段合计 12 秒
         "seconds": (4, 12), "unit_seconds": 12, "voice_ref": True, "max_images": 5, "max_audios": 3,
         "max_audio_seconds": 12, "integrated": True, "price": None,
@@ -94,6 +95,25 @@ PROVIDERS: dict[str, dict] = {
 
 DEFAULT = "agnes"
 
+# ---------------- 出图模型（第四轮任务 1） ----------------
+# 出图模型管分镜图、构图预览（宫格）、画面推演、顺推重出、分镜清晰化的重画；角色卡、道具卡、场景卡用系列默认的出图模型。
+# 每项字段：kind；label；compiler（compilers/<compiler>.py 里的出图编译器）；provider（出图走哪个客户端，Key 见 PROVIDERS）；
+# model_id；max_refs：一次最多挂几张参考图（分镜按「角色 > 上一镜 > 构图格子 > 场景卡 > 道具卡」取前 max_refs 张）；
+# aspects / sizes：支持的画幅和对应出图尺寸；integrated；price：单价（None = 不估价）。
+IMAGE_MODELS: dict[str, dict] = {
+    "agnes-image": {
+        "kind": "image", "label": "Agnes Image 2.1 Flash", "compiler": "agnes-image", "provider": "agnes",
+        "model_id": "agnes-image-2.1-flash",
+        # 上限见 scripts/agnes_client.py generate_image：reference_images 最多 4 张
+        "max_refs": 4, "aspects": ("portrait", "landscape"),
+        "sizes": {"portrait": "768x1344", "landscape": "1344x768", "square": "1024x1024"},
+        "integrated": True, "price": None, "note": "现有流程，按 Agnes 套餐，不单独估价",
+    },
+}
+DEFAULT_IMAGE = "agnes-image"
+IMAGE_ALIASES = {"agnes": "agnes-image", "agnes-image-2.1-flash": "agnes-image", "agnes-image-2.1": "agnes-image",
+                 "agnesimage": "agnes-image", "agnes image": "agnes-image"}
+
 # 圣经「视频模型」、镜头稿 model: 里的写法 → 注册表的键（键里不能有点：项目 ID、变体文件名只允许字母数字下划线连字符）
 ALIASES = {
     "agnes": "agnes", "agnes-video": "agnes",
@@ -107,6 +127,7 @@ ALIASES = {
 
 # 镜头稿 model: 字段、圣经「视频模型」能写的值（lint 报错时提示用）
 WRITABLE = tuple(MODELS)
+IMAGE_WRITABLE = tuple(IMAGE_MODELS)  # 圣经「出图模型」能写的值
 
 
 def normalize(m) -> str | None:
@@ -184,9 +205,43 @@ def public_list(has_key=None) -> list[dict]:
     for k, v in MODELS.items():
         configured = bool(has_key(v["provider"])) if has_key else False
         est = estimate(k, 1)
-        out.append({"key": k, "label": v["label"], "family": v["family"], "seconds": list(v["seconds"]),
+        out.append({"key": k, "kind": "video", "label": v["label"], "family": v["family"], "seconds": list(v["seconds"]),
                     "unit_seconds": v["unit_seconds"], "voice_ref": v["voice_ref"], "max_images": v["max_images"],
                     "max_audios": v["max_audios"], "integrated": v["integrated"], "configured": configured,
                     "provider": v["provider"], "model_id": v["model_id"], "resolutions": list(v.get("resolutions", ())),
                     "price_per_sec_cny": est["cny"] if est else None, "note": v.get("note", "")})
+    return out
+
+
+# ---------------- 出图模型的查询（第四轮任务 1） ----------------
+
+def image_normalize(m) -> str | None:
+    """出图模型的各种写法 → IMAGE_MODELS 的键；认不出返回 None。"""
+    if not m:
+        return None
+    s = str(m).strip().lower()
+    for cand in (s, s.replace(" ", "").replace("_", "-")):
+        if cand in IMAGE_MODELS:
+            return cand
+        if cand in IMAGE_ALIASES:
+            return IMAGE_ALIASES[cand]
+    return None
+
+
+def image_get(m) -> dict:
+    return IMAGE_MODELS[image_normalize(m) or DEFAULT_IMAGE]
+
+
+def image_label(m) -> str:
+    return image_get(m)["label"]
+
+
+def image_public_list(has_key=None) -> list[dict]:
+    """给网页「🖼️ 出图模型」下拉框：[{key, label, kind, max_refs, aspects, integrated, configured, provider, model_id, note}]。"""
+    out = []
+    for k, v in IMAGE_MODELS.items():
+        out.append({"key": k, "kind": "image", "label": v["label"], "max_refs": v["max_refs"],
+                    "aspects": list(v["aspects"]), "sizes": dict(v["sizes"]), "integrated": v["integrated"],
+                    "configured": bool(has_key(v["provider"])) if has_key else False, "provider": v["provider"],
+                    "model_id": v["model_id"], "price": v.get("price"), "note": v.get("note", "")})
     return out

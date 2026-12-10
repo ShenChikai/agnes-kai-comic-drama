@@ -19,7 +19,7 @@
   .s-最新 { color: #3fb950; border-color: #3fb950; } .s-软过期 { color: #8b949e; border-color: #8b949e; }
   .s-过期, .s-待转换, .s-失败 { color: #e5534b; border-color: #e5534b; } .s-生成中 { color: #d29922; border-color: #d29922; }
   .s-无 { color: #8b949e; border-color: transparent; } .s-锁定, .s-已选, .s-有宫格 { color: #58a6ff; border-color: #58a6ff; }
-  .s-模型已切换 { color: #a371f7; border-color: #a371f7; }
+  .s-模型已切换, .s-出图模型已切换 { color: #a371f7; border-color: #a371f7; }
   .why { font-size: 12px; color: #8b949e; margin-top: 2px; max-width: 280px; }
   img.th { width: 96px; border-radius: 4px; }
   .note { font-size: 13px; color: #8b949e; }
@@ -28,7 +28,7 @@
 </head>
 <body>
 <h1 id="title">镜头板</h1>
-<div class="note">每镜一行。<b>过期</b>（红）= 内容变了要重出；<b>软过期</b>（灰）= 只是上一镜画面变了、或只是提示词模板措辞变了，默认不催；<b>锁定</b> = 接受当前画面；<b>模型已切换</b>（紫）= 现有视频是另一个模型出的，视频本身没坏，要不要重出你定。点状态格子单独重出这一项（出图约 10 秒，视频要排队）。</div>
+<div class="note">每镜一行。<b>过期</b>（红）= 内容变了要重出；<b>软过期</b>（灰）= 只是上一镜画面变了、或只是提示词模板措辞变了，默认不催；<b>锁定</b> = 接受当前画面；<b>模型已切换</b> / <b>出图模型已切换</b>（紫）= 现有视频 / 分镜图是另一个模型出的，本身没坏，要不要重出你定。点状态格子单独重出这一项（出图约 10 秒，视频要排队）。</div>
 <div id="ep-warn"></div>
 <div class="bar">
   <a class="btn-secondary" id="back" href="/">← 回项目页</a>
@@ -65,11 +65,11 @@ async function load() {
     ? `<div class="warn">⚠️ 这一集要重新转换（剧集页「转换」）：${esc(DATA.episode_reasons.join('；'))}</div>` : '';
   $('t').innerHTML = `<tr><th>镜</th><th>分镜</th><th>镜头稿</th><th>构图预览</th><th>分镜图</th><th>视频</th></tr>` +
     DATA.rows.map(r => `<tr>
-      <td><b>${esc(r.id)}</b><div class="why">${esc(r.location)}<br>${esc((r.link || '').split('|')[0])} · ${esc(r.seconds)} 秒 · ${esc(r.model)}</div></td>
+      <td><b>${esc(r.id)}</b><div class="why">${esc(r.location)}<br>${esc((r.link || '').split('|')[0])} · ${esc(r.seconds)} 秒<br>🖼️ ${esc(r.image_model || '')}<br>🎞️ ${esc(r.model)}</div></td>
       <td>${r.thumb ? `<img class="th" src="${r.thumb}">` : ''}</td>
       <td class="cell" onclick="toScript()">${chip(r.script)}</td>
       <td class="cell" onclick="grid('${r.id}')">${chip(r.grid)}</td>
-      <td class="cell" onclick="redo('${r.id}','storyboard')">${chip(r.storyboard)}${evTag((r.eval || {}).storyboard)}</td>
+      <td class="cell" onclick="redo('${r.id}','storyboard')">${chip(r.storyboard)}${r.image_by && r.image_by !== r.image_model ? `<div class="why">由 ${esc(r.image_by)} 出</div>` : ''}${evTag((r.eval || {}).storyboard)}</td>
       <td class="cell" onclick="redo('${r.id}','videos')">${chip(r.video)}${r.takes > 1 ? `<div class="why">📼 ${r.takes} 个版本</div>` : ''}${evTag((r.eval || {}).video)}</td></tr>`).join('');
   if (DATA.rows.some(r => r.storyboard.state === '生成中' || r.video.state === '生成中')) setTimeout(load, 5000);
 }

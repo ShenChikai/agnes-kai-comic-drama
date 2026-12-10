@@ -165,9 +165,10 @@ def same_layout(a, b) -> float:
     return float(np.corrcoef(x, y)[0, 1])
 
 
-def _redraw(client, rl, crop, ref: str, prompt: str, size: tuple[int, int], log=print, tries: int = 2):
+def _redraw(client, rl, crop, ref: str, prompt: str, size: tuple[int, int], log=print, tries: int = 2, ic=None):
     """crop 放大到 size，连同角色参考图交给 Agnes 重画，返回 PIL 图（分辨率是 Agnes 给的，比 size 略小一点）。
-    重画后和输入比整体布局，被参考图拽偏了（换姿势、换构图）就重来，tries 次都不行就报错，调用方保持原图。"""
+    重画后和输入比整体布局，被参考图拽偏了（换姿势、换构图）就重来，tries 次都不行就报错，调用方保持原图。
+    ic：这一镜的出图编译器（第四轮任务 1，重画用这一镜的出图模型）；不给 = 直接调 client.generate_image（agnes-image）。"""
     from PIL import Image
     from agnes_client import download_image
     last = 0.0
@@ -176,8 +177,11 @@ def _redraw(client, rl, crop, ref: str, prompt: str, size: tuple[int, int], log=
             up = pathlib.Path(td) / "crop.png"
             crop.resize(size, Image.LANCZOS).save(up)
             rl.wait()
-            url = client.generate_image(prompt + (STAY_PUT if k else ""), size=f"{size[0]}x{size[1]}",
-                                        reference_images=[str(up), ref], response_format="url")
+            if ic is not None:
+                url = ic.generate(client, prompt + (STAY_PUT if k else ""), f"{size[0]}x{size[1]}", [str(up), ref])
+            else:
+                url = client.generate_image(prompt + (STAY_PUT if k else ""), size=f"{size[0]}x{size[1]}",
+                                            reference_images=[str(up), ref], response_format="url")
             out = pathlib.Path(td) / "out.png"
             download_image(url, out)
             res = Image.open(out).convert("RGB")
@@ -222,7 +226,7 @@ def describe_expression(client, rl, img, face: dict, log=print) -> str:
 
 
 def refine_image(client, rl, img, faces_todo: list[tuple[dict, str]], char_manifest: dict, names: dict,
-                 do_body: bool, do_face: bool, log=print) -> tuple["Image.Image", list[dict]]:
+                 do_body: bool, do_face: bool, log=print, ic=None) -> tuple["Image.Image", list[dict]]:
     """对 faces_todo [(脸框, 角色id)] 逐个处理，返回 (新图, 每张脸的处理记录)。某张脸失败只记录、不影响其他脸。"""
     work = img.copy()
     W, H = work.size
@@ -240,7 +244,7 @@ def refine_image(client, rl, img, faces_todo: list[tuple[dict, str]], char_manif
             if do_body:
                 box = body_box(face, W, H)
                 log(f"    {name}：一遍（身体框 {box}）")
-                p1 = _redraw(client, rl, work.crop(box), ref, _prompt_body(name, expr), (1024, 1792), log)
+                p1 = _redraw(client, rl, work.crop(box), ref, _prompt_body(name, expr), (1024, 1792), log, ic=ic)
                 rec["body"] = True
                 if do_face:
                     # 在一遍结果里再找这张脸，裁头部做二遍；找不到就按比例推
@@ -258,7 +262,7 @@ def refine_image(client, rl, img, faces_todo: list[tuple[dict, str]], char_manif
                     hb = head_box(exp, p1.width, p1.height, HEAD_FACTOR)
                     log(f"    {name}：二遍（头部框 {hb}）")
                     try:
-                        p2 = _redraw(client, rl, p1.crop(hb), ref, _prompt_face(name, expr), (1024, 1024), log)
+                        p2 = _redraw(client, rl, p1.crop(hb), ref, _prompt_face(name, expr), (1024, 1024), log, ic=ic)
                         feather_paste(p1, p2, hb, 16, 12)
                         rec["face"] = True
                     except Exception as e:  # 二遍失败不连累一遍：一遍的结果照样贴回
@@ -268,7 +272,7 @@ def refine_image(client, rl, img, faces_todo: list[tuple[dict, str]], char_manif
             elif do_face:
                 hb = head_box(face, W, H, HEAD_FACTOR_DIRECT)
                 log(f"    {name}：面部（头部框 {hb}）")
-                p2 = _redraw(client, rl, work.crop(hb), ref, _prompt_face(name, expr), (1024, 1024), log)
+                p2 = _redraw(client, rl, work.crop(hb), ref, _prompt_face(name, expr), (1024, 1024), log, ic=ic)
                 feather_paste(work, p2, hb, 14, 10)
                 rec["face"] = True
         except Exception as e:
@@ -350,7 +354,9 @@ def refine_scene(client, rl, sb_dir: pathlib.Path, scene: dict, script_chars: li
     desc = "、".join("%s脸高%d" % (names.get(c, c), round(f["h"])) for f, c in todo)
     log(f"  {sid} 清晰化（{mode}）：{desc}")
 
-    new, report = refine_image(client, rl, img, todo, char_manifest, names, do_body, do_face, log)
+    import compilers
+    ic = compilers.image_for_scene(sb_dir.parent, scene)  # 重画用这一镜的出图模型（第四轮任务 1）
+    new, report = refine_image(client, rl, img, todo, char_manifest, names, do_body, do_face, log, ic=ic)
     if not any(r["body"] or r["face"] for r in report):
         return done("全部失败，保持原图：" + "；".join(r.get("error", "") for r in report)[:200], faces=report)
 
@@ -368,6 +374,7 @@ def refine_scene(client, rl, sb_dir: pathlib.Path, scene: dict, script_chars: li
     entry["path"] = str(img_path)
     entry.pop("url", None)  # 本地合成图没有 Agnes 的 url；视频首帧改发 base64
     passes = sorted(set(prev.get("passes") or []) | {p for r in report for p, ok in (("body", r["body"]), ("face", r["face"])) if ok})
+    entry["refine_image_model"] = ic.key
     return done("已处理：" + "、".join({"body": "一遍(身体)", "face": "二遍(面部)"}[p] for p in passes), passes, report)
 
 
