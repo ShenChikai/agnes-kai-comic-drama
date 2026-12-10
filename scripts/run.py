@@ -115,6 +115,15 @@ STYLE_PRESETS = {
         # horror / creepy（本来不会往那画，写了反而提了这个词）
         "negative": "low quality, blurry, deformed, bad anatomy, watermark, text, readable chinese characters, realistic animal, photorealistic fur, real photo, 2D flat illustration, anime style, thin lineart, sharp edges",
     },
+    # 2026-12-11：真人实拍质感。photoreal=True 时道具卡、场景卡不再追加「不是写实照片」
+    "3D仿真人": {
+        "prefix": "电影/电视剧实拍质感，真实演员，非CG非摆拍，表情松弛自然，像剧集里的一个生活化瞬间，人物在环境里而不是贴在背景前",
+        "lighting": "single directional key light 来自画面内的真实光源（窗户/台灯/天光），侧光或侧逆光，光线有明确方向，阴影自然过渡，environment falling into shadow，no flat front lighting",
+        "palette": "自然肤色，低饱和电影调色，阴影带环境反射色而非纯黑，轻微胶片颗粒",
+        "quality": "cinematic realism, shot on ARRI Alexa, 50mm lens, shallow depth of field, visible pores, fine vellus hair, subsurface scattering, natural skin texture, matte not oily, micro-asymmetry in features, unretouched, photoreal human, 8K",
+        "negative": "plastic skin, wax figure, airbrushed, doll-like, cartoon, anime, CGI render, porcelain skin, beauty filter, flat front lighting, studio beauty light, over-smoothed, waxy highlights, symmetrical AI face, glossy sheen, HDR glow",
+        "photoreal": True,
+    },
 }
 
 GENRE_PRESETS = {

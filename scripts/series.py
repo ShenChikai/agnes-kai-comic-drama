@@ -1603,7 +1603,7 @@ def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
                 prompt = (f"{si['prefix']}，道具设定图，单个物件居中完整展示，质感和画风与角色一致：{it['form']}；"
                           f"辨认标记清楚可见：{bible.item_mark(it, None)}；"
                           f"纯浅灰色背景，没有人、没有手、没有场景，均匀柔和的棚拍光，略俯视角度；"
-                          f"{si.get('quality', '')}，不是写实照片，画面中不要出现任何可读的文字"
+                          f"{si.get('quality', '')}{'' if si.get('photoreal') else '，不是写实照片'}，画面中不要出现任何可读的文字"
                           f"，avoid: {si.get('negative', '')}")
                 rl.wait()
                 try:
@@ -1633,7 +1633,7 @@ def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
                 camera = bible.scene_card_camera.get(name, "全景，平视，完整展示整个空间的布局、陈设和灯光")
                 prompt = (f"{si['prefix']}，场景设定图，空镜，画面里没有任何人物和动物：{name}——{look}；"
                           f"{camera}，{si['lighting']}，{si['palette']}；"
-                          f"{si.get('quality', '')}，不是写实照片，画面中不要出现任何可读的文字"
+                          f"{si.get('quality', '')}{'' if si.get('photoreal') else '，不是写实照片'}，画面中不要出现任何可读的文字"
                           f"，avoid: {si.get('negative', '')}, character, person, animal")
                 rl.wait()
                 try:
