@@ -478,7 +478,7 @@ def api_models():
 @app.route("/api/styles", methods=["GET"])
 def api_styles():
     return jsonify({
-        "styles": ["三渲二国风", "水墨", "赛博朋克", "日系动漫", "古风权谋写实", "国风厚涂"],
+        "styles": list(generator.STYLE_PRESETS),
         "genres": ["仙侠", "宫斗", "江湖", "都市"],
     })
 
