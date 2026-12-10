@@ -16,7 +16,7 @@
 .muted{color:var(--mute);font-size:12px}
 .legend span{display:inline-block;padding:1px 8px;border-radius:4px;margin-right:4px;font-size:12px}
 .rows{overflow-x:auto}
-.row{display:grid;grid-template-columns:250px minmax(300px,1fr) 190px minmax(320px,1fr) 230px 270px;gap:10px;min-width:1600px;
+.row{display:grid;grid-template-columns:260px minmax(380px,1fr) minmax(400px,1.1fr) 270px;gap:14px;min-width:1360px;
   border-top:1px solid var(--edge);padding:10px 0}
 .row.hide{display:none}
 .col{min-width:0}
@@ -24,10 +24,15 @@
 .sid{font-size:15px;font-weight:700}
 .fld{margin:2px 0;line-height:1.5;word-break:break-all}
 .fld b{color:var(--mute);font-weight:600;margin-right:4px}
-.col:first-child .fld{max-height:9.5em;overflow:auto}  /* keyframe、motion 动辄几百字：每个字段限高、自己滚动，一行不至于超过一屏 */
+.col.fields{max-height:640px;overflow:auto;padding-right:4px}  /* 镜头稿字段多：整栏限高自己滚动，每行高度由提示词那两栏决定 */
+.col.fields .fld{max-height:9.5em;overflow:auto}
+.top{display:flex;gap:10px;margin-bottom:8px;align-items:flex-start}
+.topimg{flex:0 0 46%}
+.toptakes{flex:0 0 52%}
+.topside{flex:1 1 auto;min-width:0}  /* keyframe、motion 动辄几百字：每个字段限高、自己滚动，一行不至于超过一屏 */
 .lint{color:#e5534b;font-size:12px;display:block}
 .lint.warning{color:#d29922}
-.pr{max-height:280px;overflow:auto;line-height:1.65;border:1px solid var(--edge);border-radius:6px;padding:6px 8px;background:var(--card);white-space:pre-wrap;word-break:break-all}
+.pr{max-height:340px;overflow:auto;line-height:1.65;border:1px solid var(--edge);border-radius:6px;padding:6px 8px;background:var(--card);white-space:pre-wrap;word-break:break-all}
 .sg{border-radius:3px}
 .s-field{background:rgba(63,185,80,.20)} .s-char{background:rgba(88,166,255,.24)} .s-item{background:rgba(57,197,207,.22)}
 .s-scene{background:rgba(57,197,207,.22)} .s-style{background:rgba(210,153,34,.24)} .s-model{background:rgba(163,113,247,.24)}
@@ -183,33 +188,36 @@ function fieldsHtml(r) {
     ${other.map(lintHtml).join('')}
     ${keys.map(k => `<div class="fld"><b>${k}</b>${val(k, f[k])}${lintHtml(k)}</div>`).join('')}`;
 }
+const thumbs = list => list.map(x => `<figure>${x.url ? `<a href="${esc(x.url)}" target="_blank"><img loading="lazy" src="${esc(x.url)}"></a>` : ''}${esc(x.label)}</figure>`).join('');
+// 分镜一栏：上面是分镜图（左）+ 参考图和状态（右），下面是提示词
 function sbHtml(r) {
-  const b = r.storyboard;
-  if (b.error) return `<div class="lint">编译出错：${esc(b.error)}</div>`;
-  const old = $('c-old').checked && b.used_prompt && b.used_prompt !== b.prompt
-    ? `<details open><summary style="color:#e5534b">出图时用的提示词和现在不一样（分镜只有整段记录）</summary><div class="pr">${esc(b.used_prompt)}</div></details>` : '';
-  return `<h4>分镜提示词</h4>${segHtml(b.segments)}${statBar(b.stats)}${old}
-    <div class="thumbs">${b.refs.map((x, i) => `<figure>${x.url ? `<a href="${esc(x.url)}" target="_blank"><img loading="lazy" src="${esc(x.url)}"></a>` : ''}参考图${i + 1}·${esc(x.role)}</figure>`).join('') || '<span class="muted">没有参考图</span>'}</div>
-    ${(b.missing || []).length ? `<div class="lint">缺角色卡：${esc(b.missing.join('、'))}</div>` : ''}
-    ${(b.dropped || []).length ? `<div class="lint warning">没挂上：${esc(b.dropped.join('、'))}</div>` : ''}`;
-}
-function sbImgHtml(r) {
   const b = r.storyboard, st = [];
   if (b.stale) st.push(`<span class="st red" title="${esc(b.stale)}">过期</span>`);
   if (b.soft) st.push(`<span class="st gray" title="${esc(b.soft)}">软过期</span>`);
   if (b.locked) st.push('<span class="st blue">锁定</span>');
   const grids = (b.grids || []).map(g => `<details><summary>宫格 ${esc(g.name)}</summary><div class="grid-cells">${g.cells.map(c =>
       `<figure class="${c.chosen ? 'on' : ''}"><a href="${esc(c.url)}" target="_blank"><img loading="lazy" src="${esc(c.url)}"></a>第 ${c.cell} 格${c.total != null ? ` · ${c.total} 分` : ''}${c.chosen ? ' · 已选' : ''}${c.reason ? `<div class="muted">${esc(c.reason)}</div>` : ''}</figure>`).join('')}</div></details>`).join('');
-  return `<h4>分镜图</h4>${b.url ? `<a href="${esc(b.url)}" target="_blank"><img class="sbimg" loading="lazy" src="${esc(b.url)}"></a>` : '<div class="muted">还没出分镜</div>'}
-    <div>${st.join('')}</div>${b.stale ? `<div class="muted">${esc(b.stale)}</div>` : ''}${grids}`;
+  const top = `<div class="top"><div class="topimg">${b.url ? `<a href="${esc(b.url)}" target="_blank"><img class="sbimg" loading="lazy" src="${esc(b.url)}"></a>` : '<div class="muted">还没出分镜</div>'}</div>
+    <div class="topside"><div>${st.join('')}</div>${b.stale ? `<div class="muted">${esc(b.stale)}</div>` : ''}
+      <div class="thumbs">${thumbs((b.refs || []).map((x, i) => ({ url: x.url, label: `参考图${i + 1}·${x.role}` }))) || '<span class="muted">没有参考图</span>'}</div>
+      ${(b.missing || []).length ? `<div class="lint">缺角色卡：${esc(b.missing.join('、'))}</div>` : ''}
+      ${(b.dropped || []).length ? `<div class="lint warning">没挂上：${esc(b.dropped.join('、'))}</div>` : ''}${grids}</div></div>`;
+  if (b.error) return `<h4>分镜</h4>${top}<div class="lint">编译出错：${esc(b.error)}</div>`;
+  const old = $('c-old').checked && b.used_prompt && b.used_prompt !== b.prompt
+    ? `<details open><summary style="color:#e5534b">出图时用的提示词和现在不一样（分镜只有整段记录）</summary><div class="pr">${esc(b.used_prompt)}</div></details>` : '';
+  return `<h4>分镜图和分镜提示词</h4>${top}${segHtml(b.segments)}${statBar(b.stats)}${old}`;
 }
+// 视频一栏：上面是视频版本（左）+ 首帧、参考图、参考音（右），下面是提示词和对照
 function vidHtml(r) {
-  const v = r.video;
-  if (v.error) return `<div class="lint">编译出错：${esc(v.error)}</div>`;
-  const st = [];
+  const v = r.video, st = [];
   if (v.stale) st.push(`<span class="st red" title="${esc(v.stale)}">过期</span>`);
   if (v.soft) st.push(`<span class="st gray" title="${esc(v.soft)}">软过期</span>`);
   if (v.switched) st.push(`<span class="st purple" title="${esc(v.switched)}">模型已切换</span>`);
+  const top = `<div class="top"><div class="toptakes" id="tk-${r.id}">${takesHtml(r)}</div>
+    <div class="topside"><div>${st.join('')}</div><div class="thumbs">${thumbs(v.refs || [])}</div>
+      ${(v.audios || []).map(a => `<div class="muted">🎙 ${esc(a.name)} <audio controls preload="none" src="${esc(a.url)}" style="height:26px;width:190px;max-width:100%;vertical-align:middle"></audio></div>`).join('')}</div></div>`;
+  const head = `<h4>视频 · ${esc(v.model_label)}${v.label ? ' · ' + esc(v.label) : ''}${v.setting && v.setting !== 'auto' ? `（这一镜指定了${v.setting === 'keyframe' ? '首帧' : '参考'}）` : ''}</h4>`;
+  if (v.error) return head + top + `<div class="lint">编译出错：${esc(v.error)}</div>`;
   let old = null, oldNote = '';
   if ($('c-old').checked && v.used) {
     if (v.used.segments) old = v.used.segments;
@@ -218,16 +226,12 @@ function vidHtml(r) {
   }
   const cmp = v.compare ? (v.compare.error ? `<div class="lint">对照编译出错：${esc(v.compare.error)}</div>`
     : `<h4 style="margin-top:8px">对照：${esc(v.compare.model_label)} · ${esc(v.compare.label)}</h4>${segHtml(v.compare.segments)}${statBar(v.compare.stats)}`) : '';
-  return `<h4>视频提示词 · ${esc(v.model_label)} · ${esc(v.label)}${v.setting !== 'auto' ? `（这一镜指定了${v.setting === 'keyframe' ? '首帧' : '参考'}）` : ''}</h4>
-    <div>${st.join('')}</div>${segHtml(v.segments, old)}${statBar(v.stats)}${oldNote}
-    <div class="thumbs">${v.refs.map(x => `<figure>${x.url ? `<a href="${esc(x.url)}" target="_blank"><img loading="lazy" src="${esc(x.url)}"></a>` : ''}${esc(x.label)}</figure>`).join('')}</div>
-    ${v.audios.map(a => `<div class="muted">🎙 ${esc(a.name)} <audio controls preload="none" src="${esc(a.url)}" style="height:26px;width:210px;max-width:100%;vertical-align:middle"></audio></div>`).join('')}
-    ${cmp}`;
+  return head + top + segHtml(v.segments, old) + statBar(v.stats) + oldNote + cmp;
 }
 function takesHtml(r) {
   const list = r.takes.list.filter(t => !t.discarded).slice().reverse();
   const pick = PICK[r.id] || [];
-  return `<h4>视频版本（${list.length}）</h4>` + (list.map(t => `<div class="take ${t.current ? 'cur' : ''}">
+  return `<div class="muted" style="margin-bottom:2px">视频版本（${list.length}）</div>` + (list.map(t => `<div class="take ${t.current ? 'cur' : ''}">
       <label><input type="checkbox" ${pick.includes(t.id) ? 'checked' : ''} onchange="pickTake('${r.id}','${esc(t.id)}',this.checked)" title="勾两个，点下面「并排对照」"></label>
       ${t.current ? '<b style="color:#58a6ff">● 当前</b> ' : ''}${esc(t.model_label || t.model)} · ${t.legacy ? '旧视频' : (t.mode === 'keyframe' ? '首帧' : '参考')}${t.resolution ? ' · ' + esc(t.resolution) : ''}
       <div class="muted">${esc(t.created_at || '')}${t.actual_seconds ? ' · ' + t.actual_seconds + ' 秒' : ''}${t.writing && t.writing !== '原稿' ? ' · ' + esc(t.writing) : ''}</div>
@@ -287,8 +291,8 @@ async function saveEval(sid, kind, ver) {
 function render() {
   if (!D) return;
   $('rows').innerHTML = D.rows.map(r => `<div class="row" data-sid="${r.id}">
-    <div class="col">${fieldsHtml(r)}</div><div class="col">${sbHtml(r)}</div><div class="col">${sbImgHtml(r)}</div>
-    <div class="col">${vidHtml(r)}</div><div class="col">${takesHtml(r)}</div><div class="col" id="ev-${r.id}">${evalHtml(r)}</div></div>`).join('');
+    <div class="col fields">${fieldsHtml(r)}</div><div class="col">${sbHtml(r)}</div>
+    <div class="col">${vidHtml(r)}</div><div class="col" id="ev-${r.id}">${evalHtml(r)}</div></div>`).join('');
   applyFilter();
 }
 function applyFilter() {
@@ -311,7 +315,7 @@ function playInline(btn, url) {
 }
 function pickTake(sid, tid, on) {
   let p = PICK[sid] || []; p = p.filter(x => x !== tid); if (on) p.push(tid); PICK[sid] = p.slice(-2);
-  const r = D.rows.find(x => x.id === sid); document.querySelector(`.row[data-sid="${sid}"] .col:nth-child(5)`).innerHTML = takesHtml(r);
+  const r = D.rows.find(x => x.id === sid); $(`tk-${sid}`).innerHTML = takesHtml(r);
 }
 function openCmp(sid) {
   const r = D.rows.find(x => x.id === sid); const ts = (PICK[sid] || []).map(id => r.takes.list.find(t => t.id === id)).filter(Boolean);
