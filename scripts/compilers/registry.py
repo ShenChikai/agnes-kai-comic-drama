@@ -13,7 +13,15 @@
 - voice_ref：支不支持参考音；max_images / max_audios / max_audio_seconds：一次请求的参考素材上限（全模态参考模式）；
 - ref_prefix：提示词里引用素材的写法前缀（2.5 写「@图片1」，2.0 写「图片1」，各自中文文档的提示词规则）；
 - integrated：代码接没接好（没接好的只能预览提示词）；
-- price：估价用。{"cny_per_mtok": {分辨率: 元/百万 token}, "resolution": 默认分辨率}；None = 不估价。
+- price：估价用。按 token 计费的写 {"cny_per_mtok": {分辨率: 元/百万 token}, "resolution": 默认分辨率}，
+  按秒计费的写 {"cny_per_sec": {分辨率: 元/秒}, "resolution": 默认分辨率}；None = 不估价。
+- ref_cap：一镜最多挂几张参考图（防指令过载，不写 = compilers/seedance.py 的 MAX_REFS 9 张）；
+  ref_image_word / ref_audio_word：提示词里怎么叫素材（Seedance「图片1」「音频1」，HappyWan 中文文档「图1」「音频1」）。
+
+HappyWan（阿里云百炼，第四轮任务 2，2026-12-11 读官方模型页 help.aliyun.com/zh/model-studio/happywan、happywan-prime）：
+- 按输出视频秒数计费，单价按输出分辨率；有参考视频时输入视频另按秒计费（我们不传参考视频）；请求失败不收费。
+- 北京（cn-beijing）原价，元/秒：happywan 480P 0.3、720P 0.6、1080P 1.2；happywan-prime 0.45、0.9、1.8
+  （东京、法兰克福、弗吉尼亚、香港同价；新加坡贵一些：happywan 0.37471 / 0.74942 / 1.49884）。控制台可能有活动价，以账单为准。
 
 价格（2026-12-09 读火山方舟「模型价格」文档 docs.volcengine.com/docs/82379/1544106，在线推理、输入不含视频）：
 - 单价（元/百万 token）：2.5：480p/720p 70、1080p 77；2.5 Flash：46；2.0：480p/720p 46、1080p 51；2.0 fast：37；2.0 mini：23。
@@ -91,7 +99,26 @@ PROVIDERS: dict[str, dict] = {
                  "models_field": "SEEDANCE_MODEL_IDS",
                  "default_base": "https://ark.cn-beijing.volces.com/api/v3",  # 国内火山方舟（默认）
                  "intl_base": "https://ark.ap-southeast.bytepluses.com/api/v3"},  # 国际版 BytePlus
+    # 阿里云百炼（第四轮任务 2）：地址 = https://{Workspace ID}.{地域}.maas.aliyuncs.com；Key 也认环境变量 DASHSCOPE_API_KEY
+    "happywan": {"label": "HappyWan（阿里云百炼）", "key_field": "HAPPYWAN_API_KEY", "workspace_field": "HAPPYWAN_WORKSPACE_ID",
+                 "region_field": "HAPPYWAN_REGION", "models_field": "HAPPYWAN_MODEL_IDS", "default_region": "cn-beijing",
+                 "regions": {"cn-beijing": "北京", "ap-southeast-1": "新加坡", "ap-northeast-1": "日本东京",
+                             "eu-central-1": "德国法兰克福", "us-east-1": "美国弗吉尼亚", "cn-hongkong": "中国香港"},
+                 "env_keys": ("HAPPYWAN_API_KEY", "DASHSCOPE_API_KEY")},
 }
+
+# ---- HappyWan（阿里云百炼，第四轮任务 2）：单次 2–45 秒（我们单镜先按 4–15 收，和 Seedance 一致）；
+#      参考图 50 张（先挂 9 张防指令过载，ref_cap 可调）、参考音 10 段合计 ≤45 秒；首帧和参考素材互斥 ----
+_HW = {"kind": "video", "family": "seedance", "compiler": "happywan", "provider": "happywan", "voice_ref": True,
+       "integrated": True, "seconds": (4, 15), "unit_seconds": 15, "max_images": 50, "max_audios": 10,
+       "max_audio_seconds": 45, "ref_cap": 9, "ref_prefix": "", "ref_image_word": "图", "ref_audio_word": "音频",
+       "resolutions": ("480p", "720p", "1080p")}
+MODELS["happywan"] = {**_HW, "label": "HappyWan（万相 4.0）", "model_id": "happywan",
+                      "price": {"cny_per_sec": {"480p": 0.3, "720p": 0.6, "1080p": 1.2}, "resolution": "720p"},
+                      "note": "阿里云百炼；720p 0.6 元/秒，480p 0.3 元/秒"}
+MODELS["happywan-prime"] = {**_HW, "label": "HappyWan Prime（优速）", "model_id": "happywan-prime",
+                            "price": {"cny_per_sec": {"480p": 0.45, "720p": 0.9, "1080p": 1.8}, "resolution": "720p"},
+                            "note": "阿里云百炼；更快、能力相同；720p 0.9 元/秒"}
 
 DEFAULT = "agnes"
 
@@ -123,6 +150,8 @@ ALIASES = {
     "seedance2.0": "seedance2", "seedance-2.0": "seedance2", "seedance 2.0": "seedance2", "seedance-2": "seedance2",
     "seedance2.0-fast": "seedance2-fast", "seedance-2.0-fast": "seedance2-fast", "seedance 2.0 fast": "seedance2-fast",
     "seedance2.0-mini": "seedance2-mini", "seedance-2.0-mini": "seedance2-mini", "seedance 2.0 mini": "seedance2-mini",
+    "happy-wan": "happywan", "happywan-standard": "happywan", "wan4": "happywan", "wan-4.0": "happywan", "万相4.0": "happywan",
+    "happywanprime": "happywan-prime", "happy-wan-prime": "happywan-prime", "happywan prime": "happywan-prime",
 }
 
 # 镜头稿 model: 字段、圣经「视频模型」能写的值（lint 报错时提示用）
@@ -190,6 +219,11 @@ def estimate(m, seconds: float, resolution: str | None = None) -> dict | None:
     p = MODELS[key].get("price")
     if not p:
         return None
+    if "cny_per_sec" in p:  # 按秒计费（HappyWan）：输出秒数 × 分辨率单价
+        r = (resolution or "").lower()
+        res = r if r in p["cny_per_sec"] else p["resolution"]
+        cny = p["cny_per_sec"][res] * float(seconds)
+        return {"tokens": None, "cny": round(cny, 2), "usd": round(cny / USD_CNY, 3), "resolution": res}
     res = resolution if resolution in p["cny_per_mtok"] else p["resolution"]
     table = RES_PIXELS_20 if key.startswith("seedance2") else RES_PIXELS
     w, hgt = table.get(res, table["720p"])

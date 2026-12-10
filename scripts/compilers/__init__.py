@@ -28,6 +28,9 @@ def get(model: str):
     if comp == "seedance":
         from .seedance import SeedanceCompiler
         return SeedanceCompiler(key)
+    if comp == "happywan":  # 阿里云百炼 HappyWan（第四轮任务 2）
+        from .happywan import HappyWanCompiler
+        return HappyWanCompiler(key)
     from .agnes import AgnesCompiler
     return AgnesCompiler()
 

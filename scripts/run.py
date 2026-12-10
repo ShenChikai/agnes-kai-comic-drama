@@ -1451,7 +1451,7 @@ def generate_scene_video(agnes_client, project_dir: pathlib.Path, scene: dict, s
     import compilers
     import takes as T
     from compilers import registry
-    from seedance_client import probe_duration
+    from video_client_base import probe_duration
     sid = scene["id"]
     key = compilers.model_of(project_dir, scene)
     prov = registry.MODELS[key]["provider"]
@@ -1603,7 +1603,7 @@ def _generate_videos_workers(clients: list, script: dict, sb_manifest: dict,
                 continue
             except Exception as e:
                 msg = str(e)
-                from seedance_client import SeedanceError
+                from video_client_base import VideoAPIError as SeedanceError  # Seedance、HappyWan 的接口错误都是它的子类
                 if prov != "agnes" and (re.search(r"HTTP 40[13]", msg) or isinstance(e, SeedanceError)):
                     # 别的模型：Key 失效不影响 Agnes 线程；接口明确报错（参数不对、任务 failed）重试也没用
                     print(f"  ❌ {sid}：{msg[:300]}")

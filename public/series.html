@@ -214,7 +214,7 @@ async function createSeries() {
 async function fillSeriesModel(cur) {
   const sel = $('series-vmodel'); if (!sel) return;
   try { const r = await api('/api/video-models');
-    sel.innerHTML = r.models.map(m => `<option value="${m.key}" ${m.key === cur ? 'selected' : ''}>${esc(m.label)}${m.status.ok ? '' : (m.integrated ? '（未配 Key）' : '（未接入）')}</option>`).join('');
+    sel.innerHTML = r.models.map(m => `<option value="${m.key}" ${m.key === cur ? 'selected' : ''}>${esc(m.label)}${m.status.ok ? '' : (m.integrated ? `（${m.status.short || '未配 Key'}）` : '（未接入）')}</option>`).join('');
   } catch (e) { /* 拿不到列表就只显示当前值 */ }
 }
 async function setSeriesModel(model) {

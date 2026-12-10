@@ -39,6 +39,7 @@ def register(app, ctx: dict):
     validate_project = ctx["validate_project"]
     load_script = ctx["load_script"]
     has_key = ctx["has_key"]  # has_key(provider) → Key 配没配（server.py：Agnes 看 get_env，Seedance 看 config.json / 环境变量）
+    provider_missing = ctx.get("provider_missing")  # provider → 缺什么配置的说明（HappyWan 还要 Workspace ID，第四轮任务 2）
     base = ctx["SKILL_DIR"] / "output"
 
     def series_dir(name: str) -> pathlib.Path | None:
@@ -79,7 +80,8 @@ def register(app, ctx: dict):
         if not spec["integrated"]:
             return {"ok": False, "why": f"{spec['label']} 还没接入，只能预览提示词"}
         if prov and not has_key(spec["provider"]):
-            return {"ok": False, "why": f"还没配 {prov['label']} 的 API Key（设置页填写）"}
+            why = (provider_missing(spec["provider"]) if provider_missing else "") or f"还没配 {prov['label']} 的 API Key（设置页填写）"
+            return {"ok": False, "why": why, "short": "未配 Key" if "API Key" in why else "未配置"}
         return {"ok": True, "why": ""}
 
     def bible_image_model(meta: dict) -> str:
