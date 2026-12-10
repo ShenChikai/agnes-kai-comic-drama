@@ -80,7 +80,9 @@ def sb_parts(scene: dict, style_info: dict, req: dict) -> dict:
             "camera": h(scene.get("camera", "")), "place": h([scene.get("location", ""), scene.get("time", "")]),
             "visual": h(scene.get("sb_visual", scene.get("visual", ""))), "mood": h(scene.get("mood", "")),
             "style": h({k: style_info.get(k) for k in style_keys}), "refs": refs,
-            "template": template_version("storyboard")}
+            "template": template_version("storyboard"),
+            # 出图模型和模型 ID（第四轮任务 1）：不算内容项（不在 SB_CONTENT 里），切模型由 run.stale_report 的 image_switched 报
+            "image_model": h([req.get("image_model") or "agnes-image", req.get("image_model_id") or ""])}
 
 
 def video_parts(p: pathlib.Path, scene: dict, script: dict, style_info: dict, req: dict, label: str) -> dict:
@@ -156,7 +158,8 @@ def episode_deps(e, script: dict) -> dict:
     """一集项目依赖的圣经条目（按角色、道具、场景分节）和镜头稿本身的哈希。和 series.build_script 用到的字段一致。"""
     b = e.bible
     out = {"episode_md": h(e.path.read_text(encoding="utf-8")), "style": e.cfg.get("style", ""),
-           "video_model": e.cfg.get("video_model", "agnes"), "items": {}, "chars": {}, "scenes": {}}
+           "video_model": e.cfg.get("video_model", "agnes"), "image_model": e.cfg.get("image_model", "agnes-image"),
+           "items": {}, "chars": {}, "scenes": {}}
     for c in script.get("characters", []):
         cid = c["id"]
         if cid in b.chars:
@@ -219,6 +222,8 @@ def series_report(series_dir: pathlib.Path) -> dict:
             reasons.append("画风换了")
         if old.get("video_model") != new["video_model"]:
             reasons.append("视频模型换了")
+        if old.get("image_model", "agnes-image") != new["image_model"]:  # 旧记录没这一项 = agnes-image（第四轮任务 1）
+            reasons.append("出图模型换了")
         for sec, name in (("chars", "角色"), ("items", "道具"), ("scenes", "场景")):
             for k in sorted(set(old.get(sec, {})) | set(new[sec])):
                 if old.get(sec, {}).get(k) != new[sec].get(k):

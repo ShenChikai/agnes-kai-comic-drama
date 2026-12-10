@@ -54,7 +54,8 @@ def register(app, ctx: dict) -> None:
             return jsonify({"error": f"{sid} 没有视频版本 {tid}"}), 404
         snap = {"take": tid, **{k: t.get(k) for k in ("model", "model_label", "model_id", "mode", "mode_label", "resolution",
                                                        "writing", "variant", "prompt", "segments", "tokens",
-                                                       "actual_seconds", "created_at", "legacy")}}
+                                                       "actual_seconds", "created_at", "legacy",
+                                                       "frame_image_model", "frame_image_model_label")}}
         return jsonify({"ok": True, "eval": E.set_video(p, sid, tid, request.get_json(force=True, silent=True) or {}, snap)})
 
     @app.route("/api/projects/<pid>/evaluations/storyboard/<sid>", methods=["PUT"])
@@ -72,7 +73,11 @@ def register(app, ctx: dict) -> None:
             info = (json.loads((p / "storyboard" / "manifest.json").read_text(encoding="utf-8")) or {}).get(sid) or {}
         except Exception:
             info = {}
-        snap = {"version": ver, "prompt": info.get("prompt"), "model": "agnes-image", "model_label": "agnes-image（分镜）",
+        import run as generator
+        from compilers import registry
+        ikey, iid = generator.recorded_image_model(info)  # 这张分镜图是哪个出图模型出的（第四轮任务 1；旧记录 = agnes-image）
+        snap = {"version": ver, "prompt": info.get("prompt"), "model": ikey,
+                "model_label": registry.image_label(ikey) + "（分镜）", "model_id": iid,
                 "at": info.get("at") or info.get("generated_at")}
         # 片段：现在编译出的提示词和出图时一样，才把现在的片段当作当时的片段存下
         try:

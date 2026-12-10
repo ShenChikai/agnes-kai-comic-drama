@@ -300,14 +300,16 @@ class AgnesClient:
         size: str = "1024x1792",
         reference_images: list[str] | None = None,
         response_format: str = "url",
+        model: str = "agnes-image-2.1-flash",
     ) -> pathlib.Path:
-        """生成图片并保存到本地文件。"""
+        """生成图片并保存到本地文件。model：出图模型 ID（第四轮任务 1 起由出图编译器传，默认值不变）。"""
         out = pathlib.Path(out_path)
         out.parent.mkdir(parents=True, exist_ok=True)
 
         result = self.generate_image(
             prompt=prompt,
             size=size,
+            model=model,
             reference_images=reference_images,
             response_format=response_format,
         )

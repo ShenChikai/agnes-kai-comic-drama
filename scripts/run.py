@@ -557,12 +557,16 @@ def compose_char_sheet(char_dir: pathlib.Path, cid: str) -> pathlib.Path | None:
 
 def generate_characters(client: AgnesClient, script: dict, style: str,
                         char_dir: pathlib.Path, cp: Checkpoint,
-                        rate_limiter: RateLimiter, aspect: str = "portrait") -> dict:
+                        rate_limiter: RateLimiter, aspect: str = "portrait",
+                        image_model: str | None = None) -> dict:
     """用 agnes-image-2.1-flash 为每个角色出图：全身立绘、半身特写、侧面+背面（再和全身立绘拼成三视图）；tier == "main" 的角色再出一张表情图。
 
     三视图（{cid}_sheet.png）是分镜的首选参考图（pick_storyboard_ref）：全身立绘被当参考图时，分镜会照搬
     正面站桩和背景（规则 7c）。原来的 Q 版头像从来没被流水线用到，2026-12-01 起不再生成。
-    aspect: portrait(默认)/landscape，只影响全身和半身。"""
+    aspect: portrait(默认)/landscape，只影响全身和半身。
+    image_model：出图模型（第四轮任务 1）。角色卡不跟每镜走：不给时系列剧用圣经「出图模型」、其他项目用项目的出图模型。"""
+    import compilers
+    ic = compilers.image_get(image_model or compilers.card_image_model(char_dir.parent))
 
     if cp.is_done("characters"):
         print("✅ 角色卡已存在，跳过")
@@ -671,13 +675,8 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
 
             rate_limiter.wait()
             try:
-                client.generate_image_to_file(
-                    prompt=prompt,
-                    out_path=out_path,
-                    size=sizes.get(img_type) or image_size_for(aspect),
-                    reference_images=ref,
-                    response_format="url",
-                )
+                ic.generate_to_file(client, prompt=prompt, out_path=out_path,
+                                    size=sizes.get(img_type) or ic.size_for(aspect), reference_images=ref)
                 char_images.append(str(out_path))
                 if img_type == "full":
                     full_path = out_path
@@ -733,7 +732,8 @@ def pick_storyboard_ref(images: list[str]) -> str | None:
             or next((img for img in existing if "full" in pathlib.Path(img).name), None))
 
 
-MAX_STORYBOARD_REFS = 4  # agnes-image 参考图上限
+# agnes-image 参考图上限（第四轮任务 1 起在出图注册表 registry.IMAGE_MODELS 的 max_refs，这里留个名字给老代码）
+MAX_STORYBOARD_REFS = 4
 
 
 def project_style(project_dir: pathlib.Path, meta: dict | None = None) -> str:
@@ -786,25 +786,28 @@ def load_scene_manifest(project_dir: pathlib.Path) -> dict:
 
 
 def collect_storyboard_refs(scene: dict, char_manifest: dict, item_manifest: dict | None = None,
-                            scene_manifest: dict | None = None) -> tuple[list[str], list[str], int, list[str]]:
+                            scene_manifest: dict | None = None,
+                            max_refs: int | None = None) -> tuple[list[str], list[str], int, list[str]]:
     """本镜分镜参考图（批量与单镜接口共用）：先放出场角色（优先三视图），再放场景卡（scene["scene_ref"]），
     最后放本镜道具卡（scene["items"]），合计不超过 MAX_STORYBOARD_REFS 张，角色优先。
 
     返回 (参考图, 缺参考图的角色 ID, 其中道具卡张数, 超出上限被丢掉的 ID)。缺角色参考图时调用方应让本镜失败；
     缺道具卡不算失败（道具形制和辨认标记已写进 keyframe 文字）。
+    max_refs：出图模型的参考图上限（第四轮任务 1，出图编译器传进来）；不给 = MAX_STORYBOARD_REFS（agnes-image 的 4 张）。
     """
+    limit = max_refs or MAX_STORYBOARD_REFS
     char_refs, missing, dropped = [], [], []
     for cid in scene.get("characters", []):
         img = pick_storyboard_ref((char_manifest.get(cid) or {}).get("images", []))
         if not img:
             missing.append(cid)
-        elif len(char_refs) < MAX_STORYBOARD_REFS:
+        elif len(char_refs) < limit:
             char_refs.append(img)
         else:
             dropped.append(cid)
     # 场景卡：固定场景（家、店）的空镜设定图，让布局、陈设和灯每镜一样
     sid = scene.get("scene_ref")
-    if sid and len(char_refs) < MAX_STORYBOARD_REFS:
+    if sid and len(char_refs) < limit:
         imgs = [i for i in ((scene_manifest or {}).get(sid) or {}).get("images", []) if pathlib.Path(i).exists()]
         if imgs:
             char_refs.append(imgs[0])
@@ -814,7 +817,7 @@ def collect_storyboard_refs(scene: dict, char_manifest: dict, item_manifest: dic
         imgs = [i for i in ((item_manifest or {}).get(iid) or {}).get("images", []) if pathlib.Path(i).exists()]
         if not imgs:
             continue
-        if len(char_refs) + len(item_refs) < MAX_STORYBOARD_REFS:
+        if len(char_refs) + len(item_refs) < limit:
             item_refs.append(imgs[0])
         else:
             dropped.append(iid)
@@ -928,10 +931,33 @@ def recorded_video_model(project_dir: pathlib.Path, sid: str) -> str | None:
     return rec.get("video_model") or "agnes"
 
 
+def recorded_image_model(info: dict) -> tuple[str, str]:
+    """已出分镜图是哪个出图模型出的：(注册表的键, 模型 ID)。旧记录没写 = agnes-image（第四轮任务 1 之前只有它）。"""
+    from compilers import registry
+    key = registry.image_normalize((info or {}).get("image_model")) or registry.DEFAULT_IMAGE
+    return key, (info or {}).get("image_model_id") or registry.IMAGE_MODELS[key]["model_id"]
+
+
+def image_switch_reason(project_dir: pathlib.Path, scene: dict, info: dict) -> str | None:
+    """这一镜的分镜图是不是别的出图模型（或别的模型 ID）出的；是就返回给人看的说明，否则 None。"""
+    import compilers
+    from compilers import registry
+    used, used_id = recorded_image_model(info)
+    now = compilers.image_model_of(project_dir, scene)
+    now_id = registry.IMAGE_MODELS[now]["model_id"]
+    if used == now and used_id == now_id:
+        return None
+    if used == now:
+        return f"出图模型 ID 变了：现有分镜图是 {used_id} 出的，现在是 {now_id}"
+    return f"出图模型已切换：现有分镜图是 {registry.image_label(used)} 出的，现在选的是 {registry.image_label(now)}"
+
+
 def stale_report(project_dir: pathlib.Path, script: dict, style_info: dict) -> dict:
     """哪些已出的分镜/视频和现在会发出去的对不上（上游改过），并说出是哪一项变了（任务阶段 7，scripts/deps.py）。
     返回 {"storyboard": {sid: 原因}, "video": {sid: 原因}, "soft": {"storyboard": {…}, "video": {…}}, "locked": [sid],
-          "switched": {sid: 原因}}（switched：切了视频模型、现有视频是别的模型出的，不算过期，第二轮任务 2.6）：
+          "switched": {sid: 原因}, "image_switched": {sid: 原因}}
+    （switched：切了视频模型、现有视频是别的模型出的，不算过期，第二轮任务 2.6；
+      image_switched：切了出图模型、现有分镜图是别的出图模型出的，同样不算过期，第四轮任务 1）：
     storyboard/video 是硬过期（内容变了，要重出）；soft 是软过期（只是上一镜画面变了、刚开画面推演、
     或只是提示词模板措辞变了，默认不催重出）；locked 是人接受了当前画面、忽略上游变化的镜头。没出的不算。"""
     import continuity
@@ -946,13 +972,18 @@ def stale_report(project_dir: pathlib.Path, script: dict, style_info: dict) -> d
     voice_refs = project_voice_refs(project_dir)
     import compilers
     from compilers import registry
-    out = {"storyboard": {}, "video": {}, "soft": {"storyboard": {}, "video": {}}, "locked": [], "switched": {}}
+    out = {"storyboard": {}, "video": {}, "soft": {"storyboard": {}, "video": {}}, "locked": [], "switched": {},
+           "image_switched": {}}
     for scene in script.get("scenes", []):
         sid = scene["id"]
         info = sb_man.get(sid) or {}
         if (project_dir / "storyboard" / f"{sid}.png").exists():
+            img_sw = None if info.get("locked") else image_switch_reason(project_dir, scene, info)
             if info.get("locked"):
                 out["locked"].append(sid)
+            elif img_sw:
+                # 切了出图模型：现有分镜图本身没坏，不算过期（和切视频模型一样），镜头板上标出来，由人决定要不要重出
+                out["image_switched"][sid] = img_sw
             elif info.get("parts"):  # 新记录：逐项比
                 req = continuity.storyboard_request(project_dir, scene, style_info, script)
                 hard, soft = deps.diff(info["parts"], deps.sb_parts(scene, style_info, req), deps.SB_CONTENT)
@@ -1017,7 +1048,8 @@ def adopt_parts(project_dir: pathlib.Path, script: dict, style_info: dict, sids:
         if sids and sid not in sids:
             continue
         info = man.get(sid) or {}
-        sb_ok = sid not in rep["storyboard"] and (sid not in soft_sb or accept)
+        # 切了出图模型的（image_switched）不补：补了就会记成现在的出图模型，「现有分镜图是哪个模型出的」就丢了
+        sb_ok = sid not in rep["storyboard"] and sid not in rep["image_switched"] and (sid not in soft_sb or accept)
         if (project_dir / "storyboard" / f"{sid}.png").exists() and info.get("sig") and sb_ok and \
                 (not info.get("parts") or (accept and sid in soft_sb)):
             req = continuity.storyboard_request(project_dir, scene, style_info, script)
@@ -1231,7 +1263,8 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
                         char_manifest: dict, sb_dir: pathlib.Path,
                         cp: Checkpoint, rate_limiter: RateLimiter,
                         aspect: str = "portrait") -> dict:
-    """用 agnes-image-2.1-flash 图生图生成分镜关键帧。aspect: portrait(默认)/landscape。"""
+    """图生图生成分镜关键帧。aspect: portrait(默认)/landscape。
+    出图模型按镜头选（第四轮任务 1）：continuity.storyboard_request 里带着这一镜的出图模型，出图走它的编译器。"""
 
     if cp.is_done("storyboard"):
         print("✅ 分镜关键帧已存在，跳过")
@@ -1272,8 +1305,14 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
         import continuity
         req = continuity.storyboard_request(sb_dir.parent, scene, style_info, script, char_manifest)
         ref_images, missing, dropped, prompt = req["refs"], req["missing"], req["dropped"], req["prompt"]
+        import compilers
+        ic = compilers.image_get(req["image_model"])
+        if not ic.spec.get("integrated"):  # 没接好的出图模型只能预览提示词（第四轮任务 1）
+            print(f"  ❌ {sid} 失败：出图模型 {ic.label} 还没接入，只能预览提示词")
+            manifest[sid] = {"path": "", "prompt": req["prompt"], "error": f"出图模型 {ic.label} 还没接入"}
+            continue
         if dropped:
-            print(f"  ⚠️ {sid} 参考图超过 {MAX_STORYBOARD_REFS} 张，没挂上：{dropped}")
+            print(f"  ⚠️ {sid} 参考图超过 {ic.max_refs} 张（{ic.label}），没挂上：{dropped}")
         if req["prev"]:
             print(f"  🔗 {sid} 挂上一镜 {req['prev']['sid']} 的画面（{req['prev']['source']}）")
         if missing:
@@ -1285,12 +1324,7 @@ def generate_storyboard(client: AgnesClient, script: dict, style: str,
         rate_limiter.wait()
         try:
             # 先获取图片 URL，再下载到本地
-            img_url = client.generate_image(
-                prompt=prompt,
-                size=image_size_for(aspect),
-                reference_images=ref_images if ref_images else None,
-                response_format="url",
-            )
+            img_url = ic.generate(client, prompt, ic.size_for(aspect), ref_images if ref_images else None)
             # 下载到本地
             out_path.parent.mkdir(parents=True, exist_ok=True)
             download_image(img_url, out_path)  # 临时文件 + 校验 + 原子替换
@@ -1479,7 +1513,9 @@ def take_record(project_dir: pathlib.Path, scene: dict, script: dict, style_info
     body = preq.get("body") or {}
     name = pathlib.Path(project_dir).name
     variant = name.split("_v-", 1)[1] if "_v-" in name else None
+    fim, fim_id = recorded_image_model(frame_info)  # 首帧 / 参考的分镜图是哪个出图模型出的（第四轮任务 1）
     return {"model": key, "model_label": registry.label(key), "model_id": info.get("model_id"), "mode": mode,
+            "frame_image_model": fim, "frame_image_model_label": registry.image_label(fim), "frame_image_model_id": fim_id,
             "mode_label": label, "resolution": body.get("resolution") or info.get("resolution"),
             "ratio": body.get("ratio") or info.get("ratio") or preq.get("aspect_ratio"),
             "actual_seconds": info.get("actual_seconds"), "requested_seconds": info.get("requested_seconds"),

@@ -215,11 +215,11 @@ class Bible:
 PARAM_KEYS = {"剧名": "title", "项目前缀": "project_prefix", "画风": "style", "题材": "genre", "画幅": "aspect",
               "OS角色": "os_only", "粗口词": "profanity", "每卷粗口上限": "profanity_per_volume",
               "每卷集数": "episodes_per_volume", "类型": "kind", "禁用词": "banned_words",
-              "视频模型": "video_model"}
+              "视频模型": "video_model", "出图模型": "image_model"}
 REQUIRED_PARAMS = ["剧名", "项目前缀", "画风", "OS角色"]
 CFG_DEFAULTS = {"genre": "仙侠", "aspect": "portrait", "os_only": [], "profanity": [], "banned_words": [],
                 "profanity_per_volume": 3, "episodes_per_volume": 15, "kind": "serial",
-                "video_model": "agnes"}
+                "video_model": "agnes", "image_model": "agnes-image"}
 KINDS = {"连续剧": "serial", "单元剧": "anthology"}
 
 
@@ -279,6 +279,8 @@ def parse_params(text: str) -> dict:
             cfg[key] = int(re.sub(r"\D", "", val) or 0)
         elif key == "video_model":  # 视频模型（规则分级，任务阶段 3）：注册表里的键（scripts/compilers/registry.py）
             cfg[key] = VR.normalize(val) or "agnes"
+        elif key == "image_model":  # 出图模型（第四轮任务 1）：registry.IMAGE_MODELS 的键；分镜跟它走，角色卡、道具卡、场景卡也用它
+            cfg[key] = VR.image_normalize(val) or VR.DEFAULT_IMAGE
         elif key == "aspect":
             cfg[key] = "landscape" if ("横" in val or "16:9" in val) else "portrait"
         else:
@@ -1376,20 +1378,22 @@ def build_script(e: Episode) -> dict:
             m = re.search(r"[^。；]*牙齿[^。；]*", vis_by[c]["visual"]) if c in vis_by else None
             if m:
                 kf += f"{vis_by[c]['name']}笑或张嘴时：{m.group(0).strip('，, ')}。"
-        # 参考图顺序（与 run.collect_storyboard_refs 一致：有卡的角色在前、道具在后，合计最多 4 张）
+        # 参考图顺序（与 run.collect_storyboard_refs 一致：有卡的角色在前、道具在后，合计最多 n_max 张——
+        # 系列默认出图模型的参考图上限，Agnes 是 4；第四轮任务 1。网页上给某一镜单独换出图模型时这句不跟着变，见进度记录）
+        n_max = VR.image_get(e.cfg.get("image_model")).get("max_refs", 4)
         # 定妆里自带的随身物（周拾的锤子、布袋）已经画在角色三视图里，不再单独挂道具卡，省参考图名额
         visuals = "".join(vis_by[c]["visual"] for c in s["characters"] if c in vis_by)
         ref_items = [i for i in s["items"] if not carried_in(b, b.items[i], e.mark_ep, visuals)]
         # 固定场景的样子里本来就有的道具（树洞窝里的狗食盆）已经画在场景卡里，再挂道具卡会画出两个
         if scene and (b.scene_ids.get(scene[0]) in card_ids):
             ref_items = [i for i in ref_items if not any(a in scene[1] for a in b.items[i]["aliases"])]
-        refs = [vis_by[c]["name"] + "的角色设定图" for c in s["characters"] if c in card_ids][:4]
+        refs = [vis_by[c]["name"] + "的角色设定图" for c in s["characters"] if c in card_ids][:n_max]
         # 固定场景有场景卡就挂上（排在角色后、道具前），家里的布局和灯每镜才一样
         scene_ref = b.scene_ids.get(scene[0]) if scene else None
         scene_ref = scene_ref if scene_ref in card_ids else None
-        if scene_ref and len(refs) < 4:
+        if scene_ref and len(refs) < n_max:
             refs.append(scene[0] + "的场景图")
-        refs += [b.items[i]["name"] + "的道具图" for i in ref_items if i in card_ids][:4 - len(refs)]
+        refs += [b.items[i]["name"] + "的道具图" for i in ref_items if i in card_ids][:n_max - len(refs)]
         if refs:
             kf += f"参考图依次是：{'、'.join(refs)}。"
         visual = "；".join(x for x in [s["visual"].rstrip("。")] + item_texts + [scene_text] if x)
@@ -1466,6 +1470,8 @@ def convert(e: Episode) -> pathlib.Path:
                  "series": e.cfg["title"], "episode": e.ep, "source": str(e.path)})
     if not meta.get("video_model_web"):  # 视频模型：圣经制作参数；网页上给项目选过的（video_model_web）重新转换时保留（第二轮任务 2）
         meta["video_model"] = e.cfg.get("video_model", "agnes")
+    if not meta.get("image_model_web"):  # 出图模型：同上（第四轮任务 1）
+        meta["image_model"] = e.cfg.get("image_model", VR.DEFAULT_IMAGE)
     mp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     # script：旧版先备份（不删），再写新的，并列出改动的镜头
     sp = p / "script.json"
@@ -1482,6 +1488,8 @@ def convert(e: Episode) -> pathlib.Path:
                 s["video_mode"] = o["video_mode"]
             if o and o.get("video_model_web") and o.get("video_model"):  # 网页给这一镜选的视频模型也保留（第二轮任务 2）
                 s["video_model"], s["video_model_web"] = o["video_model"], True
+            if o and o.get("image_model_web") and o.get("image_model"):  # 网页给这一镜选的出图模型也保留（第四轮任务 1）
+                s["image_model"], s["image_model_web"] = o["image_model"], True
             chars_changed = any(old_chars.get(c, {}).get("visual") != next(
                 x["visual"] for x in script["characters"] if x["id"] == c) for c in s["characters"])
             if not o or o.get("keyframe") != s["keyframe"] or o.get("items") != s["items"] \
@@ -1574,6 +1582,9 @@ def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
     cfg, bible = load_series(series_dir)
     style = cfg.get("style", "国风厚涂")
     client, rl = _client(), generator.RateLimiter(rpm=18)
+    import compilers
+    ic = compilers.image_get(compilers.card_image_model(series_cfg=cfg))  # 卡片用系列默认的出图模型（第四轮任务 1）
+    print(f"🖼️ 出图模型：{ic.label}")
     chars = [c for c in bible.chars.values() if not only or c["id"] in only]
     for c in chars:  # 用户提供的参考图：出卡时以它为准
         ref = char_ref(series_dir, c["id"])
@@ -1585,7 +1596,8 @@ def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
         char_dir.mkdir(parents=True, exist_ok=True)
         man_path = char_dir / "manifest.json"
         old = json.loads(man_path.read_text(encoding="utf-8")) if man_path.exists() else {}
-        new = generator.generate_characters(client, {"characters": chars}, style, char_dir, _NoCheckpoint(), rl)
+        new = generator.generate_characters(client, {"characters": chars}, style, char_dir, _NoCheckpoint(), rl,
+                                            image_model=ic.key)
         old.update(new)  # --only 时保留其他角色的记录
         man_path.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
     items = [i for i in bible.items.values() if not only or i["id"] in only]
@@ -1607,8 +1619,7 @@ def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
                           f"，avoid: {si.get('negative', '')}")
                 rl.wait()
                 try:
-                    client.generate_image_to_file(prompt=prompt, out_path=out, size="1024x1024",
-                                                  reference_images=None, response_format="url")
+                    ic.generate_to_file(client, prompt=prompt, out_path=out, size=ic.spec["sizes"]["square"])
                     print(f"  ✅ {it['id']} {it['name']}")
                 except Exception as ex:
                     print(f"  ❌ {it['id']} {it['name']}：{ex}")
@@ -1637,8 +1648,7 @@ def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
                           f"，avoid: {si.get('negative', '')}, character, person, animal")
                 rl.wait()
                 try:
-                    client.generate_image_to_file(prompt=prompt, out_path=out, size=generator.image_size_for(aspect),
-                                                  reference_images=None, response_format="url")
+                    ic.generate_to_file(client, prompt=prompt, out_path=out, size=ic.size_for(aspect))
                     print(f"  ✅ {sid} {name}")
                 except Exception as ex:
                     print(f"  ❌ {sid} {name}：{ex}")

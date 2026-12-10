@@ -9,6 +9,14 @@
 - POST /api/projects/<pid>/video-estimate        body {sids?}：要出几条、总秒数、按注册表单价估算的费用（花钱保护，任务 3.4）
 
 切模型不让已出的视频过期（run.stale_report 的 switched），只影响之后出的视频；镜头板上标「模型已切换」。
+
+出图模型（第四轮任务 1，2026-12-11），和视频模型一一对应：
+- GET  /api/image-models                         出图注册表 + Key 配没配
+- GET  /api/projects/<pid>/image-models          项目级、每镜、已出分镜图是哪个出图模型出的
+- PUT  /api/projects/<pid>/image-model           body {model}：写 meta.image_model；空 = 恢复圣经「出图模型」
+- PUT  /api/projects/<pid>/scenes/image-model    body {sids, model}：写 script.json 的 image_model；空 = 跟随项目
+- PUT  /api/series/<name>/image-model            body {model}：写回圣经制作参数「出图模型」（改前备份到 _history/）
+切出图模型不让已出的分镜图过期（run.stale_report 的 image_switched），镜头板标「出图模型已切换」。
 网页上选的模型记 video_model_web，重新转换时保留（scripts/series.py convert），写稿规则和 lint 也跟着它走。
 """
 from __future__ import annotations
@@ -74,7 +82,124 @@ def register(app, ctx: dict):
             return {"ok": False, "why": f"还没配 {prov['label']} 的 API Key（设置页填写）"}
         return {"ok": True, "why": ""}
 
-    ctx_out = {"model_status": model_status}
+    def bible_image_model(meta: dict) -> str:
+        """这一集所属系列的圣经「出图模型」（不是系列项目就是 agnes-image）。"""
+        src = meta.get("source")
+        if meta.get("series") and src and pathlib.Path(src).parent.parent.is_dir():
+            try:
+                cfg, _ = S.load_series(pathlib.Path(src).parent.parent)
+                return registry.image_normalize(cfg.get("image_model")) or registry.DEFAULT_IMAGE
+            except (Exception, SystemExit):
+                pass
+        return registry.DEFAULT_IMAGE
+
+    def image_status(key: str) -> dict:
+        spec = registry.IMAGE_MODELS[key]
+        prov = registry.PROVIDERS.get(spec["provider"], {})
+        if not spec["integrated"]:
+            return {"ok": False, "why": f"{spec['label']} 还没接入，只能预览提示词"}
+        if prov and not has_key(spec["provider"]):
+            return {"ok": False, "why": f"还没配 {prov['label']} 的 API Key（设置页填写）"}
+        return {"ok": True, "why": ""}
+
+    ctx_out = {"model_status": model_status, "image_status": image_status}
+
+    @app.route("/api/image-models", methods=["GET"])
+    def image_models():
+        items = registry.image_public_list(has_key)
+        for it in items:
+            it["status"] = image_status(it["key"])
+        return jsonify({"models": items, "default": registry.DEFAULT_IMAGE})
+
+    @app.route("/api/projects/<pid>/image-models", methods=["GET"])
+    def project_image_models(pid):
+        p = validate_project(pid)
+        if not p:
+            return jsonify({"error": "项目不存在"}), 404
+        meta = read_json(meta_path(p), {})
+        script = load_script(p) or {}
+        man = read_json(p / "storyboard" / "manifest.json", {})
+        shots = []
+        for s in script.get("scenes", []):
+            has_img = (p / "storyboard" / f"{s['id']}.png").exists()
+            shots.append({"id": s["id"], "model": registry.image_normalize(s.get("image_model")) or "",
+                          "web": bool(s.get("image_model_web")), "effective": compilers.image_model_of(p, s),
+                          "image_by": generator.recorded_image_model(man.get(s["id"]) or {})[0] if has_img else None})
+        return jsonify({"project": compilers.project_image_model(p), "project_web": bool(meta.get("image_model_web")),
+                        "bible": bible_image_model(meta), "card": compilers.card_image_model(p), "shots": shots})
+
+    @app.route("/api/projects/<pid>/image-model", methods=["PUT"])
+    def project_image_model_put(pid):
+        p = validate_project(pid)
+        if not p:
+            return jsonify({"error": "项目不存在"}), 404
+        raw = (request.get_json(force=True, silent=True) or {}).get("model") or ""
+        key = registry.image_normalize(raw)
+        if raw and not key:
+            return jsonify({"error": f"不认识的出图模型：{raw}"}), 400
+        meta = read_json(meta_path(p), {})
+        if key:
+            meta["image_model"], meta["image_model_web"] = key, True
+        else:  # 恢复圣经的设置
+            meta["image_model"] = bible_image_model(meta)
+            meta.pop("image_model_web", None)
+        meta_path(p).write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        return jsonify({"ok": True, "project": meta["image_model"], "status": image_status(meta["image_model"])})
+
+    @app.route("/api/projects/<pid>/scenes/image-model", methods=["PUT"])
+    def scenes_image_model_put(pid):
+        p = validate_project(pid)
+        if not p:
+            return jsonify({"error": "项目不存在"}), 404
+        body = request.get_json(force=True, silent=True) or {}
+        sids = body.get("sids") or []
+        if not isinstance(sids, list) or not sids or not all(safe_paths.valid_sid(x) for x in sids):
+            return jsonify({"error": "镜号列表不对（只能是 S01 这样）"}), 400
+        raw = body.get("model") or ""
+        key = registry.image_normalize(raw)
+        if raw and not key:
+            return jsonify({"error": f"不认识的出图模型：{raw}"}), 400
+        if project_busy and project_busy(pid):
+            return jsonify({"error": "项目正在出片，等这一批出完再改"}), 409
+        sp = p / "script.json"
+        script = read_json(sp, None)
+        if not script:
+            return jsonify({"error": "脚本不存在"}), 404
+        changed = []
+        for s in script.get("scenes", []):
+            if s["id"] not in sids:
+                continue
+            if key:
+                s["image_model"], s["image_model_web"] = key, True
+            else:  # 跟随项目
+                s.pop("image_model", None)
+                s.pop("image_model_web", None)
+            changed.append(s["id"])
+        sp.write_text(json.dumps(script, ensure_ascii=False, indent=2), encoding="utf-8")
+        return jsonify({"ok": True, "changed": changed})
+
+    @app.route("/api/series/<name>/image-model", methods=["PUT"])
+    def series_image_model_put(name):
+        d = series_dir(name)
+        if not d:
+            return jsonify({"error": "剧集不存在"}), 404
+        raw = (request.get_json(force=True, silent=True) or {}).get("model") or ""
+        key = registry.image_normalize(raw)
+        if not key or key not in registry.IMAGE_WRITABLE:
+            return jsonify({"error": f"不认识的出图模型：{raw}"}), 400
+        bp = S.find_bible(d)
+        text = bp.read_text(encoding="utf-8")
+        try:
+            new = S.set_param_text(text, "出图模型", key)
+        except ValueError as ex:
+            return jsonify({"error": str(ex)}), 400
+        if new != text:
+            h = bp.parent / "_history"  # 和改「视频模型」一样：先备份
+            h.mkdir(exist_ok=True)
+            shutil.copy2(bp, h / f"{time.strftime('%Y%m%d_%H%M%S')}_{bp.name}")
+            bp.write_text(new, encoding="utf-8")
+        return jsonify({"ok": True, "model": key, "label": registry.image_label(key),
+                        "note": "已写回圣经；角色卡、道具卡、场景卡马上按它出，各集项目在重新转换时更新（网页上单独给项目选过的不变）"})
 
     @app.route("/api/video-models", methods=["GET"])
     def video_models():

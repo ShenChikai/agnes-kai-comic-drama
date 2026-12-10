@@ -141,6 +141,8 @@ def register(app, ctx: dict):
                     return {"state": "失败", "reason": err} if err else {"state": "无"}
                 if kind == "vid" and sid in st.get("switched", {}):  # 切了模型：不算过期，由人决定重不重出（第二轮任务 2.6）
                     return {"state": "模型已切换", "reason": st["switched"][sid]}
+                if kind == "sb" and sid in st.get("image_switched", {}):  # 切了出图模型：同上（第四轮任务 1）
+                    return {"state": "出图模型已切换", "reason": st["image_switched"][sid]}
                 if sid in hard:
                     return {"state": "过期", "reason": hard[sid]}
                 if sid in soft:
@@ -152,6 +154,10 @@ def register(app, ctx: dict):
                 "id": sid, "location": s.get("location", ""), "link": s.get("link", ""), "seconds": s.get("seconds"),
                 "model": registry.label(compilers.model_of(p, s)),  # 这一镜用哪个视频模型（注册表的显示名）
                 "model_key": compilers.model_of(p, s), "model_web": bool(s.get("video_model_web")),
+                # 出图模型（第四轮任务 1）：这一镜现在用哪个；已出的分镜图是哪个出的
+                "image_model": registry.image_label(compilers.image_model_of(p, s)),
+                "image_model_key": compilers.image_model_of(p, s), "image_model_web": bool(s.get("image_model_web")),
+                "image_by": registry.image_label(generator.recorded_image_model(ent)[0]) if has_sb else "",
                 "script": {"state": "待转换", "reason": "、".join(drift[sid]) + " 改了"} if sid in drift else {"state": "最新"},
                 "grid": {"state": "已选" if ch else ("有宫格" if g.get("grids") else "无"),
                          "reason": f"{ch.get('grid', '')} 第 {ch.get('cell')} 格（{'自动' if ch.get('source') == 'auto' else '手动'}）" if ch else ""},
@@ -228,21 +234,21 @@ def register(app, ctx: dict):
 
         def work(log):
             meta, si = style_info_of(p)
-            refs, missing, n_item, dropped = generator.collect_storyboard_refs(
+            ic = compilers.image_for_scene(p, scene)  # 出图模型跟这一镜走（第四轮任务 1）
+            refs, missing, n_item, dropped = ic.collect_refs(
                 scene, generator.load_char_manifest_from(p), generator.load_item_manifest(p), generator.load_scene_manifest(p))
             if missing:
                 raise RuntimeError(f"出场角色 {missing} 缺少角色卡")
-            prompt = C.grid_prompt(scene, si, bool(refs), n_item, n)
+            prompt = C.grid_prompt(scene, si, bool(refs), n_item, n, ic)
             with project_image_lock(pid):
-                log(f"🔲 出 {sid} 的 {'2×2' if n == 4 else '3×3'} 构图预览…")
+                log(f"🔲 出 {sid} 的 {'2×2' if n == 4 else '3×3'} 构图预览（{ic.label}）…")
                 client, rl = get_client_and_rl()
                 rl.wait()
-                url = client.generate_image(prompt=prompt, size=generator.image_size_for(project_aspect(meta)),
-                                            reference_images=refs or None, response_format="url")
+                url = ic.generate(client, prompt, ic.size_for(project_aspect(meta)), refs or None)
                 out = C.grid_dir(p, sid) / f"grid_{time.strftime('%Y%m%d_%H%M%S')}.png"
                 out.parent.mkdir(parents=True, exist_ok=True)
                 generator.download_image(url, out)
-            ent = C.save_grid(p, sid, out, n, prompt, url)
+            ent = C.save_grid(p, sid, out, n, prompt, url, ic.key)
             log(f"✅ 已切成 {len(ent['cells'])} 格（{'按分隔线' if ent['split'] == 'lines' else '没找到分隔线，均分'}）")
             if meta.get("grid_autopick", True):  # 阶段 6：视觉模型按规则打分，默认选最高分（一次对话调用）
                 log("🧮 视觉模型按规则给每格打分…")
@@ -342,23 +348,25 @@ def register(app, ctx: dict):
 
         def work(log):
             meta, si = style_info_of(p)
+            # 出图模型：画成某一镜时跟那一镜走，否则用项目的出图模型（第四轮任务 1）
+            ic = compilers.image_for_scene(p, tscene) if tscene else compilers.image_get(compilers.project_image_model(p))
             refs = [str(src_img)]
             if tscene:  # 画成某一镜：再挂这一镜的角色卡（保住长相）
-                crefs, _, _, _ = generator.collect_storyboard_refs({**tscene, "items": [], "ref_items": [], "scene_ref": None},
-                                                                   generator.load_char_manifest_from(p))
-                refs += crefs[:generator.MAX_STORYBOARD_REFS - 1]
-            prompt = C.derive_prompt(si, text, tscene, len(refs) > 1)
+                crefs, _, _, _ = ic.collect_refs({**tscene, "items": [], "ref_items": [], "scene_ref": None},
+                                                 generator.load_char_manifest_from(p))
+                refs += crefs[:ic.max_refs - 1]
+            prompt = C.derive_prompt(si, text, tscene, len(refs) > 1, ic)
             with project_image_lock(pid):
-                log(f"🔮 推演：从 {src} 出发，{text}")
+                log(f"🔮 推演：从 {src} 出发，{text}（{ic.label}）")
                 client, rl = get_client_and_rl()
                 rl.wait()
-                url = client.generate_image(prompt=prompt, size=generator.image_size_for(project_aspect(meta)),
-                                            reference_images=refs, response_format="url")
+                url = ic.generate(client, prompt, ic.size_for(project_aspect(meta)), refs)
                 stem = f"{time.strftime('%Y%m%d_%H%M%S')}_{src}"
                 out = derive_dir(p) / f"{stem}.png"
                 out.parent.mkdir(parents=True, exist_ok=True)
                 generator.download_image(url, out)
             C.save_json(out.with_suffix(".json"), {"src": src, "text": text, "target": target, "prompt": prompt,
+                                                   "image_model": ic.key, "image_model_id": ic.model_id(),
                                                    "url": url, "refs": refs, "at": time.strftime("%Y-%m-%d %H:%M:%S")})
             log(f"✅ 推演完成：{out.name}，可以「设为某一镜的分镜」")
             return {"file": out.name}
