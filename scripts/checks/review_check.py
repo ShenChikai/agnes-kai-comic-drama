@@ -1,0 +1,114 @@
+# -*- coding: utf-8 -*-
+"""审片服务（web/review_server.py）只读检查：Flask 测试客户端跑，不起端口、不调 API。
+
+    PYTHONUTF8=1 .venv/Scripts/python scripts/checks/review_check.py [项目ID，默认 pojin_ep02]
+
+默认用 pojin_ep02，因为它的旧视频还没登记进版本记录，正好用来查「只读时 list_takes 不补记录」。
+查：
+- 只注册了白名单里的接口；主服务的出图 / 出片 / 改稿 / 设置接口一个都没有；POST / PUT / DELETE 一律 405；
+- 文件只给图片 / 视频 / 音频，json、md、跳出目录（..）都拿不到；
+- 追溯视图数据能读，没登记的旧视频临时列成「旧视频」，项目目录没多出 _takes、没改任何文件；
+- 剧本原文、设定文档列表能读，文档参数不能读剧目录以外的文件。
+"""
+from __future__ import annotations
+
+import hashlib
+import pathlib
+import sys
+import urllib.parse
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "web"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+ok_n = 0
+
+
+def check(cond, msg):
+    global ok_n
+    if not cond:
+        raise SystemExit(f"❌ {msg}")
+    ok_n += 1
+    print(f"  ✅ {msg}")
+
+
+def snapshot(p: pathlib.Path) -> dict:
+    """项目目录里所有文件（大小 + mtime + 小文件内容哈希），用来确认一个字节都没写。"""
+    out = {}
+    for f in sorted(p.rglob("*")):
+        if f.is_file():
+            st = f.stat()
+            h = hashlib.md5(f.read_bytes()).hexdigest() if st.st_size < 2_000_000 else ""
+            out[f.relative_to(p).as_posix()] = (st.st_size, int(st.st_mtime), h)
+    return out
+
+
+def main(pid: str = "pojin_ep02") -> int:
+    sys.argv = ["review_server.py"]
+    import review_server as RS
+
+    app = RS.app
+    c = app.test_client()
+    p = RS.OUTPUT_BASE / pid
+    check(p.is_dir(), f"项目 {pid} 存在")
+
+    # ---- 接口白名单 ----
+    rules = {r.endpoint for r in app.url_map.iter_rules()}
+    check(rules - {"trace_page"} <= RS.ALLOWED, f"注册的接口都在白名单里：{sorted(rules)}")
+    for path in ["/api/config", f"/api/projects/{pid}/videos", f"/api/projects/{pid}/storyboard", "/api/series",
+                 f"/api/projects/{pid}/evaluations/export", "/trace.html", "/board.html", "/index.html"]:
+        check(c.get(path).status_code == 404, f"主服务接口 / 页面在这里不存在：{path}")
+    for m in ("post", "put", "delete", "patch"):
+        r = getattr(c, m)(f"/api/projects/{pid}/trace")
+        check(r.status_code == 405, f"{m.upper()} 一律拒绝（{r.status_code}）")
+
+    # ---- 文件 ----
+    check(c.get(f"/api/project-files/{pid}/meta.json").status_code == 404, "meta.json 拿不到（只给媒体文件）")
+    check(c.get(f"/api/project-files/{pid}/script.json").status_code == 404, "script.json 拿不到")
+    check(c.get(f"/api/project-files/{pid}/../../../web/config.json").status_code in (400, 404), "../ 跳出目录拿不到")
+    check(c.get(f"/api/project-files/{pid}/..%2f..%2fconfig.json").status_code in (400, 404), "编码过的 ../ 也拿不到")
+    check(c.get("/api/project-files/..%2f/x.png").status_code in (400, 404), "项目 ID 带 .. 拿不到")
+    sb = next(iter(sorted((p / "storyboard").glob("S*.png"))), None)
+    if sb:
+        r = c.get(f"/api/project-files/{pid}/storyboard/{sb.name}")
+        check(r.status_code == 200 and r.mimetype == "image/png", f"分镜图能看：{sb.name}")
+        r.close()
+
+    # ---- 追溯数据：只读 ----
+    before = snapshot(p)
+    r = c.get(f"/api/projects/{pid}/trace")
+    check(r.status_code == 200, "追溯视图数据能读")
+    d = r.get_json()
+    check(d["rows"], f"有 {len(d['rows'])} 镜")
+    legacy = [row["id"] for row in d["rows"] if any(t.get("id") == "legacy" for t in row["takes"]["list"])]
+    if any((p / "videos").glob("S*.mp4")) and not (p / "videos" / "_takes").exists():
+        check(legacy, f"没登记的旧视频临时列成「旧视频」：{', '.join(legacy[:5])}…")
+    after = snapshot(p)
+    added = sorted(set(after) - set(before))
+    changed = sorted(k for k in before if k in after and before[k] != after[k])
+    # 三视图拼图缓存（characters/*_sheet.png）编译时可能补出来，和桌面版一样，不算违规
+    added = [k for k in added if not k.endswith("_sheet.png")]
+    changed = [k for k in changed if not k.endswith("_sheet.png")]
+    check(not added and not changed, f"项目目录没被写（新增 {added[:3]}，改动 {changed[:3]}）")
+
+    # ---- 剧本、设定 ----
+    r = c.get(f"/api/review/{pid}/script").get_json()
+    if r.get("series"):
+        check(r.get("text"), f"镜头稿原文能读：{r.get('file')}")
+        s = urllib.parse.quote(r["series"])
+        docs = c.get(f"/api/review/series/{s}/docs").get_json()["docs"]
+        check(docs and "圣经" in docs[0]["title"], f"设定文档 {len(docs)} 份，圣经排第一")
+        check(c.get(f"/api/review/series/{s}/doc?f={urllib.parse.quote(docs[0]['file'])}").status_code == 200, "圣经能读")
+        for bad in ("../README.md", "..\\README.md", "episodes/ep01.md", "C:/Windows/win.ini"):
+            check(c.get(f"/api/review/series/{s}/doc?f={urllib.parse.quote(bad)}").status_code == 404, f"文档参数读不到别处：{bad}")
+        check(c.get(f"/api/review/series/{urllib.parse.quote('..')}/docs").status_code == 404, "剧名 .. 拿不到")
+    lst = c.get("/api/review/projects").get_json()
+    check(any(e["pid"] == pid for g in lst["series"] for e in g["episodes"]) or any(e["pid"] == pid for e in lst["others"]),
+          "项目列表里有这一集")
+    check(c.get("/").status_code == 200, "审片页能打开")
+    print(f"\n全部通过（{ok_n} 项）")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(*sys.argv[1:2]))

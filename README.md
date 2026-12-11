@@ -120,6 +120,19 @@ python server.py --port 7788
 
 > **Windows 用户**：请先设置 `PYTHONUTF8=1`（PowerShell：`$env:PYTHONUTF8=1`），否则中文路径和日志可能报编码错误。
 
+### 3b. 手机审片（只读，给 PM 看）
+
+另开一个只读的审片服务，PM 用手机看剧本、镜头稿、分镜和视频提示词全文、分镜图和视频，不能改任何东西：
+
+```bash
+python web/review_server.py --port 7789
+tailscale serve --bg 7789     # 只把 7789 挂到 tailnet，HTTPS 自动配好；别用 funnel（那是公网）
+```
+
+PM 加入你的 tailnet 后，手机打开 `https://<机器名>.<tailnet>.ts.net`。主服务 7788 继续只听本机。
+审片服务里没有出图出片、改稿、设置这些接口（白名单 + 只认 GET），文件只给 output 下的图片 / 视频 / 音频。
+视频默认放低码率版（短边 480，第一次看时转，缓存在 `~/.qclaw/workspace/review_cache/`），可以一键切原片。
+
 ### 4. 命令行方式（可选）
 
 ```bash
