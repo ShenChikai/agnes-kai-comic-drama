@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0f1115">
+<title>审片 · AgnesKai 漫剧</title>
+<style>
+/* 审片页（只读，2026-12-12）：手机优先。左侧竖排标签切换「剧本 / 镜头 / 分镜 / 视频 / 设定」，右边整屏显示全文。
+   只由审片服务（web/review_server.py）提供，数据来自追溯视图接口；页面上没有任何改动操作。 */
+:root{--bg:#0f1115;--bg2:#171a21;--bg3:#1f232c;--ink:#e6e8ee;--mute:#8b93a3;--edge:#2a2f3a;--acc:#8b7cff;--red:#ef6b63;--amb:#d9a43a;
+  --rail:58px;--head:52px;--safe-b:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme: light){:root{--bg:#f6f7f9;--bg2:#fff;--bg3:#eef0f4;--ink:#1d2129;--mute:#6b7280;--edge:#dde1e8;--acc:#6a5cf0}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.7 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+  -webkit-text-size-adjust:100%;overscroll-behavior-y:none}
+a{color:var(--acc);text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+.muted{color:var(--mute);font-size:13px}
+/* 顶栏 */
+header{position:fixed;top:0;left:0;right:0;height:calc(var(--head) + env(safe-area-inset-top,0px));padding-top:env(safe-area-inset-top,0px);
+  background:var(--bg2);border-bottom:1px solid var(--edge);display:flex;align-items:center;gap:6px;padding-left:6px;padding-right:8px;z-index:20}
+header .back{width:40px;height:40px;font-size:22px;border-radius:10px;flex:0 0 auto}
+header .ttl{flex:1 1 auto;min-width:0;font-weight:600;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shotnav{display:flex;align-items:center;gap:2px;flex:0 0 auto}
+.shotnav button{height:40px;min-width:36px;border-radius:10px;font-size:20px}
+.shotnav .cur{font-size:15px;font-weight:700;padding:0 8px;background:var(--bg3);border-radius:10px;min-width:72px}
+.shotnav button:disabled{opacity:.3}
+/* 左侧标签 */
+nav.rail{position:fixed;left:0;top:calc(var(--head) + env(safe-area-inset-top,0px));bottom:0;width:var(--rail);background:var(--bg2);
+  border-right:1px solid var(--edge);display:flex;flex-direction:column;gap:4px;padding:8px 5px calc(8px + var(--safe-b));z-index:15}
+nav.rail button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;height:58px;border-radius:12px;
+  font-size:12px;color:var(--mute)}
+nav.rail button .i{font-size:20px;line-height:1.1}
+nav.rail button.on{background:var(--bg3);color:var(--ink);box-shadow:inset 3px 0 0 var(--acc)}
+main{padding:calc(var(--head) + env(safe-area-inset-top,0px) + 12px) 14px calc(40px + var(--safe-b)) calc(var(--rail) + 14px);max-width:980px}
+main.home{padding-left:14px;margin:0 auto}
+/* 首页 */
+.grp{margin:4px 0 22px}
+.grp h2{font-size:17px;margin:0 0 8px}
+.eps{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.ep{display:block;background:var(--bg2);border:1px solid var(--edge);border-radius:12px;padding:10px 12px;color:var(--ink)}
+.ep b{display:block;font-size:14px}
+.ep span{font-size:12px;color:var(--mute)}
+/* 通用块 */
+h3{font-size:16px;margin:18px 0 6px}
+h3:first-child{margin-top:0}
+.card{background:var(--bg2);border:1px solid var(--edge);border-radius:12px;padding:12px 14px;margin:0 0 12px}
+.fld{margin:0 0 10px}
+.fld .k{display:block;font-size:12px;color:var(--mute);letter-spacing:.02em}
+.fld .v{white-space:pre-wrap;word-break:break-word}
+.lint{color:var(--red);font-size:13px;margin:2px 0}
+.lint.warning{color:var(--amb)}
+.chip{display:inline-block;font-size:12px;padding:0 8px;border-radius:10px;border:1px solid var(--mute);color:var(--mute);margin:0 4px 4px 0;line-height:20px}
+.chip.red{color:var(--red);border-color:var(--red)}.chip.blue{color:#58a6ff;border-color:#58a6ff}.chip.purple{color:#a371f7;border-color:#a371f7}
+.line{margin:6px 0;padding:6px 10px;background:var(--bg3);border-radius:10px}
+.line .who{font-weight:600}
+.line .emo{color:var(--mute);font-size:13px}
+.line.os{border-left:3px solid #a371f7}
+/* 剧本 */
+.brief{background:var(--bg2);border-left:3px solid var(--acc);border-radius:8px;padding:10px 12px;margin:0 0 14px;font-size:14px}
+.brief p{margin:0 0 6px}
+.shot{border-top:1px solid var(--edge);padding:14px 0 6px;scroll-margin-top:calc(var(--head) + 12px)}
+.shot .sh{display:flex;align-items:baseline;gap:8px;margin-bottom:4px}
+.shot .sh a{font-size:17px;font-weight:700}
+.shot .meta{font-size:13px;color:var(--mute)}
+.shot .fld{margin:0 0 6px;font-size:14px}
+.seg-toggle{display:flex;gap:6px;margin:0 0 12px;flex-wrap:wrap}
+.seg-toggle button{padding:4px 12px;border-radius:16px;border:1px solid var(--edge);font-size:13px;color:var(--mute)}
+.seg-toggle button.on{border-color:var(--acc);color:var(--ink);background:var(--bg3)}
+pre.raw{white-space:pre-wrap;word-break:break-word;font:13px/1.7 ui-monospace,Consolas,monospace;margin:0}
+/* markdown */
+.md h1{font-size:19px;margin:16px 0 8px}.md h2{font-size:17px;margin:16px 0 6px}.md h3{font-size:15px;margin:14px 0 4px}.md h4{font-size:14px;margin:12px 0 4px}
+.md p{margin:0 0 8px}.md ul{margin:0 0 8px;padding-left:20px}.md li{margin:2px 0}
+.md blockquote{margin:0 0 8px;padding:6px 10px;border-left:3px solid var(--edge);color:var(--mute)}
+.md .tbl{overflow-x:auto;margin:0 0 10px}
+.md table{border-collapse:collapse;font-size:13px;min-width:100%}
+.md th,.md td{border:1px solid var(--edge);padding:4px 6px;vertical-align:top;text-align:left}
+.md code{background:var(--bg3);border-radius:4px;padding:0 4px;font-size:13px}
+.md hr{border:0;border-top:1px solid var(--edge);margin:12px 0}
+/* 图、视频 */
+.media{width:100%;border-radius:10px;display:block;background:#000}
+.sbimg{cursor:zoom-in}
+.thumbs{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px}
+.thumbs figure{margin:0;flex:0 0 auto;width:76px;font-size:11px;color:var(--mute);text-align:center;line-height:1.35}
+.thumbs img{width:76px;height:76px;object-fit:cover;border-radius:8px;display:block;margin-bottom:2px;cursor:zoom-in;background:var(--bg3)}
+.takes{display:flex;flex-direction:column;gap:6px}
+.take{display:flex;align-items:center;gap:8px;text-align:left;padding:8px 10px;border:1px solid var(--edge);border-radius:10px;width:100%}
+.take.on{border-color:var(--acc);background:var(--bg3)}
+.take .tm{flex:1;min-width:0;font-size:13px}
+.vbar{display:flex;align-items:center;justify-content:space-between;margin:6px 0 12px;gap:8px}
+audio{width:100%;height:36px}
+/* 提示词 */
+.pr{white-space:pre-wrap;word-break:break-word;line-height:1.85;font-size:15px}
+.sg{border-radius:3px;padding:1px 0}
+.s-field{background:rgba(63,185,80,.22)}.s-char{background:rgba(88,166,255,.26)}.s-item,.s-scene{background:rgba(57,197,207,.24)}
+.s-style{background:rgba(210,153,34,.26)}.s-model{background:rgba(163,113,247,.26)}.s-glue{color:var(--mute)}
+.sw{text-decoration:underline wavy var(--red);text-underline-offset:3px}
+.sg.hl{outline:2px solid var(--acc)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:12px;color:var(--mute);margin:6px 0 0}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:3px;vertical-align:-1px}
+.sbar{display:flex;height:6px;border-radius:3px;overflow:hidden;margin:10px 0 3px}
+.g-镜头稿{background:#3fb950}.g-卡片{background:#58a6ff}.g-画风{background:#d29922}.g-模型写法{background:#a371f7}.g-连接文字{background:#8b949e}
+details{margin:8px 0}
+details summary{cursor:pointer;color:var(--mute);font-size:13px;padding:4px 0}
+/* 底部来源提示、看大图、镜头列表 */
+.toast{position:fixed;left:calc(var(--rail) + 10px);right:10px;bottom:calc(12px + var(--safe-b));background:var(--bg3);border:1px solid var(--edge);
+  border-radius:12px;padding:10px 40px 10px 12px;font-size:14px;white-space:pre-wrap;box-shadow:0 8px 30px rgba(0,0,0,.35);z-index:30;display:none}
+.toast.show{display:block}
+.toast .x{position:absolute;right:6px;top:6px;width:30px;height:30px;font-size:18px;color:var(--mute)}
+.lb{position:fixed;inset:0;background:rgba(0,0,0,.92);z-index:40;display:none;align-items:center;justify-content:center}
+.lb.show{display:flex}
+.lb img{max-width:100%;max-height:100%;object-fit:contain;touch-action:pinch-zoom}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:35;display:none}
+.sheet.show{display:block}
+.sheet .pane{position:absolute;left:0;right:0;bottom:0;max-height:75vh;overflow:auto;background:var(--bg2);border-radius:16px 16px 0 0;
+  padding:12px 12px calc(16px + var(--safe-b))}
+.sheet .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}
+.sheet .grid button{border:1px solid var(--edge);border-radius:10px;padding:4px;text-align:left;font-size:12px;color:var(--mute)}
+.sheet .grid button.on{border-color:var(--acc)}
+.sheet .grid img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:6px;display:block;background:var(--bg3)}
+.sheet .grid b{color:var(--ink);font-size:13px}
+.empty{color:var(--mute);padding:30px 0;text-align:center}
+@media (min-width:900px){ :root{--rail:76px} nav.rail button{height:64px;font-size:13px} }
+</style>
+</head>
+<body>
+<header>
+  <button class="back" id="back" onclick="goBack()" aria-label="返回">‹</button>
+  <div class="ttl" id="ttl">审片</div>
+  <div class="shotnav" id="shotnav" hidden>
+    <button onclick="stepShot(-1)" id="prev" aria-label="上一镜">‹</button>
+    <button class="cur" id="curshot" onclick="openSheet()">S01</button>
+    <button onclick="stepShot(1)" id="next" aria-label="下一镜">›</button>
+  </div>
+</header>
+<nav class="rail" id="rail" hidden></nav>
+<main id="main"><div class="empty">加载中…</div></main>
+<div class="toast" id="toast"><button class="x" onclick="hideToast()">×</button><div id="toast-t"></div></div>
+<div class="lb" id="lb" onclick="this.classList.remove('show')"><img id="lb-img" alt=""></div>
+<div class="sheet" id="sheet" onclick="if(event.target===this)closeSheet()"><div class="pane"><div class="muted" style="margin-bottom:8px">选镜头</div><div class="grid" id="sheet-grid"></div></div></div>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+async function api(path) {
+  const r = await fetch(path); const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText); return j;
+}
+const TABS = [['script', '📜', '剧本'], ['shot', '🎬', '镜头'], ['sb', '🖼️', '分镜'], ['video', '🎞️', '视频'], ['docs', '📚', '设定']];
+const SHOT_TABS = new Set(['shot', 'sb', 'video']);
+const FIELD_NAMES = { seconds: '秒数', link: '承接', camera: '机位', location: '地点', time: '时间', characters: '出场', extras: '群演', faces: '露脸',
+  items: '道具', keyframe: '第一帧（keyframe）', expression: '表情', motion: '动作节拍（motion）', lines: '台词', visual: '光和画面', silence: '无声段',
+  caption: '字幕', model: '模型', mood: '情绪' };
+const GROUP_ORDER = ['镜头稿', '卡片', '画风', '模型写法', '连接文字'];
+const SRC_COLORS = { field: 's-field', char: 's-char', item: 's-item', scene: 's-scene', style: 's-style', model: 's-model', glue: 's-glue' };
+let LIST = null, D = null, SCRIPT = null, DOCS = null, ST = { pid: null, tab: 'script', sid: null, doc: null, raw: false };
+const LOW = JSON.parse(localStorage.getItem('review-low') ?? 'true');  // 默认低码率
+let low = LOW, TAKE = {};
+
+// ---------------- 路由：#/  或  #/<项目>/<标签>/<镜号> ----------------
+function parseHash() {
+  const [, pid, tab, sid] = decodeURIComponent(location.hash.replace(/^#/, '')).split('/');
+  return { pid: pid || null, tab: TABS.some(t => t[0] === tab) ? tab : 'script', sid: sid || null };
+}
+function go(tab, sid, replace) {
+  const h = `#/${ST.pid}/${tab}/${sid || ST.sid || ''}`;
+  replace ? history.replaceState(null, '', h) : history.pushState(null, '', h);
+  route();
+}
+function goBack() { if (ST.pid) { location.hash = '#/'; } }
+window.addEventListener('hashchange', route);
+
+async function route() {
+  const h = parseHash();
+  hideToast(); closeSheet();
+  if (!h.pid) return home();
+  if (h.pid !== ST.pid) { D = null; SCRIPT = null; DOCS = null; TAKE = {}; ST.doc = null; }
+  ST.pid = h.pid; ST.tab = h.tab;
+  if (!D) {
+    $('main').className = ''; $('main').innerHTML = '<div class="empty">加载中…（整集编译一遍提示词，几秒钟）</div>';
+    renderChrome();
+    try {
+      [D, SCRIPT] = await Promise.all([api(`/api/projects/${encodeURIComponent(ST.pid)}/trace`),
+                                       api(`/api/review/${encodeURIComponent(ST.pid)}/script`).catch(() => ({}))]);
+    } catch (e) { $('main').innerHTML = `<div class="empty">❌ ${esc(e.message)}</div>`; return; }
+  }
+  ST.sid = D.rows.some(r => r.id === h.sid) ? h.sid : (ST.sid && D.rows.some(r => r.id === ST.sid) ? ST.sid : (D.rows[0] || {}).id);
+  renderChrome(); render(); window.scrollTo(0, 0);
+}
+
+// ---------------- 首页：剧 → 各集 ----------------
+async function home() {
+  ST.pid = null; D = null;
+  $('rail').hidden = true; $('shotnav').hidden = true; $('back').style.visibility = 'hidden';
+  $('ttl').textContent = '🎬 审片'; document.title = '审片 · AgnesKai 漫剧';
+  const m = $('main'); m.className = 'home';
+  if (!LIST) { m.innerHTML = '<div class="empty">加载中…</div>'; try { LIST = await api('/api/review/projects'); } catch (e) { m.innerHTML = `<div class="empty">❌ ${esc(e.message)}</div>`; return; } }
+  const ep = e => `<a class="ep" href="#/${encodeURIComponent(e.pid)}/script/"><b>${e.episode ? '第 ' + e.episode + ' 集' : esc(e.pid)}</b>
+    <span>${esc(String(e.title).replace(/^[^·]*·第\d+集·?/, '') || e.title)}${e.shots ? ' · ' + e.shots + ' 镜' : ''}</span></a>`;
+  m.innerHTML = LIST.series.map(g => `<div class="grp"><h2>${esc(g.series)}</h2><div class="eps">${g.episodes.map(ep).join('')}</div></div>`).join('')
+    + (LIST.others.length ? `<div class="grp"><h2>其他项目</h2><div class="eps">${LIST.others.map(e => `<a class="ep" href="#/${encodeURIComponent(e.pid)}/script/"><b>${esc(e.title)}</b><span>${e.shots ? e.shots + ' 镜' : ''}</span></a>`).join('')}</div></div>` : '')
+    || '<div class="empty">还没有项目</div>';
+}
+
+// ---------------- 顶栏和侧栏 ----------------
+function renderChrome() {
+  $('back').style.visibility = 'visible';
+  const rail = $('rail'); rail.hidden = false;
+  rail.innerHTML = TABS.filter(([k]) => k !== 'docs' || (D && D.jump && D.jump.series) || !D)
+    .map(([k, i, n]) => `<button class="${ST.tab === k ? 'on' : ''}" onclick="go('${k}')"><span class="i">${i}</span>${n}</button>`).join('');
+  if (!D) { $('ttl').textContent = '加载中…'; $('shotnav').hidden = true; return; }
+  const t = D.title || ST.pid;
+  $('ttl').textContent = t; document.title = '审片 · ' + t;
+  const nav = SHOT_TABS.has(ST.tab); $('shotnav').hidden = !nav;
+  if (nav) {
+    const i = D.rows.findIndex(r => r.id === ST.sid);
+    $('curshot').textContent = `${ST.sid} · ${i + 1}/${D.rows.length}`;
+    $('prev').disabled = i <= 0; $('next').disabled = i >= D.rows.length - 1;
+  }
+}
+function stepShot(d) {
+  const i = D.rows.findIndex(r => r.id === ST.sid), j = i + d;
+  if (j >= 0 && j < D.rows.length) go(ST.tab, D.rows[j].id, true);
+}
+function openSheet() {
+  $('sheet-grid').innerHTML = D.rows.map(r => `<button class="${r.id === ST.sid ? 'on' : ''}" onclick="go('${ST.tab}','${r.id}',true)">
+    ${r.storyboard.url ? `<img loading="lazy" src="${esc(r.storyboard.url)}" alt="">` : '<img alt="">'}<b>${r.id}</b> ${esc(r.seconds)}秒${r.takes.list.some(t => !t.discarded && t.url) ? ' 🎞️' : ''}<br>${esc(r.location)}</button>`).join('');
+  $('sheet').classList.add('show');
+}
+function closeSheet() { $('sheet').classList.remove('show'); }
+
+// 左右滑切镜（只在镜头 / 分镜 / 视频标签里）
+let tx = null, ty = null;
+document.addEventListener('touchstart', e => { if (e.touches.length === 1) { tx = e.touches[0].clientX; ty = e.touches[0].clientY; } }, { passive: true });
+document.addEventListener('touchend', e => {
+  if (tx === null || !D || !SHOT_TABS.has(ST.tab)) return;
+  const dx = e.changedTouches[0].clientX - tx, dy = e.changedTouches[0].clientY - ty; tx = null;
+  if (e.target.closest('.thumbs,video,.lb,.sheet,.md .tbl')) return;
+  if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 2) stepShot(dx < 0 ? 1 : -1);
+}, { passive: true });
+
+// ---------------- 渲染 ----------------
+function render() {
+  const m = $('main'); m.className = '';
+  const r = D.rows.find(x => x.id === ST.sid);
+  if (ST.tab === 'script') m.innerHTML = scriptHtml();
+  else if (ST.tab === 'docs') { m.innerHTML = '<div class="empty">加载中…</div>'; docs(); }
+  else if (!r) m.innerHTML = '<div class="empty">这一集还没有镜头</div>';
+  else if (ST.tab === 'shot') m.innerHTML = shotHtml(r);
+  else if (ST.tab === 'sb') m.innerHTML = sbHtml(r);
+  else if (ST.tab === 'video') m.innerHTML = videoHtml(r);
+}
+const lintHtml = list => (list || []).map(x => `<div class="lint ${x.level}">⚠️ ${esc(x.msg)}</div>`).join('');
+const lineHtml = l => `<div class="line ${l.type === 'os' ? 'os' : ''}"><span class="who">${l.type === 'os' ? '（心声）' : l.type === 'shout' ? '（喊）' : ''}${esc(l.name)}</span>${l.emotion ? `<span class="emo">（${esc(l.emotion)}）</span>` : ''}：${esc(l.text)}</div>`;
+
+// 剧本：镜头稿 md 全文。阅读模式（导演阐述 + 每镜台词和字段）/ 原文
+function scriptHtml() {
+  const tg = `<div class="seg-toggle"><button class="${ST.raw ? '' : 'on'}" onclick="ST.raw=false;render()">阅读模式</button><button class="${ST.raw ? 'on' : ''}" onclick="ST.raw=true;render()">原文</button>
+    ${SCRIPT && SCRIPT.file ? `<span class="muted" style="align-self:center">${esc(SCRIPT.file)}</span>` : ''}</div>`;
+  const epLint = lintHtml(D.episode_lint);
+  if (!SCRIPT || !SCRIPT.text) {  // 不是系列剧：没有镜头稿 md，用 script.json 里的字段
+    return tg + epLint + D.rows.map(r => `<div class="shot"><div class="sh"><a href="#/${ST.pid}/shot/${r.id}">${r.id}</a><span class="meta">${esc(r.location)} · ${esc(r.seconds)} 秒</span></div>
+      ${(r.fields.lines || []).map(lineHtml).join('')}${fieldList(r.fields, ['lines'])}</div>`).join('');
+  }
+  if (ST.raw) return tg + `<div class="card"><pre class="raw">${esc(SCRIPT.text)}</pre></div>`;
+  const text = SCRIPT.text.replace(/\r/g, '');
+  const parts = text.split(/^### (S\d+)\s*$/m);
+  const head = parts[0], shots = [];
+  for (let i = 1; i < parts.length; i += 2) shots.push([parts[i], parts[i + 1] || '']);
+  const brief = head.split('\n').filter(l => l.startsWith('>')).map(l => l.replace(/^>\s?/, '')).filter(l => l.trim());
+  const rest = head.split('\n').filter(l => !l.startsWith('>')).join('\n').trim();
+  const briefHtml = brief.length ? `<div class="brief">${brief.map(l => `<p>${inline(l.replace(/^-\s*/, '• '))}</p>`).join('')}</div>` : '';
+  const restHtml = rest ? `<details><summary>本集头信息（集号、标题、人物状态）</summary><pre class="raw">${esc(rest)}</pre></details>` : '';
+  const shotHtml = ([sid, body]) => {
+    const f = parseShot(body), row = D.rows.find(r => r.id === sid);
+    const lines = (f.lines || []).map(lineHtml).join('');
+    const order = ['link', 'camera', 'location', 'time', 'characters', 'faces', 'items', 'mood', 'silence', 'keyframe', 'expression', 'motion', 'visual', 'caption'];
+    const keys = [...order.filter(k => f[k] !== undefined), ...Object.keys(f).filter(k => !order.includes(k) && !['lines', 'seconds'].includes(k))];
+    return `<div class="shot" id="sc-${sid}"><div class="sh"><a href="#/${ST.pid}/shot/${sid}">${sid}</a>
+      <span class="meta">${esc(f.location || '')}${f.seconds ? ' · ' + esc(f.seconds) + ' 秒' : ''}</span>
+      ${row && row.storyboard.url ? `<a class="muted" href="#/${ST.pid}/sb/${sid}">🖼️</a>` : ''}${row && row.takes.list.length ? `<a class="muted" href="#/${ST.pid}/video/${sid}">🎞️</a>` : ''}</div>
+      ${lintHtml(row && row.lint)}${lines}
+      ${keys.map(k => `<div class="fld"><span class="k">${esc(FIELD_NAMES[k] || k)}</span><span class="v">${esc(f[k])}</span></div>`).join('')}</div>`;
+  };
+  return tg + epLint + briefHtml + restHtml + shots.map(shotHtml).join('');
+}
+function parseShot(body) {
+  const f = {}; let inLines = false;
+  body.split('\n').forEach(l => {
+    if (/^lines:\s*$/.test(l)) { inLines = true; f.lines = []; return; }
+    if (inLines && /^- /.test(l)) {
+      const [type, name, emotion, ...t] = l.slice(2).split('|').map(s => s.trim());
+      f.lines.push({ type, name, emotion, text: t.join(' | ') }); return;
+    }
+    const m = l.match(/^([a-z_]+):\s*(.*)$/);
+    if (m) { inLines = false; f[m[1]] = m[2]; }
+    else if (l.trim() && !inLines) { const ks = Object.keys(f); if (ks.length) f[ks[ks.length - 1]] += '\n' + l; }
+  });
+  return f;
+}
+const FIELD_ORDER = ['seconds', 'link', 'camera', 'location', 'time', 'characters', 'extras', 'faces', 'items', 'keyframe', 'expression', 'motion', 'visual', 'silence', 'caption', 'model'];
+function fieldList(f, skip = []) {
+  return FIELD_ORDER.filter(k => !skip.includes(k) && f[k] !== undefined && f[k] !== null && !(Array.isArray(f[k]) && !f[k].length))
+    .map(k => `<div class="fld"><span class="k">${esc(FIELD_NAMES[k] || k)}</span><span class="v">${esc(Array.isArray(f[k]) ? f[k].join('、') : f[k])}</span></div>`).join('');
+}
+
+// 镜头：镜头稿字段全文 + 编译提醒。有镜头稿原文时用原文（道具、出场写的是名字，不是 I01、C01 这样的编号）
+let MDSHOTS = null;
+function mdShots() {
+  if (MDSHOTS && MDSHOTS.src === SCRIPT) return MDSHOTS.map;
+  const map = {};
+  if (SCRIPT && SCRIPT.text) {
+    const parts = SCRIPT.text.replace(/\r/g, '').split(/^### (S\d+)\s*$/m);
+    for (let i = 1; i < parts.length; i += 2) map[parts[i]] = parseShot(parts[i + 1] || '');
+  }
+  MDSHOTS = { src: SCRIPT, map }; return map;
+}
+function shotHtml(r) {
+  const m = mdShots()[r.id];
+  const f = m || r.fields;
+  return `<h3>${r.id} <span class="muted">${esc(r.location)} · ${esc(r.seconds)} 秒 · 画面里：${esc(r.on_screen.join('、') || '无')}</span></h3>
+    ${lintHtml(r.lint)}
+    ${(f.lines || []).length ? `<div class="card">${f.lines.map(lineHtml).join('')}</div>` : '<div class="muted" style="margin-bottom:10px">这一镜没有台词</div>'}
+    <div class="card">${fieldList(f, ['lines'])}${m ? Object.keys(m).filter(k => !FIELD_ORDER.includes(k) && k !== 'lines').map(k => `<div class="fld"><span class="k">${esc(FIELD_NAMES[k] || k)}</span><span class="v">${esc(m[k])}</span></div>`).join('') : ''}</div>
+    ${r.storyboard.url ? `<img class="media sbimg" src="${esc(r.storyboard.url)}" onclick="lightbox(this.src)" alt="">` : ''}`;
+}
+
+function statusChips(x, kind) {
+  const c = [];
+  if (x.stale) c.push(`<span class="chip red">过期</span>`);
+  if (x.soft) c.push(`<span class="chip">软过期</span>`);
+  if (x.locked) c.push(`<span class="chip blue">锁定</span>`);
+  if (kind === 'sb' && x.image_switched) c.push(`<span class="chip purple">出图模型已切换</span>`);
+  if (kind === 'video' && x.switched) c.push(`<span class="chip purple">视频模型已切换</span>`);
+  const why = [x.stale, x.soft, kind === 'sb' ? x.image_switched : x.switched].filter(Boolean);
+  return c.length ? `<div>${c.join('')}</div>${why.map(w => `<div class="muted">${esc(w)}</div>`).join('')}` : '';
+}
+const thumbs = list => list.length ? `<div class="thumbs">${list.map(x => `<figure>${x.url ? `<img loading="lazy" src="${esc(x.url)}" onclick="lightbox(this.src)" alt="">` : '<img alt="">'}${esc(x.label)}</figure>`).join('')}</div>` : '';
+
+// 分镜：图 + 参考图 + 分镜提示词全文
+function sbHtml(r) {
+  const b = r.storyboard;
+  const img = b.url ? `<img class="media sbimg" src="${esc(b.url)}" onclick="lightbox(this.src)" alt="">` : '<div class="card muted">还没出分镜图</div>';
+  const refs = (b.refs || []).map((x, i) => ({ url: x.url, label: `参考图${i + 1}·${x.role}` }));
+  const used = b.used_prompt && b.used_prompt !== b.prompt
+    ? `<details><summary>⚠️ 出这张图时用的提示词和现在不一样，点开看当时的</summary><div class="card pr">${esc(b.used_prompt)}</div></details>` : '';
+  return `${img}<div style="margin:8px 0 4px">${statusChips(b, 'sb')}</div>
+    <div class="muted">🖼️ ${esc(b.image_by_label ? b.image_by_label + ' 出的' : b.image_model_label || '')}</div>
+    ${refs.length ? `<h3>参考图</h3>${thumbs(refs)}` : ''}
+    ${(b.missing || []).length ? `<div class="lint">缺角色卡：${esc(b.missing.join('、'))}</div>` : ''}
+    ${(b.dropped || []).length ? `<div class="lint warning">没挂上：${esc(b.dropped.join('、'))}</div>` : ''}
+    <h3>分镜提示词</h3>${b.error ? `<div class="lint">编译出错：${esc(b.error)}</div>` : promptHtml(b.segments, b.stats)}${used}`;
+}
+
+// 视频：播放器 + 版本 + 首帧/参考 + 视频提示词全文
+function videoHtml(r) {
+  const v = r.video, list = r.takes.list.filter(t => !t.discarded && t.url).slice().reverse();
+  const tid = TAKE[r.id] || r.takes.current || (list[0] || {}).id;
+  const t = list.find(x => x.id === tid) || list[0];
+  const src = t ? (low ? lowUrl(t.url) : t.url) : null;
+  const player = t ? `<video class="media" id="vid" src="${esc(src)}" controls playsinline preload="metadata" ${r.storyboard.url ? `poster="${esc(r.storyboard.url)}"` : ''}></video>
+    <div class="vbar"><span class="muted">${esc(takeLabel(t))}</span>
+      <button class="chip" onclick="toggleLow()">${low ? '低码率 · 点切原片' : '原片 · 点切低码率'}</button></div>`
+    : '<div class="card muted">还没有视频</div>';
+  const takes = list.length > 1 ? `<h3>视频版本（${list.length}）</h3><div class="takes">${list.map(x => `<button class="take ${x.id === (t || {}).id ? 'on' : ''}" onclick="TAKE['${r.id}']='${esc(x.id)}';render()">
+      <span>${x.id === (t || {}).id ? '▶' : '○'}</span><span class="tm">${x.current ? '<b>当前采用</b> · ' : ''}${esc(takeLabel(x))}<br><span class="muted">${esc(x.created_at || '')}</span></span></button>`).join('')}</div>` : '';
+  // 出片时实际用的提示词（当前采用版本记下的）和现在会发的不一样时给看
+  const usedP = t && t.prompt ? t.prompt : (v.used || {}).prompt;
+  const used = usedP && usedP !== v.prompt
+    ? `<details><summary>⚠️ 这条视频出片时的提示词和现在不一样，点开看当时的</summary><div class="card">${t && t.segments ? `<div class="pr">${segSpans(t.segments)}</div>` : `<div class="pr">${esc(usedP)}</div>`}</div></details>` : '';
+  return `${player}<div>${statusChips(v, 'video')}</div>
+    <div class="muted">🎞️ ${esc(v.model_label || '')}${v.label ? ' · ' + esc(v.label) : ''}</div>
+    ${(v.warnings || []).map(w => `<div class="lint warning">⚠️ ${esc(w)}</div>`).join('')}
+    ${takes}
+    ${(v.refs || []).length ? `<h3>首帧和参考图</h3>${thumbs(v.refs)}` : ''}
+    ${(v.audios || []).length ? `<h3>参考音</h3>${v.audios.map(a => `<div class="muted">🎙 ${esc(a.name)}</div><audio controls preload="none" src="${esc(a.url)}"></audio>`).join('')}` : ''}
+    <h3>视频提示词</h3>${v.error ? `<div class="lint">编译出错：${esc(v.error)}</div>` : promptHtml(v.segments, v.stats)}${used}`;
+}
+const takeLabel = t => t.legacy ? '旧视频（没有出片记录）' : `${t.model_label || t.model || ''} · ${t.mode === 'keyframe' ? '首帧' : '参考'}${t.resolution ? ' · ' + t.resolution : ''}${t.actual_seconds ? ' · ' + t.actual_seconds + ' 秒' : ''}`;
+const lowUrl = u => u.replace(/^\/api\/project-files\//, '/api/low/');
+function toggleLow() {
+  const v = $('vid'), at = v ? v.currentTime : 0, playing = v && !v.paused;
+  low = !low; localStorage.setItem('review-low', JSON.stringify(low)); render();
+  const n = $('vid'); if (n) { n.addEventListener('loadedmetadata', () => { n.currentTime = at; if (playing) n.play(); }, { once: true }); }
+}
+
+// 提示词：按来源着色，点一段看来源（手机没有鼠标悬停）
+let SEGS = [];
+function segSpans(segs) {
+  return segs.map(s => { const i = SEGS.push(s) - 1; return `<span class="sg ${SRC_COLORS[s.source] || ''}${s.warnings ? ' sw' : ''}" data-i="${i}">${esc(s.text)}</span>`; }).join('');
+}
+function promptHtml(segs, stats) {
+  if (!segs || !segs.length) return '<div class="muted">没有提示词</div>';
+  const L = D.legend.labels, n = segs.reduce((a, s) => a + s.text.length, 0);
+  const legend = `<div class="legend">${['field', 'char', 'item', 'style', 'model'].map(k => `<span><i class="${SRC_COLORS[k]}"></i>${esc(L[k] || k)}</span>`).join('')}<span>点文字看出处</span></div>`;
+  return `<div class="card"><div class="pr">${segSpans(segs)}</div>${statBar(stats, n)}</div>${legend}`;
+}
+function statBar(st, n) {
+  if (!st) return `<div class="muted">共 ${n} 字</div>`;
+  const tot = Object.values(st).reduce((a, b) => a + b, 0) || 1, parts = GROUP_ORDER.filter(g => st[g]).map(g => [g, st[g]]);
+  return `<div class="sbar">${parts.map(([g, k]) => `<span class="g-${g}" style="width:${k / tot * 100}%"></span>`).join('')}</div>
+    <div class="muted">${parts.map(([g, k]) => `${g} ${Math.round(k / tot * 100)}%`).join(' · ')} · 共 ${tot} 字</div>`;
+}
+document.addEventListener('click', e => {
+  const el = e.target.closest('.sg'); if (!el) return;
+  document.querySelectorAll('.sg.hl').forEach(x => x.classList.remove('hl')); el.classList.add('hl');
+  const s = SEGS[+el.dataset.i], L = D.legend.labels;
+  showToast(`${L[s.source] || s.source}${s.ref ? '：' + s.ref : ''}${s.layer ? `（${s.layer}）` : ''}${s.warnings ? '\n⚠️ ' + s.warnings.join('\n⚠️ ') : ''}`);
+});
+function showToast(t) { $('toast-t').textContent = t; $('toast').classList.add('show'); }
+function hideToast() { $('toast').classList.remove('show'); document.querySelectorAll('.sg.hl').forEach(x => x.classList.remove('hl')); }
+function lightbox(src) { $('lb-img').src = src; $('lb').classList.add('show'); }
+
+// 设定：剧目录里的圣经、全剧大纲、分集梗概全文
+async function docs() {
+  const series = D.jump && D.jump.series;
+  if (!series) { $('main').innerHTML = '<div class="empty">这一集不属于系列剧，没有设定文档</div>'; return; }
+  try {
+    if (!DOCS) DOCS = (await api(`/api/review/series/${encodeURIComponent(series)}/docs`)).docs;
+    if (!DOCS.length) { $('main').innerHTML = '<div class="empty">没有设定文档</div>'; return; }
+    if (!ST.doc || !DOCS.some(d => d.file === ST.doc)) ST.doc = DOCS[0].file;
+    const d = await api(`/api/review/series/${encodeURIComponent(series)}/doc?f=${encodeURIComponent(ST.doc)}`);
+    if (ST.tab !== 'docs') return;
+    $('main').innerHTML = `<div class="seg-toggle">${DOCS.map(x => `<button class="${x.file === ST.doc ? 'on' : ''}" onclick="ST.doc=${esc(JSON.stringify(x.file))};render()">${esc(x.title)}</button>`).join('')}</div>
+      <div class="md">${md(d.text)}</div>`;
+  } catch (e) { $('main').innerHTML = `<div class="empty">❌ ${esc(e.message)}</div>`; }
+}
+
+// 极简 markdown：标题、列表、引用、表格、粗体、行内代码、分隔线
+function inline(s) {
+  return esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+function md(src) {
+  const L = src.replace(/\r/g, '').split('\n'), out = [];
+  let i = 0;
+  while (i < L.length) {
+    const l = L[i];
+    if (!l.trim()) { i++; continue; }
+    let m;
+    if ((m = l.match(/^(#{1,6})\s+(.*)$/))) { const n = Math.min(4, m[1].length); out.push(`<h${n}>${inline(m[2])}</h${n}>`); i++; continue; }
+    if (/^(-{3,}|\*{3,})\s*$/.test(l)) { out.push('<hr>'); i++; continue; }
+    if (l.startsWith('|')) {
+      const rows = []; while (i < L.length && L[i].startsWith('|')) rows.push(L[i++]);
+      const cells = r => r.replace(/^\||\|\s*$/g, '').split('|').map(c => c.trim());
+      const body = rows.filter(r => !/^\|[\s:|-]+\|?\s*$/.test(r));
+      out.push(`<div class="tbl"><table>${body.map((r, k) => `<tr>${cells(r).map(c => k === 0 && rows.length > 1 && /^\|[\s:|-]+\|?\s*$/.test(rows[1]) ? `<th>${inline(c)}</th>` : `<td>${inline(c)}</td>`).join('')}</tr>`).join('')}</table></div>`);
+      continue;
+    }
+    if (l.startsWith('>')) { const q = []; while (i < L.length && L[i].startsWith('>')) q.push(L[i++].replace(/^>\s?/, '')); out.push(`<blockquote>${q.map(inline).join('<br>')}</blockquote>`); continue; }
+    if (/^\s*([-*]|\d+\.)\s+/.test(l)) {
+      const it = []; while (i < L.length && /^\s*([-*]|\d+\.)\s+/.test(L[i])) it.push(L[i++].replace(/^\s*([-*]|\d+\.)\s+/, ''));
+      out.push(`<ul>${it.map(x => `<li>${inline(x)}</li>`).join('')}</ul>`); continue;
+    }
+    const p = []; while (i < L.length && L[i].trim() && !/^(#{1,6}\s|\||>|\s*([-*]|\d+\.)\s+|-{3,}\s*$)/.test(L[i])) p.push(L[i++]);
+    if (!p.length) { out.push(`<p>${inline(l)}</p>`); i++; continue; }
+    out.push(`<p>${p.map(inline).join('<br>')}</p>`);
+  }
+  return out.join('');
+}
+
+// 渲染前清空片段索引（每次整页重画）
+const _render = render; render = function () { SEGS = []; _render(); };
+route();
+</script>
+</body>
+</html>
