@@ -126,10 +126,13 @@ python server.py --port 7788
 
 ```bash
 python web/review_server.py --port 7789
-tailscale serve --bg 7789     # 只把 7789 挂到 tailnet，HTTPS 自动配好；别用 funnel（那是公网）
+tailscale funnel --bg 7789    # 把 7789 挂到公网（HTTPS 自动配好），PM 不用装 Tailscale
+# 或 tailscale serve --bg 7789  只挂进 tailnet，PM 得加入你的 tailnet
 ```
 
-PM 加入你的 tailnet 后，手机打开 `https://<机器名>.<tailnet>.ts.net`。主服务 7788 继续只听本机。
+PM 手机打开 `https://<机器名>.<tailnet>.ts.net`，输访问密码（第一次输，手机记一年）。主服务 7788 继续只听本机。
+访问密码写在仓库外的 `~/.qclaw/workspace/review_password.txt`（一行）；没这个文件谁都进不来。改了密码，旧登录自动失效。
+密码输错 15 分钟内累计 10 次就锁 15 分钟（谁都登不了），用来拖慢暴力猜；挂公网建议用长一点的密码。
 审片服务里没有出图出片、改稿、设置这些接口（白名单 + 只认 GET），文件只给 output 下的图片 / 视频 / 音频。
 视频默认放低码率版（短边 480，第一次看时转，缓存在 `~/.qclaw/workspace/review_cache/`），可以一键切原片。
 
