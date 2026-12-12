@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Seedance 接入的假客户端全流程测试（第二轮任务 3.7）：不调真实接口、不花钱、不碰真实项目。
 
-    .venv\\Scripts\\python.exe -X utf8 scripts\\checks\\fake_seedance.py [项目ID，默认 pojin_ep05]
+    .venv\\Scripts\\python.exe -X utf8 scripts\\checks\\fake_seedance.py [项目ID]（不给时用本机 scripts/checks/config.json 里的默认值）
 
 做的事：把项目复制到临时目录 → 项目切到 Seedance 2.5 → 用假 HTTP 会话（FakeSession）替换真实接口：
 提交返回任务号、查询依次返回 queued / running / succeeded、下载返回本地用 ffmpeg 生成的测试视频。
@@ -10,6 +10,11 @@ Base64 格式名小写、图片宽高比 0.4–2.5、秒数、素材数量上限
 然后：单镜接口出一镜、批量接口出剩下的、模拟断电后续跑（不重复提交）、检查出片记录和过期报告。
 """
 from __future__ import annotations
+
+import pathlib as _pl
+import sys as _sys
+_sys.path.insert(0, str(_pl.Path(__file__).resolve().parent))
+import local_defaults  # noqa: E402  本机默认测试对象，见 local_defaults.py
 
 import base64
 import io
@@ -175,7 +180,8 @@ def make_video(path: pathlib.Path):
                     "yuv420p", "-c:a", "aac", str(path)], check=True)
 
 
-def main(pid: str = "pojin_ep05") -> int:
+def main(pid: str | None = None) -> int:
+    pid = pid or local_defaults.get("project")
     os.environ["SEEDANCE_API_KEY"] = "fake-key-for-test"  # 只在这个测试进程里
     sys.argv = ["server.py"]
     import server

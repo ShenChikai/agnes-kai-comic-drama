@@ -17,7 +17,7 @@ import re
 from flask import jsonify, request
 
 SID_RE = re.compile(r"S\d{1,4}")
-ID_RE = re.compile(r"[\w\-]{1,120}")  # 项目 ID：pojin_ep01、project_1795890535、doudou_ep01；任务 ID 是 项目ID_类型_随机串
+ID_RE = re.compile(r"[\w\-]{1,120}")  # 项目 ID：xxx_ep01、project_1795890535；任务 ID 是 项目ID_类型_随机串
 CID_RE = re.compile(r"[CX]\d{1,4}")
 
 VIEW_ARG_RULES = {

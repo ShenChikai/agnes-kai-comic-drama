@@ -2,9 +2,14 @@
 """第三轮任务 5 的检查：写稿对比全链路。在系列目录的临时副本上跑（另起一个 Flask 应用，SKILL_DIR 指到临时目录），
 不动真实剧集、不调 API（一键生成用假模型）。
 
-    PYTHONUTF8=1 .venv/Scripts/python scripts/checks/drafts_check.py [剧名，默认 破禁修仙] [集号，默认 5]
+    PYTHONUTF8=1 .venv/Scripts/python scripts/checks/drafts_check.py [剧名] [集号，默认 5]（不给时用本机 scripts/checks/config.json 里的默认值）
 """
 from __future__ import annotations
+
+import pathlib as _pl
+import sys as _sys
+_sys.path.insert(0, str(_pl.Path(__file__).resolve().parent))
+import local_defaults  # noqa: E402  本机默认测试对象，见 local_defaults.py
 
 import pathlib
 import re
@@ -18,7 +23,8 @@ sys.path.insert(0, str(ROOT / "web"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 
-def main(series: str = "破禁修仙", ep: int = 5) -> int:
+def main(series: str | None = None, ep: int = 5) -> int:
+    series = series or local_defaults.get("series")
     sys.argv = ["server.py"]
     import server
     from flask import Flask
@@ -121,4 +127,4 @@ def main(series: str = "破禁修仙", ep: int = 5) -> int:
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    sys.exit(main(a[0] if a else "破禁修仙", int(a[1]) if len(a) > 1 else 5))
+    sys.exit(main(a[0] if a else None, int(a[1]) if len(a) > 1 else 5))

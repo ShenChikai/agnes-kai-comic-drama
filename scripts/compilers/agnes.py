@@ -91,7 +91,7 @@ def video_segments(scene: dict, style_info: dict, characters: list[dict] | None 
 
     def mouth_hint(ch: dict) -> str:
         # 定妆描述里写了牙齿（卡通角色「上下各一排连续的牙」），挪到开口说话旁边再说一遍：
-        # 埋在大段外貌描述中间时视频模型看不到，《兜兜大王》张嘴还是一颗颗分开的牙
+        # 埋在大段外貌描述中间时视频模型看不到，某部 3D 粘土剧张嘴还是一颗颗分开的牙
         m = re.search(r"[^。；]*牙齿[^。；]*", ch.get("visual") or "")
         return f"（{name}张嘴时：{m.group(0).strip('，, ')}）" if m else ""
 
@@ -170,7 +170,7 @@ def video_segments(scene: dict, style_info: dict, characters: list[dict] | None 
     out.add('professional quality' if v2 else 'cinematic animation，professional quality', "model", "质量词").glue("，")
     out.add(quality_tags, "style", f"{sn}·{q_key}").glue("，")
     # 镜头中途才出现的东西（从桶里掏出的布丁）首帧里没有，视频模型会自己给包装印上字，
-    # 《兜兜大王》第3集布丁杯上印出了「兜兜大王」「小兜兜」；分镜提示词早就有这句，视频这里补上
+    # 某部剧第3集布丁杯上印出了角色名；分镜提示词早就有这句，视频这里补上
     out.add("画面中不要出现任何文字，包装和物品上也没有字", "model", "无字幕")
     return out.map(strip_material_notes)
 
