@@ -41,7 +41,7 @@ from agnes_client import AgnesClient, download_image
 # ===================== 配置 =====================
 
 STYLE_PRESETS = {
-    # 《破禁修仙》换画风重做时改的（用户 2026-12-06 第二次调整）：中文描述性提示词在这个后端上很容易被模型
+    # 一部仙侠剧换画风重做时改的（用户 2026-12-06 第二次调整）：中文描述性提示词在这个后端上很容易被模型
     # 自己的默认画法盖过（漂到写实照片或扁平插画），改用英文 CG 技术术语当主锚点——这类词是模型训练语料里
     # 很具体的技术标签（Unreal Engine 5、PBR、subsurface scattering、strand-based hair），比松散的中文描述句管用。
     # 四组参考词分别覆盖角色/场景/动作/写实四个方向，合并进 prefix/quality/lighting，不再单独分字段。
@@ -88,7 +88,7 @@ STYLE_PRESETS = {
         "quality": "masterpiece, cinematic, ultra detailed, realistic material texture, film grain, sharp focus, professional animation, 8K",
         "negative": "low quality, blurry, deformed, ugly, bad anatomy, watermark, text, overexposed, neon glow, magical light pollution, excessive particles, floating aura, chibi, cartoonish, ethereal fairyland, over-the-top VFX, lens flare spam",
     },
-    # 《三艺破禁》（2026-12-01）：圣经定的画风是国风厚涂；底层土工、市井与修士墓穴，写实厚重、低饱和
+    # 2026-12-01：国风厚涂画风；底层土工、市井与修士墓穴，写实厚重、低饱和
     "国风厚涂": {
         "prefix": "国风厚涂动画风格，厚涂笔触，写实厚重的人物与材质质感，中国古代底层市井与墓穴的粗粝烟火气，非唯美飘逸",
         "lighting": "电影级光影，光源方向明确，明暗对比强烈，暗部浓重，体积光与浮尘",
@@ -98,7 +98,21 @@ STYLE_PRESETS = {
         "quality": "masterpiece, thick impasto painting, cinematic, ultra detailed, realistic material texture, sharp focus, professional animation",
         "negative": "low quality, blurry, deformed, ugly, bad anatomy, watermark, text, readable chinese characters, calligraphy, overexposed, neon glow, excessive particles, floating aura, chibi, cartoonish, ethereal fairyland, glossy skin, idol face",
     },
-    # 《嘟噜大王和小嘟妹》（2026-12-02）：单元剧，3D 粘土毛绒质感的 Q版软萌治愈系
+    # 2026-12-12：国风厚涂的近现代版。国风厚涂的前缀写死了「古代市井与墓穴」，每张分镜都会带上，
+    # 拿去画民国城市、现代基地会往古墓味上拉。这里只换掉年代那半句，其余和国风厚涂一样。
+    # 不写死「民国」：同一部剧里可能还有现代的段落，年代交给镜头自己的画面描述
+    "民国厚涂": {
+        "prefix": "国风厚涂动画风格，厚涂笔触，写实厚重的人物与材质质感，近现代中国城市与乡野的粗粝烟火气，非唯美飘逸",
+        "lighting": "电影级光影，光源方向明确，明暗对比强烈，暗部浓重，体积光与浮尘",
+        # 出卡不带「烟火气」和「体积光浮尘」：2026-12-13 首批角色卡里，穿军装的立绘背后画出了着火的村子，
+        # 另一张全身立绘画进了屋里，三视图拼进分镜参考会把背景一起带过去
+        "card_prefix": "国风厚涂动画风格，厚涂笔触，写实厚重的人物与材质质感，非唯美飘逸",
+        "card_lighting": "电影级光影，光源方向明确，明暗对比清楚",
+        "palette": "土褐、灰青、墨黑为主，低饱和",
+        "quality": "masterpiece, thick impasto painting, cinematic, ultra detailed, realistic material texture, sharp focus, professional animation",
+        "negative": "low quality, blurry, deformed, ugly, bad anatomy, watermark, text, readable chinese characters, calligraphy, overexposed, neon glow, excessive particles, floating aura, chibi, cartoonish, ethereal fairyland, glossy skin, idol face",
+    },
+    # 2026-12-02：单元剧用，3D 粘土毛绒质感的 Q版软萌治愈系
     "3D粘土毛绒": {
         "prefix": "Q版3D粘土毛绒动画风格，软萌治愈系，3D粘土与毛绒质感，Q版大头圆润比例，头身比约1:1，造型圆滚滚无尖角，魔性夸张的五官表情，原创卡通角色，非写实动物",
         # 不写「棚拍光」：lighting 会进每一张分镜，写了会让家里、夜里的场景都像影棚（角色卡的提示词自己会加棚拍光）
@@ -106,7 +120,7 @@ STYLE_PRESETS = {
         # 只写全剧通用的色调，场景专属的颜色写进镜头 visual
         "palette": "高饱和暖色调，奶油、蜜桃、焦糖、暖黄为主，干净明快，色块简洁",
         "quality": "masterpiece, best quality, 3D render, claymation style, plush felt texture, soft subsurface scattering, cute chibi proportions, clean composition, sharp focus, 8K",
-        # 视频不写 claymation / stop-motion：《兜兜大王》第 1 集 S02 被生成成定格动画的「一拍二」，相邻两帧几乎一样，
+        # 视频不写 claymation / stop-motion：某部 3D 粘土剧第 1 集 S02 被生成成定格动画的「一拍二」，相邻两帧几乎一样，
         # 实际只有 12 帧/秒的动作，看着一顿一顿的（2026-12-02）。材质交给首帧，视频只要流畅的 3D CG 动画
         # 只写正面描述：写进提示词的否定词模型照样会看到，「not stop-motion」反而会把定格动画提出来
         "video_quality": "masterpiece, smooth fluid 3D CG animation like a modern animated feature film, continuous motion on every frame, natural motion blur, soft plush fur, simple cartoon mouth showing only a dark mouth interior and a small pink tongue, teeth hidden behind the lips",
@@ -123,8 +137,28 @@ STYLE_PRESETS = {
         "quality": "cinematic realism, shot on ARRI Alexa, 50mm lens, shallow depth of field, visible pores, fine vellus hair, subsurface scattering, natural skin texture, matte not oily, micro-asymmetry in features, unretouched, photoreal human, 8K",
         "negative": "plastic skin, wax figure, airbrushed, doll-like, cartoon, anime, CGI render, porcelain skin, beauty filter, flat front lighting, studio beauty light, over-smoothed, waxy highlights, symmetrical AI face, glossy sheen, HDR glow",
         "photoreal": True,
+        # 卡片（角色卡、道具卡、场景卡）专用，没写 card_* 的画风照旧用上面几项。
+        # 上面的 prefix/lighting 是给分镜写的：「非摆拍、生活化瞬间、人物在环境里、侧光或侧逆光」拿去出角色卡，
+        # 主角全身立绘出成了剧照式的侧脸（2026-12-12）；「人物在环境里」放进空镜场景卡、道具卡也会招来人。
+        "card_prefix": "电影/电视剧实拍质感，真实拍摄，非CG",
+        "card_lighting": "柔和的棚拍主光从镜头左前方约三十度打来，脸的两边都受光、五官清楚，阴影自然过渡",
+        # 去掉 shallow depth of field：全身卡要从头到鞋都清楚
+        "card_quality": "cinematic realism, shot on ARRI Alexa, 50mm lens, visible pores, fine vellus hair, subsurface scattering, natural skin texture, matte not oily, micro-asymmetry in features, unretouched, photoreal human, 8K",
+        # 去掉 flat front lighting / studio beauty light：卡片本来就要正面受光、棚拍光
+        "card_negative": "plastic skin, wax figure, airbrushed, doll-like, cartoon, anime, CGI render, porcelain skin, beauty filter, over-smoothed, waxy highlights, symmetrical AI face, glossy sheen, HDR glow",
     },
 }
+
+def card_style(style: str) -> dict:
+    """出卡（角色卡、道具卡、场景卡）用的画风：画风里写了 card_prefix / card_lighting / card_quality / card_negative
+    的用卡片专用的那几项，没写的和分镜一样。3D仿真人 写了（它的分镜前缀拿去出卡会出侧脸、招来人），
+    民国厚涂 写了（分镜前缀里的「烟火气」会给角色卡画上火场背景）。"""
+    si = dict(STYLE_PRESETS.get(style, STYLE_PRESETS["三渲二国风"]))
+    for k in ("prefix", "lighting", "quality", "negative"):
+        if si.get(f"card_{k}"):
+            si[k] = si[f"card_{k}"]
+    return si
+
 
 GENRE_PRESETS = {
     "仙侠": "门派纷争 / 修仙问道 / 御剑飞行 / 法宝秘术",
@@ -536,7 +570,7 @@ def compose_char_sheet(char_dir: pathlib.Path, cid: str) -> pathlib.Path | None:
         return out
     with Image.open(full) as f, Image.open(sb) as s:
         f, s = f.convert("RGB"), s.convert("RGB")
-        # 横屏项目的全身立绘是横幅（人居中、两边大片空白，如 pojin_ep01 的 X01）：居中裁成竖幅再拼
+        # 横屏项目的全身立绘是横幅（人居中、两边大片空白，如某个横屏项目的 X01）：居中裁成竖幅再拼
         if f.width > f.height * 0.6:
             cw = int(f.height * 0.6)
             x0 = (f.width - cw) // 2
@@ -553,6 +587,77 @@ def compose_char_sheet(char_dir: pathlib.Path, cid: str) -> pathlib.Path | None:
         tmp.replace(out)
     print(f"    ✅ sheet（正面立绘 + 侧背拼成三视图）")
     return out
+
+
+def character_card_prompts(char: dict, style: str) -> dict:
+    """角色卡各张图的出图提示词：{"full", "close", "sideback", 主角再加 "expr"}。出卡和审片页（按当前圣经重拼）共用。
+    char 要有 visual，可选 personality、tier、ref_image（用户提供的参考图，有它全身立绘就照着画）。"""
+    style_info = card_style(style)
+    style_prefix = style_info["prefix"]
+    quality_tags = style_info.get("quality", "masterpiece, best quality, ultra detailed")
+    negative_tags = style_info.get("negative", "")
+    avoid_hint = f"，avoid: {negative_tags}" if negative_tags else ""
+    photoreal = bool(style_info.get("photoreal"))
+    # 性格整句（含口头禅、方言、能力这些非外观信息）直接塞进出图提示词会画歪：
+    # 钱五「笑里藏刀，口头禅「账要留尾」」整句喂进去，模型按字面画出一脸讨好的猥琐侧脸偷笑；
+    # 苏蘅「爱笑，难过时反而不哭，低头干活。懂草药……」整句喂进去，把人画成了手游萌系甜妹（用户 2026-12-06 反馈）。
+    # 只取第一个逗号/分号/句号前的短语当「气质」，别把整段性格、台词、技能都塞进画面提示词
+    pers_raw = (char.get("personality") or "").strip()
+    pers = re.split(r"[，,；;。]", pers_raw)[0].strip() if pers_raw else ""
+    # 用户自己提供的参考图（系列剧「角色与道具」页上传，比如在网页 AI 上反复试出来的正面图）：
+    # full 以它为参考图生成，其余几张同时参考 full 和它
+    user_ref = char.get("ref_image")
+    # 四足动物（定妆描述里写了「四足」，比如宠物狗）：模板里的「站姿」会让模型把它画成用后腿站起来的人形
+    quadruped = "四足" in char["visual"]
+    pose = "四条腿着地的自然姿态（四足动物，不用后腿站起来）" if quadruped else "自然站姿"
+    # 无五官的角色（傀儡、假人这类，定妆里写了「没有五官」）：侧面模板里「一只眼睛、一只耳朵」会逼模型给它画脸（2026-12-07 傀儡侧视图长出人脸）
+    faceless = "没有五官" in char["visual"]
+    side_face = ("头部在侧面看也和正面一样：没有眼睛、鼻子、嘴、耳朵，只有头部本身的轮廓和表面材质，侧面看不到任何脸部凹凸"
+                 if faceless else "只看得见一只眼睛、一只耳朵和侧脸轮廓")
+    follow_ref = ("严格按参考图里的角色来画：外形、体型、配色、五官、发型、服装都和参考图一致，"
+                  f"只把姿势改成{pose}、背景换成纯净渐变背景，") if user_ref else ""
+    # 全身立绘要写死正面：模板原来没写朝向，3D仿真人出成了侧脸（2026-12-12）。三视图的正面直接用这张，
+    # 侧面、背面另出。四足动物身体是横的，不写正面
+    front = "" if quadruped else "正面朝向镜头，脸和身体都朝前，双眼平视镜头，"
+    front_tag = "" if quadruped else "full body front view, facing the camera，"
+    front_avoid = "" if quadruped else ", profile, side view, three-quarter view, looking away, head turned"
+    prompts = {
+        "full": (
+            f"{style_prefix}，{'演员全身定妆照' if photoreal else '角色全身立绘设定图'}，{front}{follow_ref}{char['visual']}，"
+            f"{pers + '气质，' if pers else ''}{pose}，居中构图，纯净渐变背景，"
+            f"全身可见，手脚完整，精致服装纹理，studio lighting with soft shadows，{style_info['lighting']}，"
+            f"{'' if photoreal else '角色设定画，concept art，'}{front_tag}{quality_tags}"
+            f"{(avoid_hint + front_avoid) if avoid_hint else (('，avoid: ' + front_avoid[2:]) if front_avoid else '')}"
+        ),
+        # 构图要求放在外观描述前面、末尾再说一次：参考图是全身立绘，外观描述又从头写到鞋，
+        # 2026-12-06 重出时 13 张里 8 张照搬成了全身像，脸只有指甲盖大，起不到「看清五官」的作用
+        "close": (
+            f"{style_prefix}，角色头肩特写肖像，画框只到胸口：画面下沿切在胸口，看不到腰、手、腿和鞋，"
+            f"脸占画面高度的一半左右，正面平视；参考图只用来确定长相、发型和上衣，不要照搬参考图的全身构图；"
+            f"人物：{char['visual']}；{pers + '神情，' if pers else ''}细腻面部表情，"
+            f"眼神光，精致五官，头发丝缕分明，studio lighting with soft shadows，{style_info['lighting']}，"
+            f"close-up head and shoulders portrait, face fills the frame，{quality_tags}{avoid_hint}, full body, legs, feet"
+        ),
+        # 三视图拆开出：模型只画侧面 + 背面两个全身，正面直接复用高清全身立绘，出完拼成 {cid}_sheet.png。
+        # 以前一张图里画正/侧/背三个人，每人只分到 1/3 画幅，正面脸糊，分镜照着画出来像厚涂儿童画（用户 2026-12-06）
+        "sideback": (
+            # 只写「左侧面全身」时模型照抄参考图的正面（2026-12-06 首试 3 张全是正面），要把侧面的样子写死
+            f"{style_prefix}，角色设定图，同一个人物的两个视角，参考图是正面，这张图不画正面：左边是 90 度正侧面全身（profile view），"
+            f"{'身体和头都转向画面左侧' if faceless else '身体和脸都转向画面左侧，鼻尖朝左'}，{side_face}；右边是背面全身（back view），完全看不到脸，"
+            f"{'两个四条腿着地的姿态并排（四足动物，不用后腿站起来；侧面视角能看到四条腿都踩在地上，身体是横向的）' if quadruped else '两个站姿并排，人物占满画面高度'}，"
+            f"纯浅灰色背景，没有任何场景、地面纹理和光效，均匀柔和的棚拍光，{style_info['lighting']}；人物：{char['visual']}；"
+            f"两个视角的发型、服装、配色、随身物品和参考图完全一致，精致服装纹理，背面能清楚看到后脑勺和后背的服装细节；"
+            f"{quality_tags}，画面中不要出现任何文字，avoid: {negative_tags + ', ' if negative_tags else ''}front view, facing camera, three-quarter view"
+        ),
+    }
+    if char.get("tier") == "main":
+        prompts["expr"] = (
+            f"{style_prefix}，角色表情设定图，同一个人物的六个头肩像排成两行三列，依次是：平静、笑、愤怒、惊讶、害怕、悲伤；"
+            f"每一格只画头和肩膀，画框下沿切在锁骨，看不到腰、腿和鞋；参考图只用来确定长相和发型，不要照搬参考图的全身构图；"
+            f"纯浅灰色背景，均匀柔和的棚拍光；人物：{char['visual']}；六格的发型、服装、五官完全一致，只有表情不同；"
+            f"close-up head and shoulders, 2x3 grid of faces，{quality_tags}，画面中不要出现任何文字{avoid_hint}, full body, legs, feet"
+        )
+    return prompts
 
 
 def generate_characters(client: AgnesClient, script: dict, style: str,
@@ -578,12 +683,12 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
     print(f"\n🎨 步骤 2/5：生成角色三联卡（{len(script['characters'])} 个角色）...")
     cp.mark_running("characters")
 
-    style_info = STYLE_PRESETS.get(style, STYLE_PRESETS["三渲二国风"])
-    style_prefix = style_info["prefix"]
-    quality_tags = style_info.get("quality", "masterpiece, best quality, ultra detailed")
-    negative_tags = style_info.get("negative", "")
-    avoid_hint = f"，avoid: {negative_tags}" if negative_tags else ""
     manifest = {}
+    # 出图时用的提示词记进 manifest（"prompts": {图类: 原文}），审片页拿来展示；没重出的图沿用上次记下的
+    try:
+        old_manifest = json.loads((char_dir / "manifest.json").read_text(encoding="utf-8"))
+    except Exception:
+        old_manifest = {}
 
     for char in script["characters"]:
         cid = char["id"]
@@ -594,63 +699,14 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
         # 每种图一张——全身 / 半身特写 / 三视图（/ 表情）
         # 关键：先生成 full 立绘（文生图），再以 full 为参考图生图生成其余几张，
         # 保证同一角色的各张图外观严格一致（发型/服饰/五官锁定），提升跨片段一致性。
-        # 性格整句（含口头禅、方言、能力这些非外观信息）直接塞进出图提示词会画歪：
-        # 钱五「笑里藏刀，口头禅「账要留尾」」整句喂进去，模型按字面画出一脸讨好的猥琐侧脸偷笑；
-        # 苏蘅「爱笑，难过时反而不哭，低头干活。懂草药……」整句喂进去，把人画成了手游萌系甜妹（用户 2026-12-06 反馈）。
-        # 只取第一个逗号/分号/句号前的短语当「气质」，别把整段性格、台词、技能都塞进画面提示词
-        pers_raw = (char.get("personality") or "").strip()
-        pers = re.split(r"[，,；;。]", pers_raw)[0].strip() if pers_raw else ""
-        # 用户自己提供的参考图（系列剧「角色与道具」页上传，比如在网页 AI 上反复试出来的正面图）：
-        # full 以它为参考图生成，其余几张同时参考 full 和它
+        prompts = character_card_prompts(char, style)
         user_ref = char.get("ref_image")
-        # 四足动物（定妆描述里写了「四足」，比如宠物狗）：模板里的「站姿」会让模型把它画成用后腿站起来的人形
         quadruped = "四足" in char["visual"]
-        pose = "四条腿着地的自然姿态（四足动物，不用后腿站起来）" if quadruped else "自然站姿"
-        # 无五官的角色（傀儡、假人这类，定妆里写了「没有五官」）：侧面模板里「一只眼睛、一只耳朵」会逼模型给它画脸（2026-12-07 傀儡侧视图长出人脸）
-        faceless = "没有五官" in char["visual"]
-        side_face = ("头部在侧面看也和正面一样：没有眼睛、鼻子、嘴、耳朵，只有头部本身的轮廓和表面材质，侧面看不到任何脸部凹凸"
-                     if faceless else "只看得见一只眼睛、一只耳朵和侧脸轮廓")
-        follow_ref = ("严格按参考图里的角色来画：外形、体型、配色、五官、发型、服装都和参考图一致，"
-                      f"只把姿势改成{pose}、背景换成纯净渐变背景，") if user_ref else ""
-        prompts = {
-            "full": (
-                f"{style_prefix}，角色全身立绘设定图，{follow_ref}{char['visual']}，"
-                f"{pers + '气质，' if pers else ''}{pose}，居中构图，纯净渐变背景，"
-                f"全身可见，手脚完整，精致服装纹理，studio lighting with soft shadows，{style_info['lighting']}，"
-                f"角色设定画，concept art，{quality_tags}{avoid_hint}"
-            ),
-            # 构图要求放在外观描述前面、末尾再说一次：参考图是全身立绘，外观描述又从头写到鞋，
-            # 2026-12-06 重出时 13 张里 8 张照搬成了全身像，脸只有指甲盖大，起不到「看清五官」的作用
-            "close": (
-                f"{style_prefix}，角色头肩特写肖像，画框只到胸口：画面下沿切在胸口，看不到腰、手、腿和鞋，"
-                f"脸占画面高度的一半左右，正面平视；参考图只用来确定长相、发型和上衣，不要照搬参考图的全身构图；"
-                f"人物：{char['visual']}；{pers + '神情，' if pers else ''}细腻面部表情，"
-                f"眼神光，精致五官，头发丝缕分明，studio lighting with soft shadows，{style_info['lighting']}，"
-                f"close-up head and shoulders portrait, face fills the frame，{quality_tags}{avoid_hint}, full body, legs, feet"
-            ),
-            # 三视图拆开出：模型只画侧面 + 背面两个全身，正面直接复用高清全身立绘，出完拼成 {cid}_sheet.png。
-            # 以前一张图里画正/侧/背三个人，每人只分到 1/3 画幅，正面脸糊，分镜照着画出来像厚涂儿童画（用户 2026-12-06）
-            "sideback": (
-                # 只写「左侧面全身」时模型照抄参考图的正面（2026-12-06 首试 3 张全是正面），要把侧面的样子写死
-                f"{style_prefix}，角色设定图，同一个人物的两个视角，参考图是正面，这张图不画正面：左边是 90 度正侧面全身（profile view），"
-                f"{'身体和头都转向画面左侧' if faceless else '身体和脸都转向画面左侧，鼻尖朝左'}，{side_face}；右边是背面全身（back view），完全看不到脸，"
-                f"{'两个四条腿着地的姿态并排（四足动物，不用后腿站起来；侧面视角能看到四条腿都踩在地上，身体是横向的）' if quadruped else '两个站姿并排，人物占满画面高度'}，"
-                f"纯浅灰色背景，没有任何场景、地面纹理和光效，均匀柔和的棚拍光，{style_info['lighting']}；人物：{char['visual']}；"
-                f"两个视角的发型、服装、配色、随身物品和参考图完全一致，精致服装纹理，背面能清楚看到后脑勺和后背的服装细节；"
-                f"{quality_tags}，画面中不要出现任何文字，avoid: {negative_tags + ', ' if negative_tags else ''}front view, facing camera, three-quarter view"
-            ),
-        }
-        if char.get("tier") == "main":
-            prompts["expr"] = (
-                f"{style_prefix}，角色表情设定图，同一个人物的六个头肩像排成两行三列，依次是：平静、笑、愤怒、惊讶、害怕、悲伤；"
-                f"每一格只画头和肩膀，画框下沿切在锁骨，看不到腰、腿和鞋；参考图只用来确定长相和发型，不要照搬参考图的全身构图；"
-                f"纯浅灰色背景，均匀柔和的棚拍光；人物：{char['visual']}；六格的发型、服装、五官完全一致，只有表情不同；"
-                f"close-up head and shoulders, 2x3 grid of faces，{quality_tags}，画面中不要出现任何文字{avoid_hint}, full body, legs, feet"
-            )
         # 侧+背：两个站着的人用方图，每人约 512×1024，和全身立绘一样高；四足动物身体是横的，用横幅。表情图是 2×3 宫格，用横幅
         sizes = {"sideback": "1792x1024" if quadruped else "1024x1024", "expr": "1792x1024"}
 
         char_images = []
+        used_prompts = dict((old_manifest.get(cid) or {}).get("prompts") or {})
         full_path = None
         # 若 full 已存在，加载为后续 close/chibi 的参考基准（支持断点续跑）
         existing_full = char_dir / f"{cid}_full.png"
@@ -678,6 +734,7 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
                 ic.generate_to_file(client, prompt=prompt, out_path=out_path,
                                     size=sizes.get(img_type) or ic.size_for(aspect), reference_images=ref)
                 char_images.append(str(out_path))
+                used_prompts[img_type] = prompt
                 if img_type == "full":
                     full_path = out_path
                 print(f"    ✅ {img_type}")
@@ -693,10 +750,11 @@ def generate_characters(client: AgnesClient, script: dict, style: str,
         manifest[cid] = {
             "name": char["name"],
             "images": char_images,
+            **({"prompts": used_prompts} if used_prompts else {}),
         }
 
     manifest_path = char_dir / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2))
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     cp.mark_done("characters")
     print(f"  ✅ 角色卡已保存：{char_dir}")
     return manifest
@@ -1101,7 +1159,7 @@ def detect_on_twos(path: pathlib.Path) -> bool:
 
 def fix_on_twos(path: pathlib.Path) -> bool:
     """检测到一拍二就隔一帧取一帧、再用运动补偿插回 24 帧，音轨不动；原片留成 <镜号>.raw.mp4。
-    《兜兜大王》3D 粘土画风的视频偶尔会被生成成定格动画的动法，看着一顿一顿的（2026-12-02）。"""
+    3D 粘土画风的视频偶尔会被生成成定格动画的动法，看着一顿一顿的（2026-12-02）。"""
     if not detect_on_twos(path):
         return False
     raw = path.with_name(path.stem + ".raw.mp4")
@@ -1122,8 +1180,8 @@ def fix_on_twos(path: pathlib.Path) -> bool:
 
 # ===================== 视频模式：首尾帧 / reference（参考音频固定音色） =====================
 # Agnes 2.5 视频的人声每镜随机，接口没有音色参数；reference 模式能挂参考音频（<Audio N>），
-# 实测（2026-12-03《兜兜大王》第3集 S02、第4集 S03）音色跟着参考走、两人同框也不串。
-# 代价：分镜图只是参考图（<Picture 1>），第一帧不保证锁死（第4集 S03 开头小兜兜跑到了中间）。
+# 实测（2026-12-03，某部单元剧第3集 S02、第4集 S03）音色跟着参考走、两人同框也不串。
+# 代价：分镜图只是参考图（<Picture 1>），第一帧不保证锁死（第4集 S03 开头一个角色跑到了中间）。
 # 所以按镜头选：有人说话、且这个角色有参考音的镜头用 reference，其余用首尾帧。
 VIDEO_MODES = ("auto", "keyframe", "reference")
 VOICE_REF_EXTS = (".mp3", ".wav", ".m4a")
@@ -2117,7 +2175,7 @@ def _caption_filter(text: str, duration: float, idx: int) -> str:
 def _uniform_video_inputs(paths: list, captions: list | None = None,
                           intros: list | None = None) -> tuple[list[str], list[str]]:
     """xfade 要求各段尺寸、帧率、时间基完全一致，否则整条拼接直接失败。Agnes 视频的尺寸跟着首帧图走，
-    同一集里 1282×720 和 1260×720 混在一起（《兜兜大王》2026-12-03）。统一缩放裁切到第一段的尺寸（取偶数）、24 帧。
+    同一集里 1282×720 和 1260×720 混在一起（2026-12-03）。统一缩放裁切到第一段的尺寸（取偶数）、24 帧。
     captions：与 paths 等长，有字的段叠一行镜头字幕（规则 20h，如「同一时刻 · 另一方天地」）。
     返回 (每段的预处理滤镜, 对应的输出标签)，标签代替 [i:v] 接进 xfade 链。"""
     caps = [(_caption_filter(c, get_video_duration(p), i) if c else "")
