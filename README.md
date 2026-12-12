@@ -131,7 +131,9 @@ tailscale funnel --bg 7789    # 把 7789 挂到公网（HTTPS 自动配好），
 ```
 
 PM 手机打开 `https://<机器名>.<tailnet>.ts.net`，输访问密码（第一次输，手机记一年）。主服务 7788 继续只听本机。
-访问密码写在仓库外的 `~/.qclaw/workspace/review_password.txt`（一行）；没这个文件谁都进不来。改了密码，旧登录自动失效。
+配置在 `web/review_config.json`（不进 git，照 `web/review_config.example.json` 抄一份）：
+`password` 是访问密码（没写谁都进不来，改了密码旧登录自动失效）；`series` 是放出去的剧名列表，`"*"` 表示全部；
+`show_others` 是不属于任何剧的项目要不要放出去。改完不用重启。没放出去的剧，列表里看不到，直接按地址请求也是 404。
 密码输错 15 分钟内累计 10 次就锁 15 分钟（谁都登不了），用来拖慢暴力猜；挂公网建议用长一点的密码。
 审片服务里没有出图出片、改稿、设置这些接口（白名单 + 只认 GET），文件只给 output 下的图片 / 视频 / 音频。
 视频默认放低码率版（短边 480，第一次看时转，缓存在 `~/.qclaw/workspace/review_cache/`），可以一键切原片。

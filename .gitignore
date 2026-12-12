@@ -19,3 +19,4 @@ output/
 Thumbs.db
 .vercel
 /.log
+web/review_config.json
