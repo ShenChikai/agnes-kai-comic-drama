@@ -311,6 +311,16 @@ VISUAL_ASPECTS = {
     "颜色": r"[黑白灰青蓝红黄褐绿紫棕]|色",
 }
 # 非人角色不要求写鞋、衣着、发型、年龄（卡通动物、宠物也算）
+# 外观描述里写身份来历（「某某戴着猪皮面具扮成的技术员」），出图模型会照字面画：猪皮面具 → 猪头套。
+# 外观只写画面上看得见的这张脸和这身衣服，来历留给剧情。不拦「伪装」：雪地伪装服是衣服。
+DISGUISE_WORDS = r"面具|扮成|假扮|装扮成|易容"
+
+
+def disguise_hit(visual: str) -> str:
+    m = re.search(DISGUISE_WORDS, visual)
+    return m.group(0) if m else ""
+
+
 NON_HUMAN = r"傀儡|残念|残魂|石灵|碑灵|兽|妖|鬼|灵体|半透明|人形|卡通角色|拟人化|宠物|动物|犬|狗|猫"
 
 
@@ -393,6 +403,9 @@ def check_bible(series_dir: pathlib.Path) -> dict:
             if a in seen_alias and seen_alias[a] != c["id"]:
                 errors.append(f"{w}：名字/别名「{a}」和 {seen_alias[a]} 重复，程序分不清是谁")
             seen_alias.setdefault(a, c["id"])
+        if hit := disguise_hit(c["visual"]):
+            errors.append(f"{w}：定妆描述里有「{hit}」——出图模型会照字面画（猪皮面具画成猪头套）。"
+                          "只写画面上看得见的脸和衣服，身份来历写到角色表的「一句话」里")
         non_human = re.search(NON_HUMAN, c["name"] + c["visual"][:30])
         missing = [k for k, pat in VISUAL_ASPECTS.items()
                    if not re.search(pat, c["visual"]) and not (non_human and k in ("鞋", "衣着", "发型", "年龄"))]
@@ -650,6 +663,9 @@ class Episode:
             if self.bible.char(f[0]):
                 self.err("集头", f"extras「{f[0]}」是圣经角色，不要写进 extras")
                 continue
+            if hit := disguise_hit(f[1]):
+                self.err("集头", f"extras「{f[0]}」的外观里有「{hit}」——出图模型会照字面画（猪皮面具画成猪头套），"
+                         "只写画面上看得见的脸和衣服")
             self.extras[f[0]] = {"id": f"X{i:02d}", "name": f[0], "aliases": [f[0]], "visual": f[1],
                                  "voice": f[2], "personality": "", "tier": "extra"}
         for n, f in h.get("states") or []:
