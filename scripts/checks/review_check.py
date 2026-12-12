@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """审片服务（web/review_server.py）只读检查：Flask 测试客户端跑，不起端口、不调 API。
 
-    PYTHONUTF8=1 .venv/Scripts/python scripts/checks/review_check.py [项目ID，默认 pojin_ep02]
+    PYTHONUTF8=1 .venv/Scripts/python scripts/checks/review_check.py [项目ID]（不给时用本机 scripts/checks/config.json 里的默认值）
 
-默认用 pojin_ep02，因为它的旧视频还没登记进版本记录，正好用来查「只读时 list_takes 不补记录」。
+默认项目选的是一个旧视频还没登记进版本记录，正好用来查「只读时 list_takes 不补记录」。
 查：
 - 只注册了白名单里的接口；主服务的出图 / 出片 / 改稿 / 设置接口一个都没有；POST / PUT / DELETE 一律 405；
 - 文件只给图片 / 视频 / 音频，json、md、跳出目录（..）都拿不到；
@@ -13,6 +13,11 @@
 - 只放出部分剧：没放出去的剧列表里看不到，按项目 ID / 剧名直接请求也 404。
 """
 from __future__ import annotations
+
+import pathlib as _pl
+import sys as _sys
+_sys.path.insert(0, str(_pl.Path(__file__).resolve().parent))
+import local_defaults  # noqa: E402  本机默认测试对象，见 local_defaults.py
 
 import hashlib
 import pathlib
@@ -45,7 +50,8 @@ def snapshot(p: pathlib.Path) -> dict:
     return out
 
 
-def main(pid: str = "pojin_ep02") -> int:
+def main(pid: str | None = None) -> int:
+    pid = pid or local_defaults.get("review_project")
     sys.argv = ["review_server.py"]
     import review_server as RS
 
@@ -125,7 +131,20 @@ def main(pid: str = "pojin_ep02") -> int:
         for bad in ("../README.md", "..\\README.md", "episodes/ep01.md", "C:/Windows/win.ini"):
             check(c.get(f"/api/review/series/{s}/doc?f={urllib.parse.quote(bad)}").status_code == 404, f"文档参数读不到别处：{bad}")
         check(c.get(f"/api/review/series/{urllib.parse.quote('..')}/docs").status_code == 404, "剧名 .. 拿不到")
-    lst = c.get("/api/review/projects").get_json()
+        # 资产：角色 / 道具 / 场景卡 + 出图提示词；缩略图只写审片缓存，不写剧目录
+        sd = RS.series_dir(r["series"])
+        before_sd = snapshot(sd)
+        a = c.get(f"/api/review/series/{s}/assets").get_json()
+        check(a.get("characters") and all(x["prompts"] and all(q["text"] for q in x["prompts"]) for x in a["characters"]),
+              f"资产：{len(a['characters'])} 个角色都有出图提示词")
+        img = next((i for x in a["characters"] + a["items"] + a["scenes"] for i in x["images"]), None)
+        if img:
+            t = c.get(img["thumb"])
+            check(t.status_code == 200 and t.mimetype == "image/jpeg", "资产缩略图能看（JPEG）")
+            t.close()
+        check(c.get(f"/api/series-thumb/{s}/{urllib.parse.quote('../README.md')}").status_code in (400, 404), "缩略图接口跳不出剧目录")
+        check(snapshot(sd) == before_sd, "看资产、做缩略图没写剧目录")
+    lst =c.get("/api/review/projects").get_json()
     check(any(e["pid"] == pid for g in lst["series"] for e in g["episodes"]) or any(e["pid"] == pid for e in lst["others"]),
           "项目列表里有这一集")
     check(c.get("/").status_code == 200, "审片页能打开")
@@ -141,7 +160,8 @@ def main(pid: str = "pojin_ep02") -> int:
             check(not any(g["series"] == series for g in lst["series"]) and not lst["others"],
                   f"没放出去的剧（{series}）、其他项目在列表里看不到")
             s = urllib.parse.quote(series)
-            for path in (f"/api/projects/{pid}/trace", f"/api/review/{pid}/script", f"/api/review/series/{s}/docs"):
+            for path in (f"/api/projects/{pid}/trace", f"/api/review/{pid}/script", f"/api/review/series/{s}/docs",
+                         f"/api/review/series/{s}/assets"):
                 check(c.get(path).status_code == 404, f"没放出去：直接请求也 404：{path}")
             if sb:
                 check(c.get(f"/api/project-files/{pid}/storyboard/{sb.name}").status_code == 404, "没放出去：图片也 404")
