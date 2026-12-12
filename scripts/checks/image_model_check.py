@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """出图模型和视频模型分开选（第四轮任务 1）的检查：不调真实接口、不花钱、不碰真实项目。
 
-    .venv\\Scripts\\python.exe -X utf8 scripts\\checks\\image_model_check.py [项目ID，默认 pojin_ep05]
+    .venv\\Scripts\\python.exe -X utf8 scripts\\checks\\image_model_check.py [项目ID]（不给时用本机 scripts/checks/config.json 里的默认值）
 
 做的事：把项目复制到临时目录，运行时往出图注册表里加一个假的出图模型「fake-image」（参考图上限 2 张、模型 ID fake-image-1），
 用假的 AgnesClient.generate_image（记下 model、参考图张数、尺寸，返回假 url）和假下载（复制一张本地图）代替真实接口，然后：
@@ -12,6 +12,11 @@
   5. 项目级切换 / 恢复圣经；评价快照和导出带出图模型；圣经「出图模型」参数读写；系列层依赖不因升级误报。
 """
 from __future__ import annotations
+
+import pathlib as _pl
+import sys as _sys
+_sys.path.insert(0, str(_pl.Path(__file__).resolve().parent))
+import local_defaults  # noqa: E402  本机默认测试对象，见 local_defaults.py
 
 import json
 import os
@@ -26,7 +31,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "web"))
 
 
-def main(pid: str = "pojin_ep05") -> int:
+def main(pid: str | None = None) -> int:
+    pid = pid or local_defaults.get("project")
     sys.argv = ["server.py"]
     import server
     import agnes_client as AC
@@ -228,9 +234,9 @@ def main(pid: str = "pojin_ep05") -> int:
     ok(S.CFG_DEFAULTS.get("image_model") == "agnes-image", "圣经没写「出图模型」时默认 agnes-image")
     old = {"episode_md": "x", "style": "s", "video_model": "agnes", "items": {}, "chars": {}, "scenes": {}}
     ok(old.get("image_model", "agnes-image") == "agnes-image", "系列层依赖：旧记录没有出图模型一项，按 agnes-image 比，不误报")
-    for name in ("兜兜大王", "破禁修仙", "惊蛰：山河密档"):
-        sd = ROOT / "output" / name
-        if sd.is_dir():
+    for sd in sorted(x for x in (ROOT / "output").iterdir() if x.is_dir() and any(x.glob("*设定圣经.md"))):
+        name = sd.name
+        if True:
             rep = deps.series_report(sd)
             ok(not any("出图" in x for v in rep.values() for x in v["reasons"]), f"系列「{name}」没有因为升级报「出图模型换了」")
 

@@ -24,8 +24,8 @@ VARIANT_RE = re.compile(r"ep(\d+)\.v-([\w-]+)\.md")
 
 
 # 每个模型两种变体，分开存、分开转换成项目（A/B 的第 2、3 组要同时存在）：
-#   copy    → 变体名「<模型>」     ep05.v-seedance.md     项目 pojin_ep05_v-seedance
-#   rewrite → 变体名「<模型>-rw」  ep05.v-seedance-rw.md  项目 pojin_ep05_v-seedance-rw
+#   copy    → 变体名「<模型>」     ep05.v-seedance.md     项目 xxx_ep05_v-seedance
+#   rewrite → 变体名「<模型>-rw」  ep05.v-seedance-rw.md  项目 xxx_ep05_v-seedance-rw
 KINDS = ("copy", "rewrite")
 
 

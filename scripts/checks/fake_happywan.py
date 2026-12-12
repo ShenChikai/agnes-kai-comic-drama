@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """HappyWan（阿里云百炼）接入的假客户端全流程测试（第四轮任务 2）：不调真实接口、不花钱、不碰真实项目和本机设置。
 
-    .venv\\Scripts\\python.exe -X utf8 scripts\\checks\\fake_happywan.py [项目ID，默认 pojin_ep05]
+    .venv\\Scripts\\python.exe -X utf8 scripts\\checks\\fake_happywan.py [项目ID]（不给时用本机 scripts/checks/config.json 里的默认值）
 
 做的事：把项目复制到临时目录 → 用假设置（不写 web/config.json）和假 HTTP 会话（FakeSession）替换真实接口。
 FakeSession 按百炼 HappyWan API 参考（中文版，2026-12-11 读）逐条检查请求，不合格就像接口一样报错：
@@ -19,6 +19,11 @@ FakeSession 按百炼 HappyWan API 参考（中文版，2026-12-11 读）逐条�
 批量；估价按秒；出片记录、视频版本、追溯视图、评价导出都认 HappyWan。
 """
 from __future__ import annotations
+
+import pathlib as _pl
+import sys as _sys
+_sys.path.insert(0, str(_pl.Path(__file__).resolve().parent))
+import local_defaults  # noqa: E402  本机默认测试对象，见 local_defaults.py
 
 import base64
 import io
@@ -206,7 +211,8 @@ class FakeSession:
         return _Resp(200, raw=self.video)
 
 
-def main(pid: str = "pojin_ep05") -> int:
+def main(pid: str | None = None) -> int:
+    pid = pid or local_defaults.get("project")
     sys.argv = ["server.py"]
     import server
     import run as R

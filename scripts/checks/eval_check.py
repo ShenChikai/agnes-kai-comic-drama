@@ -1,12 +1,17 @@
 # -*- coding: utf-8 -*-
 """第三轮任务 2–4 的接口检查：在项目的临时副本上跑，不动真实项目、不调 API。
 
-    PYTHONUTF8=1 .venv/Scripts/python scripts/checks/eval_check.py [项目ID，默认 pojin_ep05]
+    PYTHONUTF8=1 .venv/Scripts/python scripts/checks/eval_check.py [项目ID]（不给时用本机 scripts/checks/config.json 里的默认值）
 
 查：版本列表（旧视频补记录）、追溯视图接口（片段、对照、评价字段）、评一个视频版本和当前分镜图、
 评价快照、按集 / 按系列导出 CSV 和 JSON、镜头板带评价摘要、script.json 和镜头稿没被改。
 """
 from __future__ import annotations
+
+import pathlib as _pl
+import sys as _sys
+_sys.path.insert(0, str(_pl.Path(__file__).resolve().parent))
+import local_defaults  # noqa: E402  本机默认测试对象，见 local_defaults.py
 
 import csv
 import io
@@ -21,7 +26,8 @@ sys.path.insert(0, str(ROOT / "web"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 
-def main(pid: str = "pojin_ep05") -> int:
+def main(pid: str | None = None) -> int:
+    pid = pid or local_defaults.get("project")
     sys.argv = ["server.py"]
     import server
     import series as S

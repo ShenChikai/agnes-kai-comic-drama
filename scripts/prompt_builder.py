@@ -7,7 +7,7 @@
   镜头展开格式只带「文件结构」一节。梗概没写声明字段时自动退回整本圣经并提醒。
 - full：2026-12-09 之前的组装方式，逐字保留，用来 A/B 对比（body.mode = "full"）。
 
-python scripts/prompt_builder.py output/破禁修仙 5 [--mode full] [--out x.txt]   # 打印各片段字数
+python scripts/prompt_builder.py output/<剧名> 5 [--mode full] [--out x.txt]   # 打印各片段字数
 """
 from __future__ import annotations
 
@@ -215,7 +215,7 @@ def build(d: pathlib.Path, ep: int, body: dict | None = None) -> dict:
     lean = body.get("mode", "lean") != "full"
     warnings: list[str] = []
     decl = syn.get("decl")
-    if lean and decl is None and not anth:  # 单元剧圣经本来就短（兜兜大王 1 万字），不催
+    if lean and decl is None and not anth:  # 单元剧圣经本来就短（约 1 万字），不催
         warnings.append("这一集梗概没写声明字段（出场角色、道具、场景、专有名词），这次带了整本圣经；"
                         "在剧集页用「补字段提示词」补上以后就能裁剪")
     use_ctx = lean and decl is not None
@@ -314,7 +314,7 @@ def build(d: pathlib.Path, ep: int, body: dict | None = None) -> dict:
         ctx_info = {"entries": ctx.entry_list(), "decl": resolved, "auto_include": st.get("include", []),
                     "log": st.get("log", [])[-5:]}
     else:
-        # 圣经放最后：最长（破禁修仙 6 万字），网页版 AI 粘贴截断时丢的是圣经末尾，不丢本集梗概（2026-12-07）。
+        # 圣经放最后：最长（长的有 6 万字），网页版 AI 粘贴截断时丢的是圣经末尾，不丢本集梗概（2026-12-07）。
         # 全剧总纲不进提示词：本集梗概已经够用，放进去还会让 AI 把后面的剧情提前写进本集（规则 22）。
         # 4.3 定妆描述也不进：外观由转换补（单人挂角色卡，多人按 8a 短描述写进 keyframe，series.py Episode 转换）。
         # 第 4 集对照（2026-12-07）：删了它 AI 没有自己编服装，留着反而把圣经角色写进 extras 编外观。
