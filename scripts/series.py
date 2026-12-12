@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """系列剧流水线：设定圣经 + 镜头展开稿 → 每集一个项目。格式见 docs/镜头展开格式.md。
 
-    python scripts/series.py lint    output/三艺破禁 1        # 检查第 1 集（all = 全部，含跨集统计）
-    python scripts/series.py convert output/三艺破禁 1        # 生成/更新第 1 集项目（lint 有错误时拒绝，--force 跳过）
-    python scripts/series.py cards   output/三艺破禁          # 出全剧角色卡和道具卡（已有的跳过；--only C01,I03）
-    python scripts/series.py check   output/三艺破禁          # 圣经体检（必备内容见 docs/设定圣经模板.md）
+    python scripts/series.py lint    output/<剧名> 1        # 检查第 1 集（all = 全部，含跨集统计）
+    python scripts/series.py convert output/<剧名> 1        # 生成/更新第 1 集项目（lint 有错误时拒绝，--force 跳过）
+    python scripts/series.py cards   output/<剧名>          # 出全剧角色卡和道具卡（已有的跳过；--only C01,I03）
+    python scripts/series.py check   output/<剧名>          # 圣经体检（必备内容见 docs/设定圣经模板.md）
 
 网页「剧集」页（public/series.html + web/series_routes.py）调用的也是这里的函数。
 
@@ -301,7 +301,7 @@ def load_series(series_dir: pathlib.Path) -> tuple[dict, Bible]:
 
 # 定妆描述完整性：每组至少命中一个词，否则提醒「没写到」（出图模型会自己编，每次编得不一样）
 VISUAL_ASPECTS = {
-    # 后半段的词给卡通动物角色用（《嘟噜大王》：「成年」「身体小巧敦实」「头顶一小撮呆毛」，2026-12-02）
+    # 后半段的词给卡通动物角色用（某部单元剧：「成年」「身体小巧敦实」「头顶一小撮呆毛」，2026-12-02）
     "年龄": r"岁|年纪|老人|老头|老年|中年|青年|少年|孩童|妇人|汉子|成年|年轻|幼崽|幼年",
     "体型": r"身形|身材|个子|体型|身板|壮|瘦|胖|高大|矮|人多高|人高|丈高|尺高|身体|敦实|娇小|圆润|小巧|头身比",
     "发型": r"发|髻|光头|秃|头巾|帽|呆毛|头顶毛|头顶的毛|卷毛|刘海",
@@ -771,7 +771,7 @@ class Episode:
 # lint
 # ============================================================
 
-# 规则 6e：问句没写问号，模型念成陈述句（《破禁修仙》第1集 S18「我不是挨了一枪……」）
+# 规则 6e：问句没写问号，模型念成陈述句（某部剧第1集 S18「我不是挨了一枪……」）
 _Q_PARTICLE = re.compile(r"吗$")  # 「呢」常是肯定语气（「在这呢」），不算
 _Q_WORD = re.compile(r"谁|什么|啥|哪|怎么|怎的|咋|为什么|为啥|几时|多少")
 _Q_RHETORIC = re.compile(r"^(难道|莫非)|不是[^，,]{0,6}[了过]")
@@ -920,7 +920,7 @@ _ONGOING_END = re.compile(r"没有(关上|落到|合上|关死)|落到[^。；�
 
 
 def lint_literal(e: Episode) -> None:
-    """视频模型逐字照做：人读得懂的说法，模型会原样演出来（《破禁修仙》第1集返工，用户 2026-12-07，规则 11j）。"""
+    """视频模型逐字照做：人读得懂的说法，模型会原样演出来（某部剧第1集返工，用户 2026-12-07，规则 11j）。"""
     shots = e.shots
     for i, s in enumerate(shots):
         w = s["id"]
@@ -1254,9 +1254,10 @@ def profanity_count(e: Episode) -> int:
 def stats(e: Episode) -> str:
     all_lines = [l for s in e.shots for l in s["lines"]]
     sec = sum(s["seconds"] for s in e.shots)
-    chars = sum(clean_len(l["text"]) for l in all_lines)
+    # 旁白剪辑时叠、不占画面里的说话时间：字数和秒数都只算画面里的台词，否则旁白镜写满 silence 后每秒字数虚高
+    chars = sum(clean_len(l["text"]) for l in all_lines if l["type"] != "narration")
     n_os = sum(1 for l in all_lines if l["type"] == "os")
-    talk = sum(s["seconds"] - s["silence"] for s in e.shots if s["lines"])
+    talk = sum(s["seconds"] - s["silence"] for s in e.shots if any(l["type"] != "narration" for l in s["lines"]))
     return (f"{len(e.shots)} 镜，{sec} 秒，台词 {chars} 字（有台词的镜头平均每秒 {chars / talk:.1f} 字）"
             if talk else f"{len(e.shots)} 镜，{sec} 秒，没有台词") + \
         (f"，OS {n_os}/{len(all_lines)} 条" if all_lines else "")
@@ -1373,7 +1374,7 @@ def build_script(e: Episode) -> dict:
                 return short + ("；本集：" + "；".join(e.states[c]) if e.states.get(c) else "")
             kf += "画面中每个人的外观——" + "；".join(f"{vis_by[c]['name']}：{look(c)}" for c in people) + "。"
         # 定妆里写了牙齿的卡通角色：单独补一句放在最后，埋在大段外貌里时出图模型照样画一颗颗的牙
-        # （《兜兜大王》S03 第一帧咧嘴笑露出一颗颗刻出来的牙，视频照着往下画，2026-12-02）
+        # （某部单元剧 S03 第一帧咧嘴笑露出一颗颗刻出来的牙，视频照着往下画，2026-12-02）
         for c in people:
             m = re.search(r"[^。；]*牙齿[^。；]*", vis_by[c]["visual"]) if c in vis_by else None
             if m:
@@ -1573,6 +1574,31 @@ def _client():
     return AgnesClient(api_key=key)
 
 
+def item_card_prompt(style: str, it: dict, bible) -> str:
+    """道具卡出图提示词（出卡和审片页共用）。"""
+    import run as generator
+    si = generator.card_style(style)  # 卡片用卡片专用的前缀（3D仿真人的分镜前缀会招来人）
+    # 画风放最前面：放在末尾时模型几乎不理，3D粘土剧的道具卡画成了写实照片
+    return (f"{si['prefix']}，道具设定图，单个物件居中完整展示，质感和画风与角色一致：{it['form']}；"
+            f"辨认标记清楚可见：{bible.item_mark(it, None)}；"
+            f"纯浅灰色背景，没有人、没有手、没有场景，均匀柔和的棚拍光，略俯视角度；"
+            f"{si.get('quality', '')}{'' if si.get('photoreal') else '，不是写实照片'}，画面中不要出现任何可读的文字"
+            f"，avoid: {si.get('negative', '')}")
+
+
+def scene_card_prompt(style: str, name: str, look: str, bible) -> str:
+    """场景卡出图提示词（出卡和审片页共用）。"""
+    import run as generator
+    # 场景卡用卡片专用的前缀，光线和色调仍用分镜那套（空镜要的是场景自己的光，不是棚拍光）
+    si = {**generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"]),
+          "prefix": generator.card_style(style)["prefix"]}
+    camera = bible.scene_card_camera.get(name, "全景，平视，完整展示整个空间的布局、陈设和灯光")
+    return (f"{si['prefix']}，场景设定图，空镜，画面里没有任何人物和动物：{name}——{look}；"
+            f"{camera}，{si['lighting']}，{si['palette']}；"
+            f"{si.get('quality', '')}{'' if si.get('photoreal') else '，不是写实照片'}，画面中不要出现任何可读的文字"
+            f"，avoid: {si.get('negative', '')}, character, person, animal")
+
+
 def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
     import run as generator
     rep = check_bible(series_dir)
@@ -1606,17 +1632,12 @@ def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
         item_dir.mkdir(parents=True, exist_ok=True)
         man_path = item_dir / "manifest.json"
         man = json.loads(man_path.read_text(encoding="utf-8")) if man_path.exists() else {}
-        si = generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"])
         print(f"\n🧰 道具卡（{len(items)} 件）...")
         for it in items:
             out = item_dir / f"{it['id']}.png"
+            prompt = None
             if not out.exists():
-                # 画风放最前面：放在末尾时模型几乎不理，3D粘土剧的道具卡画成了写实照片
-                prompt = (f"{si['prefix']}，道具设定图，单个物件居中完整展示，质感和画风与角色一致：{it['form']}；"
-                          f"辨认标记清楚可见：{bible.item_mark(it, None)}；"
-                          f"纯浅灰色背景，没有人、没有手、没有场景，均匀柔和的棚拍光，略俯视角度；"
-                          f"{si.get('quality', '')}{'' if si.get('photoreal') else '，不是写实照片'}，画面中不要出现任何可读的文字"
-                          f"，avoid: {si.get('negative', '')}")
+                prompt = item_card_prompt(style, it, bible)
                 rl.wait()
                 try:
                     ic.generate_to_file(client, prompt=prompt, out_path=out, size=ic.spec["sizes"]["square"])
@@ -1626,7 +1647,9 @@ def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
                     continue
             else:
                 print(f"  {it['id']} {it['name']} 已存在，跳过")
-            man[it["id"]] = {"name": it["name"], "images": [str(out)]}
+            old = man.get(it["id"]) or {}  # 出图时的提示词记下来给审片页看；没重出就沿用上次记的
+            man[it["id"]] = {"name": it["name"], "images": [str(out)],
+                             **({"prompt": prompt or old["prompt"]} if prompt or old.get("prompt") else {})}
         man_path.write_text(json.dumps(man, ensure_ascii=False, indent=2), encoding="utf-8")
     # 场景卡：固定场景的空镜设定图，分镜时挂成参考图，让反复出现的家、店每镜布局和灯光一样
     scenes = [(sid, n, bible.scenes[n]) for n, sid in bible.scene_ids.items() if not only or sid in only]
@@ -1635,17 +1658,13 @@ def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
         scene_dir.mkdir(parents=True, exist_ok=True)
         man_path = scene_dir / "manifest.json"
         man = json.loads(man_path.read_text(encoding="utf-8")) if man_path.exists() else {}
-        si = generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"])
         aspect = cfg.get("aspect", "portrait")
         print(f"\n🏠 场景卡（{len(scenes)} 个）...")
         for sid, name, look in scenes:
             out = scene_dir / f"{sid}.png"
+            prompt = None
             if not out.exists():
-                camera = bible.scene_card_camera.get(name, "全景，平视，完整展示整个空间的布局、陈设和灯光")
-                prompt = (f"{si['prefix']}，场景设定图，空镜，画面里没有任何人物和动物：{name}——{look}；"
-                          f"{camera}，{si['lighting']}，{si['palette']}；"
-                          f"{si.get('quality', '')}{'' if si.get('photoreal') else '，不是写实照片'}，画面中不要出现任何可读的文字"
-                          f"，avoid: {si.get('negative', '')}, character, person, animal")
+                prompt = scene_card_prompt(style, name, look, bible)
                 rl.wait()
                 try:
                     ic.generate_to_file(client, prompt=prompt, out_path=out, size=ic.size_for(aspect))
@@ -1655,7 +1674,9 @@ def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
                     continue
             else:
                 print(f"  {sid} {name} 已存在，跳过")
-            man[sid] = {"name": name, "images": [str(out)]}
+            old = man.get(sid) or {}
+            man[sid] = {"name": name, "images": [str(out)],
+                        **({"prompt": prompt or old["prompt"]} if prompt or old.get("prompt") else {})}
         man_path.write_text(json.dumps(man, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
