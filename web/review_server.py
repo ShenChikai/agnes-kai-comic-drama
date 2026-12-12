@@ -23,6 +23,8 @@
 - GET /api/review/<pid>/script            本集镜头稿 md 原文
 - GET /api/review/series/<name>/docs      剧目录下的 md 文档列表（圣经、大纲、分集梗概）
 - GET /api/review/series/<name>/doc?f=    某个文档原文
+- GET /api/review/series/<name>/assets    资产：角色卡、道具卡、场景卡的图和出图提示词
+- GET /api/series-thumb/<name>/<path>      剧目录里图片的缩略图（JPEG 高 480，缓存在 review_cache/_series/）
 - GET /api/project-files/<pid>/<path>     项目里的图片 / 视频 / 音频
 - GET /api/series-files/<name>/<path>     剧目录里的图片 / 音频（参考音、角色卡）
 - GET /api/low/<pid>/<path>               视频低码率版（第一次访问时用 ffmpeg 转，之后走缓存）
@@ -129,11 +131,11 @@ import trace_routes  # noqa: E402
 trace_routes.register(app, {"validate_project": validate_project, "load_script": load_script,
                             "project_style": project_style, "voice_url": voice_url, "PUBLIC_DIR": PUBLIC_DIR})
 
-ALLOWED = {"index", "projects", "trace", "script", "series_docs", "series_doc", "project_file", "series_file", "low"}
+ALLOWED = {"index", "projects", "trace", "script", "series_docs", "series_doc", "series_assets", "series_thumb", "project_file", "series_file", "low"}
 
 
 # ---------------- 配置：web/review_config.json（不进 git，样例见 review_config.example.json） ----------------
-# {"password": "访问密码", "series": ["破禁修仙"], "show_others": false}
+# {"password": "访问密码", "series": ["剧名"], "show_others": false}
 # - password：没有或为空 → 谁都进不来（宁可打不开也不裸奔）。
 # - series：放出去的剧名列表；"*" = 全部剧；没写 / 空列表 = 一部都不放。
 # - show_others：不属于任何剧的单独项目要不要放出去，默认不放。
@@ -387,6 +389,116 @@ def series_doc(name):
     if not hit:
         return jsonify({"error": "文档不存在"}), 404
     return jsonify({"file": hit.name, "text": hit.read_text(encoding="utf-8")})
+
+
+THUMB_H = 480  # 资产卡缩略图高度（原图 PNG 一张 1–2MB，一部剧几十张，手机流量吃不消）
+_thumb_lock = threading.Lock()
+
+
+@app.route("/api/series-thumb/<name>/<path:fp>")
+def series_thumb(name, fp):
+    """剧目录里图片的缩略图（JPEG，高 480），缓存在 review_cache/_series/，原图比缓存新就重做。点开大图仍走原图。"""
+    d = series_dir(name)
+    if not d:
+        abort(404)
+    src = media_file(d, fp)
+    if src.suffix.lower() not in IMG_EXT:
+        abort(404)
+    dst = CACHE_DIR / "_series" / name / src.resolve().relative_to(d.resolve()).with_suffix(".jpg")
+    with _thumb_lock:
+        if not dst.exists() or dst.stat().st_mtime < src.stat().st_mtime:
+            try:
+                from PIL import Image
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                with Image.open(src) as im:
+                    im = im.convert("RGB")
+                    if im.height > THUMB_H:
+                        im = im.resize((max(1, round(im.width * THUMB_H / im.height)), THUMB_H), Image.LANCZOS)
+                    tmp = dst.with_name(dst.stem + ".tmp.jpg")
+                    im.save(tmp, "JPEG", quality=82)
+                tmp.replace(dst)
+            except Exception as ex:  # noqa: BLE001  做不了缩略图就给原图
+                print(f"⚠️ 缩略图失败，给原图：{src}：{ex}")
+                return send_file(src, conditional=True, max_age=3600)
+    return send_file(dst, conditional=True, max_age=3600)
+
+
+CARD_KINDS = {"sheet": "三视图", "full": "全身", "close": "特写", "expr": "表情", "sideback": "侧面+背面"}
+
+
+def _card_images(name: str, d: pathlib.Path, sub: str, aid: str, man: dict) -> list[dict]:
+    """manifest 里记的图（绝对路径），只认在剧目录里、还存在的；按 三视图 / 全身 / 特写 / 表情 排。"""
+    out = []
+    for raw in (man.get(aid) or {}).get("images") or []:
+        f = pathlib.Path(raw)
+        if not f.is_file() or not safe_paths.inside(d, f.resolve()):
+            continue
+        kind = f.stem.split("_")[-1] if "_" in f.stem else ""
+        rel, v = f.resolve().relative_to(d.resolve()).as_posix(), int(f.stat().st_mtime)
+        out.append({"kind": kind, "label": CARD_KINDS.get(kind, ""),
+                    "url": f"/api/series-files/{name}/{rel}?v={v}", "thumb": f"/api/series-thumb/{name}/{rel}?v={v}"})
+    order = list(CARD_KINDS)
+    out.sort(key=lambda x: order.index(x["kind"]) if x["kind"] in order else 9)
+    return out
+
+
+@app.route("/api/review/series/<name>/assets")
+def series_assets(name):
+    """资产：角色卡、道具卡、场景卡的图和出图提示词。
+    提示词优先用出卡时记进 manifest 的原文（saved），没记的（旧卡）按当前圣经重新拼一份（rebuilt，圣经改过可能和图对不上）。"""
+    d = series_dir(name)
+    if not d:
+        return jsonify({"error": "剧集不存在"}), 404
+    import series as S
+    import run as R
+    try:
+        cfg, bible = S.load_series(d)
+    except SystemExit as ex:
+        return jsonify({"error": f"圣经读不了：{ex}"}), 500
+    style = cfg.get("style", "国风厚涂")
+
+    def man_of(sub):
+        try:
+            return json.loads((d / sub / "manifest.json").read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def prompt_list(saved: dict, rebuilt: dict) -> list[dict]:
+        return [{"kind": k, "label": CARD_KINDS.get(k, k), "text": saved.get(k) or rebuilt[k],
+                 "saved": bool(saved.get(k))} for k in rebuilt]
+
+    out = {"style": style, "characters": [], "items": [], "scenes": []}
+    man = man_of("characters")
+    for c in bible.chars.values():
+        ref = S.char_ref(d, c["id"])
+        c2 = {**c, "ref_image": str(ref)} if ref else c
+        rebuilt = R.character_card_prompts(c2, style)
+        saved = (man.get(c["id"]) or {}).get("prompts") or {}
+        out["characters"].append({
+            "id": c["id"], "name": c["name"], "tier": c.get("tier_raw") or "", "desc": c.get("visual") or "",
+            "no_card": bool(c.get("no_card")),
+            "ref": (f"/api/series-files/{name}/{ref.relative_to(d).as_posix()}?v={int(ref.stat().st_mtime)}" if ref else None),
+            "images": _card_images(name, d, "characters", c["id"], man),
+            "prompts": prompt_list(saved, rebuilt)})
+    man = man_of("items")
+    for it in bible.items.values():
+        saved = (man.get(it["id"]) or {}).get("prompt")
+        out["items"].append({"id": it["id"], "name": it["name"], "desc": it.get("form") or "",
+                             "images": _card_images(name, d, "items", it["id"], man),
+                             "prompts": prompt_list({"card": saved} if saved else {},
+                                                    {"card": S.item_card_prompt(style, it, bible)})})
+    man = man_of("scenes")
+    for n, sid in bible.scene_ids.items():
+        saved = (man.get(sid) or {}).get("prompt")
+        out["scenes"].append({"id": sid, "name": n, "desc": bible.scenes[n],
+                              "images": _card_images(name, d, "scenes", sid, man),
+                              "prompts": prompt_list({"card": saved} if saved else {},
+                                                     {"card": S.scene_card_prompt(style, n, bible.scenes[n], bible)})})
+    for k in ("items", "scenes"):
+        for x in out[k]:
+            for p in x["prompts"]:
+                p["label"] = "出图提示词"
+    return jsonify(out)
 
 
 @app.route("/api/project-files/<project_id>/<path:fp>")
