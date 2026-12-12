@@ -812,6 +812,119 @@ def far_framing(s: dict) -> str:
     return m[0] if m else ""
 
 
+# ---------- 机位、朝向、画框（导演 agent 修稿时反复出现的错误类型，2026-12-13） ----------
+
+_CAM_SIDE = re.compile(r"(?:从|在)(?P<who>[^，。、；\s从在]{1,6}?)的?(?P<lr>[左右])(?P<fb>[前后])?(?:方|侧|边)")
+_CLAUSES = re.compile(r"[，,；;。：:]")
+_FACE_DIR = re.compile(r"(?:脸|面)朝(?:着)?画面(?P<lr>[左右])")
+_FACE_PART = re.compile(r"(?P<lr>[左右])(?P<part>耳垂|耳朵|耳|眉尾|眉毛|眉|颧骨|脸颊|半边脸|额角|眼角|眼睛|嘴角)")
+_SPEAK = re.compile(r"说(?!明)|开口|喊|嚷|吼|骂|埋怨|嘀咕|念叨|问道|回答|急急地说|低声说|压着嗓子")
+_NOT_SPEAK = re.compile(r"没有说话|没说话|不说话|没有任何人声|没有开口|还没有开口|还没开口|没接话|内心独白")
+_LOW_BODY = re.compile(r"脚指头|脚趾|脚尖|脚踝|脚(?!步声)|腿|膝盖?|鞋|蹲下|跺")
+_CHEST_CUT = re.compile(r"画框下沿切在(?:胸口|胸前|锁骨|下巴|肩)|^特写|^近景")
+
+
+def camera_side(s: dict, e: "Episode") -> tuple[str, str, str] | None:
+    """camera 字段写的「机位在谁的哪一侧」：返回 (人物 id, 'L'/'R', '前'/'后'/'')。
+    「从他右前方」「从伯劳左侧」「在技术员右边」都认；「他/她」指画面里唯一露脸的人。认不出返回 None。
+    规则：机位在人物右侧（含右前、右后），人物身子朝画面右；在左侧就朝画面左。"""
+    m = _CAM_SIDE.search(s.get("camera", ""))
+    if not m:
+        return None
+    who = m.group("who")
+    on_screen = s["characters"] + s["extras"]
+    if who in ("他", "她"):
+        cand = s["faces"] or on_screen
+        cid = cand[0] if len(cand) == 1 else None
+    else:
+        cid = next((c for c in on_screen if e.speaker_name(c) == who or who in e.speaker_name(c)), None)
+    if not cid:
+        return None
+    return cid, ("L" if m.group("lr") == "左" else "R"), m.group("fb") or ""
+
+
+def _clauses_about(text: str, name: str, alone: bool) -> list[str]:
+    """keyframe 里说的是这个人的那些分句：画面只有他一个人时全部算；多人时取提到他名字的整句（到句号/分号为止）。"""
+    if alone:
+        return [text]
+    return [seg for seg in re.split(r"[；;。]", text) if name in seg]
+
+
+def lint_staging(e: "Episode", s: dict, w: str) -> None:
+    """第 1、3、4、5、8、9、10 类（见 docs/漫剧剧本规则.md「导演修稿常见错误」）。"""
+    kf, mo, vis, cam = s["keyframe"], s["motion"], s.get("visual", ""), s["camera"]
+    mirror = "映像特写" in cam
+    side = camera_side(s, e)
+    # 1. 机位在人物哪一侧 ↔ 脸朝画面哪边
+    if side and not mirror:
+        cid, lr, fb = side
+        name = e.speaker_name(cid)
+        alone = len(s["characters"] + s["extras"]) == 1
+        for seg in _clauses_about(kf, name, alone):
+            for m in _FACE_DIR.finditer(seg):
+                if (m.group("lr") == "右") != (lr == "R"):
+                    e.warn(w, f"机位在{name}{'右' if lr == 'R' else '左'}{fb}侧，keyframe 却写他「{m.group(0)}」："
+                              f"机位在人物右侧，他就朝画面右；在左侧就朝画面左（导演修稿错误类型 1）")
+                    break
+    # 3. 机位看不到写的那一侧五官
+    if side and not mirror and side[2] != "后":
+        cid, lr, _ = side
+        far = "左" if lr == "R" else "右"
+        for seg in _CLAUSES.split(kf):
+            if re.search(r"另一侧|远的那只|看不见|看不到|画框外|不入画", seg):
+                continue
+            m = next((m for m in _FACE_PART.finditer(seg) if m.group("lr") == far), None)
+            if m:
+                e.warn(w, f"机位在{e.speaker_name(cid)}{'右' if lr == 'R' else '左'}侧，keyframe 写了「{m.group(0)}」，"
+                          f"那一侧背着镜头、看不见；删掉交给角色卡，或换机位（导演修稿错误类型 3）")
+                break
+    # 4. 画面里的文字、读数
+    for field, text in (("keyframe", kf), ("motion", mo), ("visual", vis)):
+        for seg in _CLAUSES.split(text):
+            m = re.search(r"代码|数字|倒计时|报错|字样|写着|招牌|标语|读数|进度条|一行行字|弹窗", seg)
+            if m and not re.search(r"没有|不入画|看不清|看不出|不要|无", seg):
+                e.warn(w, f"{field} 里写了「{m.group(0)}」：画面里的文字和读数会被画出来、而且是乱码；"
+                          "改成模糊的光块、光条，或让屏幕不入画（规则 11，导演修稿错误类型 4）")
+                break
+        else:
+            continue
+        break
+    # 5. 画中画：倒影、镜子、屏中屏
+    if not mirror:
+        m = re.search(r"(?:映出|映着|倒影|倒映|镜中|镜子里|冰面?里|冰上映|冰面上映|屏幕里|屏幕上|监视器[^，。；]{0,8}画面|画格里|格画面里)"
+                      r"[^。；]{0,16}?(?:脸|人影|身影|黑影|人|自己)", kf + "。" + mo)
+        if m and not re.search(r"没有人|看不到人|没有任何人|光在|照在|照亮|打在|映在(?:他|她)", m.group(0)):
+            e.warn(w, f"「{m.group(0)}」是画面里再画一个画面（倒影、镜子、屏中屏），导演 agent 按致命处理："
+                      "拆成 camera 写「映像特写」的一镜加本人反应一镜，或让映像不入画（导演修稿错误类型 5）")
+    # 8. 台词实际占的节拍
+    spoken = [l for l in s["lines"] if l["type"] in ("dialogue", "shout", "os")]
+    if spoken and e.layer != "skeleton":
+        beats = list(re.finditer(r"第\s*(\d+(?:\.\d+)?)\s*[–\-~到至]\s*(\d+(?:\.\d+)?)\s*秒(.*?)(?=第\s*\d+(?:\.\d+)?\s*[–\-~到至]|$)", mo))
+        talk = sum(float(b.group(2)) - float(b.group(1)) for b in beats
+                   if _SPEAK.search(b.group(3)) and not _NOT_SPEAK.search(b.group(3)))
+        chars = sum(clean_len(l["text"]) for l in spoken if l["type"] != "os")
+        if talk and chars and chars / talk > 5.5:
+            e.warn(w, f"motion 里开口说话的节拍一共 {talk:g} 秒，要说 {chars} 字，每秒 {chars / talk:.1f} 字："
+                      "台词按 silence 算出来的窗口铺进节拍，不要挤在一拍里（导演修稿错误类型 8）")
+    # 9. 整镜没有人声，silence 要写满
+    if e.layer != "skeleton" and not [l for l in s["lines"] if l["type"] != "narration"] and s["seconds"] \
+            and s["silence"] < s["seconds"] and not re.search(r"哼|哭|笑出声|叫声|惨叫", mo):  # 哼歌、哭也是人声
+        kind ="只有旁白" if s["lines"] else "没有台词"
+        e.warn(w, f"这一镜{kind}，画面里没有人声，silence 写满 0-{s['seconds']:g}，motion 开头写「没有任何人声和内心独白」"
+                  "（规则「旁白镜的 silence 写满」，导演修稿错误类型 9）")
+    # 10. 景别装不下写的动作
+    if _CHEST_CUT.search(kf) or re.match(r"(?:特写|近景)", cam):
+        legs_in_frame = any(_LOW_BODY.search(seg) and not re.search(r"看不到|看不见|出了画|画框外|画外", seg)
+                            for seg in _CLAUSES.split(kf))
+        if not _LOW_BODY.search(cam) and not legs_in_frame:  # 拍的就是腿脚，或 keyframe 里腿脚本来就入画，不算
+            for seg in _CLAUSES.split(mo):
+                m = _LOW_BODY.search(seg)
+                if m and not re.search(r"画外|画框外|看不到|声", seg):
+                    e.warn(w, f"近景/特写（画框切在胸口一带），motion 却写了「{m.group(0)}」的动作：脚和腿不在画面里，"
+                              "模型会自己拉远；改成画面里看得见的动作（导演修稿错误类型 10）")
+                    break
+
+
 def is_cold_open(s: dict) -> bool:
     """冷开场（闪前）：link 写「开场 | 冷开场…」。keyframe 只写画面，不写「冷开场」字样。"""
     return "冷开场" in s["link"]
@@ -1051,6 +1164,8 @@ def lint(e: Episode) -> None:
             e.warn(where, msg + ("" if VR.family(s["model"]) == "agnes" else AGNES_NOTE.format(m=s["model"])))
         on_screen = s["characters"] + s["extras"]
         hidden = [c for c in on_screen if c not in s["faces"]]
+        if e.layer != "skeleton":
+            lint_staging(e, s, w)
         chase = "追尾" in s["camera"]
         if chase:  # 规则 20f：追尾机位是 7d 的例外，只给没有台词的纯动作短镜
             if any(l["character"] in on_screen for l in s["lines"]):

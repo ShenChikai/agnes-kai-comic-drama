@@ -198,6 +198,77 @@ def t_segments():
     eq("Seedance 提醒仍在整体列表", len(warn), 2)
 
 
+# ---------------- 导演修稿错误类型 1/3/4/5/8/9/10（series.lint_staging，2026-12-13） ----------------
+class _Ep:
+    """lint_staging 只用到 layer、warn、speaker_name；人物 id 直接用名字。"""
+    layer = "full"
+
+    def __init__(self):
+        self.warnings: list[str] = []
+
+    def warn(self, where, msg):
+        self.warnings.append(f"{where}：{msg}")
+
+    def speaker_name(self, cid):
+        return cid
+
+
+def _shot(**kw):
+    s = {"camera": "近景，固定机位", "keyframe": "近景。", "motion": "第0–4秒没有任何人声和内心独白，只有音效：风声。",
+         "visual": "", "characters": ["甲"], "extras": [], "faces": ["甲"], "lines": [], "seconds": 4, "silence": 4.0}
+    s.update(kw)
+    return s
+
+
+@case
+def t_staging():
+    import series as S
+    SAY = [{"type": "dialogue", "character": "甲", "text": "你不在后台待着，大半夜跑这儿来干嘛！还不快回去"}]  # 20 字
+
+    def kinds(s):
+        e = _Ep()
+        S.lint_staging(e, s, "S01")
+        return sorted({int(m.rsplit("错误类型 ", 1)[1][0:2].rstrip("）)")) for m in e.warnings})
+
+    eq("camera_side 右前方", S.camera_side(_shot(camera="近景，从甲右前方平拍"), _Ep()), ("甲", "R", "前"))
+    eq("camera_side 他左后方", S.camera_side(_shot(camera="近景，从他左后方越肩拍"), _Ep()), ("甲", "L", "后"))
+    eq("camera_side 认不出物体", S.camera_side(_shot(camera="中景，从雪坑左侧平拍"), _Ep()), None)
+    for name, shot, want in [
+        # 1 机位侧和脸朝向
+        ("1 报：右前方拍却朝左", _shot(camera="近景，从甲右前方平拍", keyframe="近景。甲身子和脸朝画面左侧。"), [1]),
+        ("1 不报：右前方拍朝右", _shot(camera="近景，从甲右前方平拍", keyframe="近景。甲身子和脸朝画面右侧。"), []),
+        ("1 不报：映像特写", _shot(camera="映像特写，从甲右侧", keyframe="近景。甲脸朝画面左侧。"), []),
+        # 3 看不见那一侧的五官（造的例子：三集里没有）
+        ("3 报：右侧机位写左耳垂的痣", _shot(camera="近景，从甲右前方平拍", keyframe="近景。甲脸朝画面右侧，左耳垂下方一颗小黑痣。"), [3]),
+        ("3 不报：写明在另一侧", _shot(camera="近景，从甲右前方平拍", keyframe="近景。甲脸朝画面右侧，左手从脸的另一侧按着左耳。"), []),
+        ("3 不报：左侧机位写左耳", _shot(camera="近景，从甲左前方平拍", keyframe="近景。甲脸朝画面左侧，左耳垂下方一颗小黑痣。"), []),
+        ("3 不报：背后机位", _shot(camera="近景，从甲右后方越肩拍", keyframe="近景。甲的后脑和右肩，左耳上挂着耳麦。"), []),
+        # 4 画面文字
+        ("4 报：滚动代码", _shot(keyframe="近景。屏幕上一行行代码往上滚。"), [4]),
+        ("4 不报：写明没有文字", _shot(keyframe="近景。屏幕上只有模糊的光块，没有任何数字和可读的文字。"), []),
+        # 5 画中画
+        ("5 报：冰面倒影", _shot(camera="近景，从窗外往里拍", keyframe="近景。冰面上映出甲的脸。"), [5]),
+        ("5 不报：映像特写", _shot(camera="映像特写，甲的视线", keyframe="特写。冰面上映出甲的脸。"), []),
+        ("5 不报：光照在脸上", _shot(keyframe="近景。屏幕上一片光块往上滚，冷蓝的光在她脸上一闪一闪。"), []),
+        # 8 台词挤在一拍
+        ("8 报：20 字挤进 2 秒", _shot(seconds=5, silence=1.0, lines=SAY,
+                                     motion="第0–1秒没有任何人声和内心独白，只有音效：喘气；第1–3秒甲压低嗓子埋怨；第3–5秒乙抬头看窗。"), [8]),
+        ("8 不报：铺满 4 秒", _shot(seconds=5, silence=1.0, lines=SAY,
+                                  motion="第0–1秒没有任何人声和内心独白，只有音效：喘气；第1–5秒甲压低嗓子埋怨，乙抬头看窗。"), []),
+        # 9 没人声的镜头 silence 写满
+        ("9 报：没台词也没 silence", _shot(silence=0.0), [9]),
+        ("9 报：只有旁白没写满", _shot(silence=0.0, lines=[{"type": "narration", "character": "旁白", "text": "一九三六年。"}]), [9]),
+        ("9 不报：写满了", _shot(), []),
+        ("9 不报：哼歌", _shot(silence=0.0, motion="第0–4秒甲闭着嘴用鼻腔哼一段旋律。"), []),
+        # 10 景别装不下腿脚
+        ("10 报：近景写脚", _shot(keyframe="近景，画框下沿切在胸口。甲趴着。", motion="第0–4秒没有任何人声和内心独白，只有音效：风声；甲蜷了蜷脚指头。"), [10]),
+        ("10 不报：鞋本来在画面里", _shot(keyframe="近景，贴着雪面拍。画面右侧是一只黑布棉鞋。", motion="第0–4秒没有任何人声和内心独白，只有音效：风声；那只鞋收回去。"), []),
+        ("10 不报：脚步声", _shot(keyframe="近景，画框下沿切在胸口。", motion="第0–4秒没有任何人声和内心独白，只有音效：远去的脚步声。"), []),
+        ("10 不报：拍的就是膝盖", _shot(camera="特写，拍他的右膝", keyframe="特写。", motion="第0–4秒没有任何人声和内心独白，只有音效：风声；膝盖往前挪。"), []),
+    ]:
+        eq(f"lint_staging {name}", kinds(shot), want)
+
+
 def main():
     for fn in CASES:
         try:
