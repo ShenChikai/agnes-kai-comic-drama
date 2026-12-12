@@ -44,6 +44,7 @@ main.home{padding-left:14px;margin:0 auto}
 .ep{display:block;background:var(--bg2);border:1px solid var(--edge);border-radius:12px;padding:10px 12px;color:var(--ink)}
 .ep b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:14px}  /* 非系列项目的标题可能是整段任务描述 */
 .ep span{font-size:12px;color:var(--mute)}
+.ep.doc{border-style:dashed}
 /* 通用块 */
 h3{font-size:16px;margin:18px 0 6px}
 h3:first-child{margin-top:0}
@@ -194,6 +195,11 @@ async function route() {
   if (!h.pid) return home();
   if (h.pid !== ST.pid) { D = null; SCRIPT = null; DOCS = null; TAKE = {}; ST.doc = null; }
   ST.pid = h.pid; ST.tab = h.tab;
+  if (ST.pid.startsWith('~')) {  // 只看某部剧的设定文档：#/~剧名/docs（还没出分集的剧也能看）
+    const s = ST.pid.slice(1);
+    D = { rows: [], title: s + ' · 设定', jump: { series: s }, docsOnly: true }; ST.tab = 'docs';
+    renderChrome(); render(); window.scrollTo(0, 0); return;
+  }
   if (!D) {
     $('main').className = ''; $('main').innerHTML = '<div class="empty">加载中…（整集编译一遍提示词，几秒钟）</div>';
     renderChrome();
@@ -215,7 +221,8 @@ async function home() {
   if (!LIST) { m.innerHTML = '<div class="empty">加载中…</div>'; try { LIST = await api('/api/review/projects'); } catch (e) { m.innerHTML = `<div class="empty">❌ ${esc(e.message)}</div>`; return; } }
   const ep = e => `<a class="ep" href="#/${encodeURIComponent(e.pid)}/script/"><b>${e.episode ? '第 ' + e.episode + ' 集' : esc(e.pid)}</b>
     <span>${esc(String(e.title).replace(/^[^·]*·第\d+集·?/, '') || e.title)}${e.shots ? ' · ' + e.shots + ' 镜' : ''}</span></a>`;
-  m.innerHTML = LIST.series.map(g => `<div class="grp"><h2>${esc(g.series)}</h2><div class="eps">${g.episodes.map(ep).join('')}</div></div>`).join('')
+  const docLink = g => g.has_docs ? `<a class="ep doc" href="#/${encodeURIComponent('~' + g.series)}/docs/"><b>📚 设定</b><span>${g.episodes.length ? '圣经 · 大纲 · 梗概' : '还没出分集，先看圣经和大纲'}</span></a>` : '';
+  m.innerHTML = LIST.series.map(g => `<div class="grp"><h2>${esc(g.series)}</h2><div class="eps">${docLink(g)}${g.episodes.map(ep).join('')}</div></div>`).join('')
     + (LIST.others.length ? `<div class="grp"><h2>其他项目</h2><div class="eps">${LIST.others.map(e => `<a class="ep" href="#/${encodeURIComponent(e.pid)}/script/"><b>${esc(e.title)}</b><span>${e.shots ? e.shots + ' 镜' : ''}</span></a>`).join('')}</div></div>` : '')
     || '<div class="empty">还没有项目</div>';
 }
@@ -224,7 +231,7 @@ async function home() {
 function renderChrome() {
   $('back').style.visibility = 'visible';
   const rail = $('rail'); rail.hidden = false;
-  rail.innerHTML = TABS.filter(([k]) => k !== 'docs' || (D && D.jump && D.jump.series) || !D)
+  rail.innerHTML = TABS.filter(([k]) => D && D.docsOnly ? k === 'docs' : (k !== 'docs' || (D && D.jump && D.jump.series) || !D))
     .map(([k, i, n]) => `<button class="${ST.tab === k ? 'on' : ''}" onclick="go('${k}')"><span class="i">${i}</span>${n}</button>`).join('');
   if (!D) { $('ttl').textContent = '加载中…'; $('shotnav').hidden = true; return; }
   const t = D.title || ST.pid;

@@ -338,10 +338,18 @@ def projects():
                 g["episodes"].append(item)
             else:
                 others.append(item)
+    # 还没出任何一集、只有设定文档（圣经、大纲）的剧也列出来，只能看设定
+    if SERIES_BASE.exists():
+        for d in SERIES_BASE.iterdir():
+            if d.is_dir() and d.name not in groups and series_dir(d.name):
+                groups[d.name] = {"series": d.name, "has_docs": True, "episodes": []}
     out = []
     for g in groups.values():
         g["episodes"].sort(key=lambda x: (x["episode"] or 0, x["pid"]))
-        g["mtime"] = max(e["mtime"] for e in g["episodes"])
+        if g["episodes"]:
+            g["mtime"] = max(e["mtime"] for e in g["episodes"])
+        else:
+            g["mtime"] = max(int(f.stat().st_mtime) for f in series_docs_of(series_dir(g["series"])))
         out.append(g)
     out.sort(key=lambda g: -g["mtime"])
     others.sort(key=lambda x: -x["mtime"])
