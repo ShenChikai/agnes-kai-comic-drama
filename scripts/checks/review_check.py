@@ -9,7 +9,8 @@
 - 文件只给图片 / 视频 / 音频，json、md、跳出目录（..）都拿不到；
 - 追溯视图数据能读，没登记的旧视频临时列成「旧视频」，项目目录没多出 _takes、没改任何文件；
 - 剧本原文、设定文档列表能读，文档参数不能读剧目录以外的文件；
-- 访问密码：没登录首页给密码页、接口和文件 401；密码错进不去；登录后才能看。
+- 访问密码：没登录首页给密码页、接口和文件 401；密码错进不去；登录后才能看；
+- 只放出部分剧：没放出去的剧列表里看不到，按项目 ID / 剧名直接请求也 404。
 """
 from __future__ import annotations
 
@@ -55,7 +56,7 @@ def main(pid: str = "pojin_ep02") -> int:
 
     # ---- 访问密码 ----
     pw = RS._password()
-    check(pw, f"设了访问密码（{RS.PASSWORD_FILE}）")
+    check(pw, f"设了访问密码（{RS.CONFIG_FILE.name}）")
     r = c.get("/")
     check(r.status_code == 401 and "访问密码" in r.get_data(as_text=True), "没登录：首页给密码页")
     for path in (f"/api/projects/{pid}/trace", "/api/review/projects", f"/api/review/{pid}/script"):
@@ -128,6 +129,26 @@ def main(pid: str = "pojin_ep02") -> int:
     check(any(e["pid"] == pid for g in lst["series"] for e in g["episodes"]) or any(e["pid"] == pid for e in lst["others"]),
           "项目列表里有这一集")
     check(c.get("/").status_code == 200, "审片页能打开")
+
+    # ---- 只放出部分剧：没放出去的剧列表里没有、直接请求也 404 ----
+    series = RS.read_meta(p).get("series")
+    if series:
+        real = RS.review_config
+        try:
+            RS.review_config = lambda: {**real(), "series": ["__别的剧__"], "show_others": False}
+            check(c.get("/").status_code == 200, "换配置后登录不掉（密码没变）")
+            lst = c.get("/api/review/projects").get_json()
+            check(not any(g["series"] == series for g in lst["series"]) and not lst["others"],
+                  f"没放出去的剧（{series}）、其他项目在列表里看不到")
+            s = urllib.parse.quote(series)
+            for path in (f"/api/projects/{pid}/trace", f"/api/review/{pid}/script", f"/api/review/series/{s}/docs"):
+                check(c.get(path).status_code == 404, f"没放出去：直接请求也 404：{path}")
+            if sb:
+                check(c.get(f"/api/project-files/{pid}/storyboard/{sb.name}").status_code == 404, "没放出去：图片也 404")
+            RS.review_config = lambda: {**real(), "series": [series]}
+            check(c.get(f"/api/projects/{pid}/trace").status_code == 200, f"放出 [{series}] 后能看")
+        finally:
+            RS.review_config = real
     print(f"\n全部通过（{ok_n} 项）")
     return 0
 

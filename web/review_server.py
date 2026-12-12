@@ -4,7 +4,8 @@
 和主服务（web/server.py，7788）分开跑，默认 127.0.0.1:7789，用 Tailscale 只把这个端口挂出去：
     tailscale serve --bg 7789      （只有 tailnet 里的设备能开）
     tailscale funnel --bg 7789     （公网，PM 不用装 Tailscale；12-12 起这么挂）
-有访问密码（~/.qclaw/workspace/review_password.txt），没登录什么都拿不到。主服务继续只听本机，出图出片、改稿、设置这些接口在这个进程里**根本不存在**。
+配置在 web/review_config.json（不进 git）：访问密码、放出去哪几部剧。没登录什么都拿不到，没放出去的剧在列表里
+看不见、按项目 ID / 剧名直接请求也是 404。主服务继续只听本机，出图出片、改稿、设置这些接口在这个进程里**根本不存在**。
 
 只读怎么保证：
 - 这里只注册下面这几类 GET 接口；before_request 再兜一层：不是 GET/HEAD、或者不在白名单里的端点一律拒绝。
@@ -93,8 +94,13 @@ T.list_takes = _ro_list_takes
 
 # ---------------- 和 server.py 一样的几个小函数（trace_routes 要用） ----------------
 def validate_project(project_id: str):
+    """项目存在、而且属于配置里放出去的剧（或者放出了「其他项目」）才认。所有按项目取数据的接口都走这里。"""
+    if not NAME_RE.match(project_id or ""):
+        return None
     p = OUTPUT_BASE / project_id
-    return p if p.is_dir() else None
+    if not p.is_dir() or not project_visible(read_meta(p)):
+        return None
+    return p
 
 
 def load_script(p: pathlib.Path) -> dict | None:
@@ -126,11 +132,49 @@ trace_routes.register(app, {"validate_project": validate_project, "load_script":
 ALLOWED = {"index", "projects", "trace", "script", "series_docs", "series_doc", "project_file", "series_file", "low"}
 
 
+# ---------------- 配置：web/review_config.json（不进 git，样例见 review_config.example.json） ----------------
+# {"password": "访问密码", "series": ["破禁修仙"], "show_others": false}
+# - password：没有或为空 → 谁都进不来（宁可打不开也不裸奔）。
+# - series：放出去的剧名列表；"*" = 全部剧；没写 / 空列表 = 一部都不放。
+# - show_others：不属于任何剧的单独项目要不要放出去，默认不放。
+# 每次请求按文件修改时间重读，改了不用重启。
+CONFIG_FILE = WEB_DIR / "review_config.json"
+_cfg_cache: dict = {"mtime": None, "data": {}}
+_cfg_lock = threading.Lock()
+
+
+def review_config() -> dict:
+    try:
+        mt = CONFIG_FILE.stat().st_mtime
+    except OSError:
+        return {}
+    with _cfg_lock:
+        if _cfg_cache["mtime"] != mt:
+            try:
+                _cfg_cache["data"] = json.loads(CONFIG_FILE.read_text(encoding="utf-8-sig"))
+            except Exception as ex:  # noqa: BLE001  写坏了就当没配置（谁都进不来），别把东西放出去
+                print(f"⚠️ {CONFIG_FILE.name} 读不了，先全部关上：{ex}")
+                _cfg_cache["data"] = {}
+            _cfg_cache["mtime"] = mt
+        return _cfg_cache["data"]
+
+
+def series_visible(name: str | None) -> bool:
+    allow = review_config().get("series")
+    if not name:
+        return False
+    return allow == "*" or (isinstance(allow, list) and name in allow)
+
+
+def project_visible(meta: dict) -> bool:
+    if meta.get("series"):
+        return series_visible(meta["series"])
+    return review_config().get("show_others") is True
+
+
 # ---------------- 访问密码（12-12：用 tailscale funnel 挂到公网后必须有） ----------------
-# 密码放仓库外：~/.qclaw/workspace/review_password.txt（一行）。没有这个文件就谁都进不来（宁可打不开也不裸奔）。
 # 登录后发一个 cookie：HMAC(本机随机密钥, 密码)，一年有效；改密码后旧 cookie 自动失效。
-# 防猜：全局 15 分钟内最多错 10 次，超了这段时间内谁都登不了（4 位数字密码，靠这个拖慢暴力猜）。
-PASSWORD_FILE = WORKSPACE / "review_password.txt"
+# 防猜：全局 15 分钟内最多错 10 次，超了这段时间内谁都登不了。
 SECRET_FILE = WORKSPACE / "review_secret.bin"
 COOKIE = "review_auth"
 FAIL_WINDOW, FAIL_MAX = 15 * 60, 10
@@ -139,10 +183,7 @@ _fail_lock = threading.Lock()
 
 
 def _password() -> str:
-    try:
-        return PASSWORD_FILE.read_text(encoding="utf-8").strip()
-    except OSError:
-        return ""
+    return str(review_config().get("password") or "").strip()
 
 
 def _secret() -> bytes:
@@ -196,7 +237,7 @@ def login():
             return login_page("错误次数太多，请 15 分钟后再试", 429)
     pw = _password()
     if not pw:
-        print(f"⚠️ 没设访问密码，谁都进不来：把密码写进 {PASSWORD_FILE}")
+        print(f"⚠️ 没设访问密码，谁都进不来：在 {CONFIG_FILE} 里写 password")
         return login_page("服务端还没设置密码", 503)
     if not hmac.compare_digest((request.form.get("pw") or "").strip().encode("utf-8"), pw.encode("utf-8")):
         with _fail_lock:
@@ -243,6 +284,8 @@ NAME_RE = re.compile(r"^[^/\\.][^/\\]{0,80}$")
 def series_dir(name: str) -> pathlib.Path | None:
     if not NAME_RE.match(name or ""):
         return None
+    if not series_visible(name):
+        return None
     d = (SERIES_BASE / name).resolve()
     if d.parent != SERIES_BASE.resolve() or not d.is_dir():
         return None
@@ -285,6 +328,8 @@ def projects():
             if not p.is_dir() or p.name.startswith(("_", ".")) or not (p / "script.json").exists():
                 continue
             m = read_meta(p)
+            if not project_visible(m):  # 配置里没放出去的剧 / 其他项目，列表里也不出现
+                continue
             item = {"pid": p.name, "title": m.get("theme") or p.name, "episode": m.get("episode"),
                     "shots": m.get("n_scenes"), "mtime": int((p / "script.json").stat().st_mtime)}
             if m.get("series"):
