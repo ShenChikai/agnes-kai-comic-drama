@@ -2,8 +2,9 @@
 """审片服务（只读，2026-12-12）：给 PM 用手机看剧本、镜头稿、提示词全文、分镜图和视频。
 
 和主服务（web/server.py，7788）分开跑，默认 127.0.0.1:7789，用 Tailscale 只把这个端口挂出去：
-    tailscale serve --bg 7789
-（别用 funnel，那是公网。）主服务继续只听本机，出图出片、改稿、设置这些接口在这个进程里**根本不存在**。
+    tailscale serve --bg 7789      （只有 tailnet 里的设备能开）
+    tailscale funnel --bg 7789     （公网，PM 不用装 Tailscale；12-12 起这么挂）
+有访问密码（~/.qclaw/workspace/review_password.txt），没登录什么都拿不到。主服务继续只听本机，出图出片、改稿、设置这些接口在这个进程里**根本不存在**。
 
 只读怎么保证：
 - 这里只注册下面这几类 GET 接口；before_request 再兜一层：不是 GET/HEAD、或者不在白名单里的端点一律拒绝。
@@ -14,7 +15,8 @@
 - 低码率预览转出来的文件放 ~/.qclaw/workspace/review_cache/，不写项目目录。
 
 接口：
-- GET /                                   审片页（public/review.html）
+- GET /                                   审片页（public/review.html；没登录给密码页）
+- POST /login                             输密码，对了发 cookie（唯一的非 GET 接口，不写任何项目文件）
 - GET /api/review/projects                剧集 → 各集项目列表
 - GET /api/projects/<pid>/trace           追溯视图数据（只读复用）
 - GET /api/review/<pid>/script            本集镜头稿 md 原文
@@ -29,9 +31,12 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
 import pathlib
 import re
+import secrets
 import subprocess
 import sys
 import threading
@@ -121,12 +126,99 @@ trace_routes.register(app, {"validate_project": validate_project, "load_script":
 ALLOWED = {"index", "projects", "trace", "script", "series_docs", "series_doc", "project_file", "series_file", "low"}
 
 
+# ---------------- 访问密码（12-12：用 tailscale funnel 挂到公网后必须有） ----------------
+# 密码放仓库外：~/.qclaw/workspace/review_password.txt（一行）。没有这个文件就谁都进不来（宁可打不开也不裸奔）。
+# 登录后发一个 cookie：HMAC(本机随机密钥, 密码)，一年有效；改密码后旧 cookie 自动失效。
+# 防猜：全局 15 分钟内最多错 10 次，超了这段时间内谁都登不了（4 位数字密码，靠这个拖慢暴力猜）。
+PASSWORD_FILE = WORKSPACE / "review_password.txt"
+SECRET_FILE = WORKSPACE / "review_secret.bin"
+COOKIE = "review_auth"
+FAIL_WINDOW, FAIL_MAX = 15 * 60, 10
+_fails: list[float] = []
+_fail_lock = threading.Lock()
+
+
+def _password() -> str:
+    try:
+        return PASSWORD_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _secret() -> bytes:
+    try:
+        b = SECRET_FILE.read_bytes()
+        if len(b) >= 32:
+            return b
+    except OSError:
+        pass
+    b = secrets.token_bytes(32)
+    SECRET_FILE.write_bytes(b)
+    return b
+
+
+def _token(pw: str) -> str:
+    return hmac.new(_secret(), pw.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _authed() -> bool:
+    pw = _password()
+    return bool(pw) and hmac.compare_digest(request.cookies.get(COOKIE, ""), _token(pw))
+
+
+LOGIN_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>审片</title><style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif;background:#f4f4f5;color:#18181b}
+@media (prefers-color-scheme:dark){body{background:#111113;color:#e4e4e7}input{background:#1c1c1f;color:#e4e4e7;border-color:#3f3f46}}
+form{width:min(300px,86vw);display:flex;flex-direction:column;gap:12px}
+input{font-size:20px;padding:12px;border:1px solid #d4d4d8;border-radius:10px;text-align:center;letter-spacing:4px}
+button{font-size:17px;padding:12px;border:0;border-radius:10px;background:#2563eb;color:#fff}
+.msg{color:#dc2626;text-align:center;min-height:1.2em;font-size:14px}
+</style></head><body><form method="post" action="/login">
+<div style="text-align:center;font-size:18px">🎬 审片 · 请输入访问密码</div>
+<input name="pw" type="password" inputmode="numeric" autocomplete="current-password" autofocus required>
+<button type="submit">进入</button><div class="msg">__MSG__</div></form></body></html>"""
+
+
+def login_page(msg: str = "", status: int = 401) -> Response:
+    resp = Response(LOGIN_HTML.replace("__MSG__", msg), status=status, mimetype="text/html; charset=utf-8")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/login", methods=["POST"])
+def login():
+    now = time.time()
+    with _fail_lock:
+        _fails[:] = [t for t in _fails if now - t < FAIL_WINDOW]
+        if len(_fails) >= FAIL_MAX:
+            return login_page("错误次数太多，请 15 分钟后再试", 429)
+    pw = _password()
+    if not pw:
+        print(f"⚠️ 没设访问密码，谁都进不来：把密码写进 {PASSWORD_FILE}")
+        return login_page("服务端还没设置密码", 503)
+    if not hmac.compare_digest((request.form.get("pw") or "").strip().encode("utf-8"), pw.encode("utf-8")):
+        with _fail_lock:
+            _fails.append(now)
+        time.sleep(1)
+        return login_page("密码不对")
+    resp = Response(status=303, headers={"Location": "/"})
+    resp.set_cookie(COOKIE, _token(pw), max_age=365 * 86400, httponly=True, samesite="Lax",
+                    secure=request.is_secure or request.headers.get("X-Forwarded-Proto") == "https")
+    return resp
+
+
 @app.before_request
 def _readonly_guard():
+    if request.endpoint == "login":
+        return None if request.method == "POST" else (jsonify({"error": "审片服务只读"}), 405)
     if request.method not in ("GET", "HEAD"):
         return jsonify({"error": "审片服务只读"}), 405
     if request.endpoint not in ALLOWED:
         return jsonify({"error": "审片服务没有这个接口"}), 404
+    if not _authed():
+        return login_page() if request.endpoint == "index" else (jsonify({"error": "请先输入访问密码"}), 401)
     return None
 
 

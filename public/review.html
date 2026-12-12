@@ -161,6 +161,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 async function api(path) {
   const r = await fetch(path); const j = await r.json().catch(() => ({}));
+  if (r.status === 401) { location.reload(); throw new Error('请先输入访问密码'); }  // 登录过期：刷新回密码页
   if (!r.ok) throw new Error(j.error || r.statusText); return j;
 }
 const TABS = [['script', '📜', '剧本'], ['shot', '🎬', '镜头'], ['sb', '🖼️', '分镜'], ['video', '🎞️', '视频'], ['docs', '📚', '设定']];

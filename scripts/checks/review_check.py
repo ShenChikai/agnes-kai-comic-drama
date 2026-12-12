@@ -8,7 +8,8 @@
 - 只注册了白名单里的接口；主服务的出图 / 出片 / 改稿 / 设置接口一个都没有；POST / PUT / DELETE 一律 405；
 - 文件只给图片 / 视频 / 音频，json、md、跳出目录（..）都拿不到；
 - 追溯视图数据能读，没登记的旧视频临时列成「旧视频」，项目目录没多出 _takes、没改任何文件；
-- 剧本原文、设定文档列表能读，文档参数不能读剧目录以外的文件。
+- 剧本原文、设定文档列表能读，文档参数不能读剧目录以外的文件；
+- 访问密码：没登录首页给密码页、接口和文件 401；密码错进不去；登录后才能看。
 """
 from __future__ import annotations
 
@@ -52,15 +53,36 @@ def main(pid: str = "pojin_ep02") -> int:
     p = RS.OUTPUT_BASE / pid
     check(p.is_dir(), f"项目 {pid} 存在")
 
+    # ---- 访问密码 ----
+    pw = RS._password()
+    check(pw, f"设了访问密码（{RS.PASSWORD_FILE}）")
+    r = c.get("/")
+    check(r.status_code == 401 and "访问密码" in r.get_data(as_text=True), "没登录：首页给密码页")
+    for path in (f"/api/projects/{pid}/trace", "/api/review/projects", f"/api/review/{pid}/script"):
+        check(c.get(path).status_code == 401, f"没登录：接口 401：{path}")
+    sb0 = next(iter(sorted((p / "storyboard").glob("S*.png"))), None)
+    if sb0:
+        check(c.get(f"/api/project-files/{pid}/storyboard/{sb0.name}").status_code == 401, "没登录：图片也拿不到")
+    check(c.get("/", headers={"Cookie": f"{RS.COOKIE}=0000"}).status_code == 401, "伪造 cookie 进不去")
+    RS.time.sleep, _sleep = (lambda s: None), RS.time.sleep  # 输错密码会故意慢 1 秒，检查时跳过
+    try:
+        check(c.post("/login", data={"pw": pw + "x"}).status_code == 401, "密码错进不去")
+        RS._fails.clear()
+    finally:
+        RS.time.sleep = _sleep
+    r = c.post("/login", data={"pw": pw})
+    check(r.status_code == 303, "密码对：跳回首页并发 cookie")
+
     # ---- 接口白名单 ----
     rules = {r.endpoint for r in app.url_map.iter_rules()}
-    check(rules - {"trace_page"} <= RS.ALLOWED, f"注册的接口都在白名单里：{sorted(rules)}")
+    check(rules - {"trace_page", "login"} <= RS.ALLOWED, f"注册的接口都在白名单里：{sorted(rules)}")
     for path in ["/api/config", f"/api/projects/{pid}/videos", f"/api/projects/{pid}/storyboard", "/api/series",
                  f"/api/projects/{pid}/evaluations/export", "/trace.html", "/board.html", "/index.html"]:
         check(c.get(path).status_code == 404, f"主服务接口 / 页面在这里不存在：{path}")
     for m in ("post", "put", "delete", "patch"):
         r = getattr(c, m)(f"/api/projects/{pid}/trace")
         check(r.status_code == 405, f"{m.upper()} 一律拒绝（{r.status_code}）")
+    check(c.get("/login").status_code in (404, 405), "登录接口只收 POST")
 
     # ---- 文件 ----
     check(c.get(f"/api/project-files/{pid}/meta.json").status_code == 404, "meta.json 拿不到（只给媒体文件）")
