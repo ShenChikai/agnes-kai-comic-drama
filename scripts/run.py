@@ -1235,6 +1235,81 @@ def resolve_video_mode(scene: dict, voice_refs: dict) -> tuple[str, list]:
     return ("reference", speakers) if speakers else ("keyframe", [])
 
 
+# 参考音自动填补（用户 2026-12-13）：角色还没有参考音时，他第一次「单独说话」的镜头出完视频，
+# 就把这条视频的声音截下来当他的参考音（和「从镜头截取参考音」存到同一处，之后说话的镜头自动走 reference 固定音色）。
+# 只认这一镜只有他一个人有台词（旁白不算，剪辑时才叠）：台词没有精确到秒，多人说话的镜头分不出哪段是谁。
+# 已有参考音的一律不动；截得不好在剧集页「角色与道具」删掉或重截。来源记在同目录 _auto.json，页面上标出来。
+AUTO_VOICE_REF = True  # 检查脚本在临时副本上出假视频时关掉（剧目录不在副本里，会写进真剧）
+VOICE_AUTO_FILE = "_auto.json"
+VOICE_AUTO_MIN = 2.0  # Agnes 参考音频最短 2 秒
+_voice_auto_lock = __import__("threading").Lock()
+
+
+def voice_speakers(scene: dict) -> set:
+    """本镜画面里开口的角色（旁白剪辑时才叠，不算），只要能挂参考音的 C / X 角色。"""
+    return {c for c in (l.get("character") for l in _scene_lines(scene) if l.get("type") != "narration")
+            if c and re.fullmatch(r"[CX]\d{2,3}", c)}
+
+
+def solo_speaker(scene: dict) -> str | None:
+    """本镜只有一个角色说话时返回他，否则 None（多人说话分不出哪段声音是谁的）。"""
+    sp = voice_speakers(scene)
+    return next(iter(sp)) if len(sp) == 1 else None
+
+
+def auto_voice_ref(project_dir: pathlib.Path, scene: dict, video: pathlib.Path, take_id: str = "",
+                   voice_refs: dict | None = None, log=print) -> str | None:
+    """出完一镜视频后调用：本镜只有一个角色说话、且他还没有参考音，就截这条视频的声音（最多 12 秒）存成他的参考音。
+    主要角色（C）存剧目录（全剧共用），群演（X）和单集项目存项目目录。voice_refs 传进来的话就地补上，
+    批量出片后面才开始的镜头马上能用。返回存下的角色 ID，没存返回 None。"""
+    if not AUTO_VOICE_REF:
+        return None
+    cid = solo_speaker(scene)
+    if not cid:
+        return None
+    dirs = voice_ref_dirs(project_dir)
+    out_dir = dirs[0] if cid.startswith("C") and len(dirs) > 1 else dirs[-1]
+    with _voice_auto_lock:  # 批量出片几个线程同时出完同一角色的镜头时，只存第一个
+        if cid in project_voice_refs(project_dir):
+            return None
+        out_dir.mkdir(parents=True, exist_ok=True)
+        tmp = out_dir / f"_tmp_{cid}_auto.mp3"
+        r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-t", f"{VOICE_REF_TOTAL:.2f}", "-i", str(video),
+                            "-vn", "-ac", "1", "-ar", "44100", "-b:a", "128k", str(tmp)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if r.returncode or not tmp.exists():  # 没有音轨（有的模型不出声）
+            tmp.unlink(missing_ok=True)
+            return None
+        from video_client_base import probe_duration
+        sec = probe_duration(tmp) or 0
+        if sec < VOICE_AUTO_MIN:
+            tmp.unlink(missing_ok=True)
+            return None
+        dst = out_dir / f"{cid}.mp3"
+        tmp.replace(dst)
+        side = out_dir / VOICE_AUTO_FILE
+        try:
+            auto = json.loads(side.read_text(encoding="utf-8"))
+        except Exception:
+            auto = {}
+        auto[cid] = {"project": pathlib.Path(project_dir).name, "sid": scene.get("id"), "take": take_id,
+                     "seconds": round(sec, 1), "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+        side.write_text(json.dumps(auto, ensure_ascii=False, indent=2), encoding="utf-8")
+    if voice_refs is not None:
+        voice_refs[cid] = dst
+    log(f"  🎙 {cid} 还没有参考音：从 {scene.get('id')} 截了 {sec:.1f} 秒存成参考音，之后他说话的镜头固定这个音色")
+    return cid
+
+
+def voice_auto_source(voice_file: pathlib.Path) -> dict | None:
+    """参考音是不是自动截的：返回 _auto.json 里的来源 {project, sid, ...}，手动上传 / 截取的返回 None。"""
+    try:
+        rec = json.loads((voice_file.parent / VOICE_AUTO_FILE).read_text(encoding="utf-8")).get(voice_file.stem)
+    except Exception:
+        return None
+    return rec if rec and int(voice_file.stat().st_mtime) <= int(time.mktime(time.strptime(rec["at"], "%Y-%m-%d %H:%M:%S"))) + 5 else None
+
+
 def _voice_ref_data(paths: list, cache_dir: pathlib.Path) -> list:
     """参考音频截到合计不超过 12 秒（每段平分），转成 data URI（Agnes 收 base64，不用放公网）。"""
     import base64
@@ -1545,6 +1620,10 @@ def generate_scene_video(agnes_client, project_dir: pathlib.Path, scene: dict, s
     else:
         log(f"  📼 新版本 {take['id']} 已另存，当前版本没换（在项目页或追溯视图里可以设为当前）")
     marker.unlink(missing_ok=True)
+    try:  # 参考音自动填补：截不了不影响这一镜
+        auto_voice_ref(project_dir, scene, pathlib.Path(project_dir) / take["file"], take["id"], voice_refs, log)
+    except Exception as ex:
+        log(f"  ⚠️ {sid} 自动截参考音失败：{ex}")
     return {"model": key, "take": take["id"], "adopted": bool(first or adopt), **info}
 
 
@@ -1624,7 +1703,61 @@ def _generate_videos_workers(clients: list, script: dict, sb_manifest: dict,
     pend = set(T.pending_sids(project_dir))  # 新旧两个任务号位置（第三轮任务 2）
     todo = collections.deque(sorted(todo, key=lambda x: x[0]["id"] not in pend))
 
+    # 参考音排队（用户 2026-12-13）：还没有参考音的角色，先出他第一个单独说话的镜头（探路镜），出完自动截参考音；
+    # 他说话的其余镜头等探路镜出完再提交，这样一批里的声音都一样。参考音定下来以后就不用再等。
+    waiting: dict = {}  # 角色 → 探路镜镜号
+    if AUTO_VOICE_REF:
+        for scene in script["scenes"]:  # 已经出过视频、但角色还没参考音（功能上线前出的）：先从现有视频里补截
+            v = vid_dir / f"{scene['id']}.mp4"
+            c = solo_speaker(scene)
+            if c and c not in voice_refs and v.exists():
+                try:
+                    auto_voice_ref(project_dir, scene, v, "", voice_refs, print)
+                except Exception as ex:
+                    print(f"  ⚠️ {scene['id']} 补截参考音失败：{ex}")
+        for scene, _ in todo:
+            c = solo_speaker(scene)
+            if c and c not in voice_refs and c not in waiting:
+                waiting[c] = scene["id"]
+        if waiting:
+            probes = set(waiting.values())
+            todo = collections.deque(sorted(todo, key=lambda x: (x[0]["id"] not in pend, x[0]["id"] not in probes)))
+            print(f"  🎙 先出探路镜截参考音：{'、'.join(f'{c}←{s}' for c, s in waiting.items())}；他们说话的其余镜头等这几镜出完")
+
     lock = threading.Lock()  # 保护 todo / manifest / checkpoint 文件
+    cond = threading.Condition(lock)
+    inflight = [0]
+
+    def blocked(scene) -> bool:
+        return any(c in waiting and waiting[c] != scene["id"] for c in voice_speakers(scene))
+
+    def take_next():
+        """（持锁调用）取下一个能出的镜头；全被参考音排队挡住时等探路镜，没有在出的就放行（防死等）。"""
+        while todo:
+            for i, item in enumerate(todo):
+                if not blocked(item[0]):
+                    del todo[i]
+                    inflight[0] += 1
+                    return item
+            if not inflight[0]:
+                waiting.clear()
+                continue
+            cond.wait(timeout=10)
+        return None
+
+    def probe_done(scene):
+        """（持锁调用）一镜出完（成功、放弃或者没截到声音）：它是探路镜的话，角色有参考音了就放行，
+        没截到就换他下一个单独说话的镜头探路，没有了也放行。"""
+        inflight[0] -= 1
+        for c, s in list(waiting.items()):
+            if s != scene["id"] or any(x[0]["id"] == s for x in todo):  # 放回队尾重试的，探路镜不变
+                continue
+            nxt = None if c in voice_refs else next((x[0]["id"] for x in todo if solo_speaker(x[0]) == c), None)
+            if nxt:
+                waiting[c] = nxt
+            else:
+                del waiting[c]
+        cond.notify_all()
 
     def worker(idx: int, client: AgnesClient):
         if thread_init:
@@ -1632,52 +1765,63 @@ def _generate_videos_workers(clients: list, script: dict, sb_manifest: dict,
         rl = rate_limiter if idx == 0 else RateLimiter(rate_limiter.rpm)  # 限流按 Key 各算各的
         while True:
             with lock:
-                if not todo:
+                item = take_next()
+                if not item:
                     break
-                scene, fails = todo.popleft()
-            sid = scene["id"]
-            out_path = vid_dir / f"{sid}.mp4"
-            # 取到镜头时再查一次：批量启动后，这一镜可能已经被单镜接口做出来了，不能重做覆盖
-            if out_path.exists():
-                print(f"  {sid} 已存在（批量启动后才出片），跳过")
-                with lock:
-                    manifest[sid] = str(out_path)
-                continue
-            frame_info = sb_manifest.get(sid, {})
-            prov = scene_provider(project_dir, scene)
-            if prov == "agnes":
-                rl.wait()  # Agnes 按 Key 限流；别的模型的限流和并发在它自己的客户端里（按 provider 分开）
+                scene, fails = item
             try:
-                print(f"  ▶ {sid} 开始（剩余 {len(todo)} 镜排队）")
-                generate_scene_video(client, project_dir, scene, script, style_info, frame_info, out_path,
-                                     scene_duration, voice_refs, style_key(style), log=print)
-                with lock:
-                    manifest[sid] = str(out_path)
-                    cp.data[f"videos.{sid}"] = "done"
-                    cp.path.write_text(json.dumps(cp.data, ensure_ascii=False, indent=2))
-                print(f"  ✅ {sid}")
-            except ProviderUnavailable as e:  # 这一镜的模型不能出片（没接入 / 没配 Key）：不重试，留给人处理
-                print(f"  ❌ {sid} 不能出片：{e}")
-                continue
-            except Exception as e:
-                msg = str(e)
-                from video_client_base import VideoAPIError as SeedanceError  # Seedance、HappyWan 的接口错误都是它的子类
-                if prov != "agnes" and (re.search(r"HTTP 40[13]", msg) or isinstance(e, SeedanceError)):
-                    # 别的模型：Key 失效不影响 Agnes 线程；接口明确报错（参数不对、任务 failed）重试也没用
-                    print(f"  ❌ {sid}：{msg[:300]}")
-                    continue
-                if re.search(r"HTTP 40[13]", msg):  # Key 失效：本线程退出，镜头留给其他 Key
-                    with lock:
-                        todo.appendleft((scene, fails))
-                    print(f"  ⛔ 这个 Key 鉴权失败，停止使用：{msg[:200]}")
+                if not one(client, rl, scene, fails):
                     break
+            finally:
                 with lock:
-                    if fails < VIDEO_RETRY_ROUNDS:
-                        todo.append((scene, fails + 1))
-                        print(f"  ↩ {sid} 失败，放回队尾重试（第 {fails + 1}/{VIDEO_RETRY_ROUNDS} 次）：{msg[:200]}")
-                    else:
-                        print(f"  ❌ {sid} 失败（已重试 {VIDEO_RETRY_ROUNDS} 次）：{msg[:300]}")
+                    probe_done(scene)
         print(f"  ■ 线程结束")
+
+    def one(client, rl, scene, fails) -> bool:
+        """出一镜；返回 False 表示这个 Key 不能用了、线程该退出。"""
+        sid = scene["id"]
+        out_path = vid_dir / f"{sid}.mp4"
+        # 取到镜头时再查一次：批量启动后，这一镜可能已经被单镜接口做出来了，不能重做覆盖
+        if out_path.exists():
+            print(f"  {sid} 已存在（批量启动后才出片），跳过")
+            with lock:
+                manifest[sid] = str(out_path)
+            return True
+        frame_info = sb_manifest.get(sid, {})
+        prov = scene_provider(project_dir, scene)
+        if prov == "agnes":
+            rl.wait()  # Agnes 按 Key 限流；别的模型的限流和并发在它自己的客户端里（按 provider 分开）
+        try:
+            print(f"  ▶ {sid} 开始（剩余 {len(todo)} 镜排队）")
+            generate_scene_video(client, project_dir, scene, script, style_info, frame_info, out_path,
+                                 scene_duration, voice_refs, style_key(style), log=print)
+            with lock:
+                manifest[sid] = str(out_path)
+                cp.data[f"videos.{sid}"] = "done"
+                cp.path.write_text(json.dumps(cp.data, ensure_ascii=False, indent=2))
+            print(f"  ✅ {sid}")
+        except ProviderUnavailable as e:  # 这一镜的模型不能出片（没接入 / 没配 Key）：不重试，留给人处理
+            print(f"  ❌ {sid} 不能出片：{e}")
+            return True
+        except Exception as e:
+            msg = str(e)
+            from video_client_base import VideoAPIError as SeedanceError  # Seedance、HappyWan 的接口错误都是它的子类
+            if prov != "agnes" and (re.search(r"HTTP 40[13]", msg) or isinstance(e, SeedanceError)):
+                # 别的模型：Key 失效不影响 Agnes 线程；接口明确报错（参数不对、任务 failed）重试也没用
+                print(f"  ❌ {sid}：{msg[:300]}")
+                return True
+            if re.search(r"HTTP 40[13]", msg):  # Key 失效：本线程退出，镜头留给其他 Key
+                with lock:
+                    todo.appendleft((scene, fails))
+                print(f"  ⛔ 这个 Key 鉴权失败，停止使用：{msg[:200]}")
+                return False
+            with lock:
+                if fails < VIDEO_RETRY_ROUNDS:
+                    todo.append((scene, fails + 1))
+                    print(f"  ↩ {sid} 失败，放回队尾重试（第 {fails + 1}/{VIDEO_RETRY_ROUNDS} 次）：{msg[:200]}")
+                else:
+                    print(f"  ❌ {sid} 失败（已重试 {VIDEO_RETRY_ROUNDS} 次）：{msg[:300]}")
+        return True
 
     threads = [threading.Thread(target=worker, args=(i, c), daemon=True) for i, c in enumerate(clients)]
     for t in threads:
