@@ -324,6 +324,42 @@ def disguise_hit(visual: str) -> str:
 NON_HUMAN = r"傀儡|残念|残魂|石灵|碑灵|兽|妖|鬼|灵体|半透明|人形|卡通角色|拟人化|宠物|动物|犬|狗|猫"
 
 
+CROWD_RE = re.compile(r"若干|们$|众|群|一群|几个")  # 「特务若干」这类一群人，不是具体人物
+
+
+def recurring_temp_people(series_dir: pathlib.Path, bible: "Bible | None" = None) -> dict:
+    """出现在两集以上、却还不是圣经角色的临时人物：{名字: [集号…]}。
+    来源：分集梗概「**出场角色**」行里标「（临时）」的，和各集镜头稿集头 extras 里的名字。
+    用户 2026-12-14：跨集的人要升成系列角色（圣经 4.3 定妆加一条），全剧同一张脸、同一个声音；
+    写成每集的 extras，每集各出一张卡，脸对不上。"""
+    seen: dict[str, set] = {}
+    for f in sorted(p for p in series_dir.glob("*分集梗概*.md") if ".bak" not in p.name):
+        ep = None
+        for line in f.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"#+\s*第\s*(\d+)\s*集", line)
+            if m:
+                ep = int(m.group(1))
+            elif ep and line.lstrip().startswith("**出场角色**"):
+                for n in re.findall(r"([^、，,：:*（(\s]+)\s*[（(]临时[）)]", line):
+                    seen.setdefault(n, set()).add(ep)
+    for f in (series_dir / "episodes").glob("ep*.md"):
+        m = re.fullmatch(r"ep(\d+)(?:\.skeleton|\.v-[\w-]+)?\.md", f.name)
+        if not m:
+            continue
+        h = re.search(r"^extras:[ \t]*\n((?:[ \t]*-.*\n?)+)", f.read_text(encoding="utf-8"), re.M)
+        for line in (h.group(1).splitlines() if h else []):
+            n = line.strip().lstrip("-").split("|")[0].strip()
+            if n:
+                seen.setdefault(n, set()).add(int(m.group(1)))
+    return {n: sorted(eps) for n, eps in seen.items()
+            if len(eps) >= 2 and not CROWD_RE.search(n) and not (bible and bible.char(n))}
+
+
+def recurring_hint(name: str, eps: list) -> str:
+    return (f"「{name}」出现在第 {'、'.join(map(str, eps))} 集，建议升成系列角色：在圣经 4.3 定妆表和音色卡里各加一条，"
+            "各集镜头稿的 extras 里删掉这一行、梗概里去掉「（临时）」——不然每集各出一张卡，脸对不上")
+
+
 def check_bible(series_dir: pathlib.Path) -> dict:
     """圣经体检。errors：必须改，否则不能出卡、转换；warnings：建议改；tips：提醒。"""
     errors, warnings, tips = [], [], []
@@ -411,6 +447,16 @@ def check_bible(series_dir: pathlib.Path) -> dict:
                    if not re.search(pat, c["visual"]) and not (non_human and k in ("鞋", "衣着", "发型", "年龄"))]
         if missing:
             warnings.append(f"{w}：定妆描述没写到 {'、'.join(missing)}——没写的地方出图模型每次会编得不一样")
+        # 2026-12-14：「土黄色旧棉袍」「灰色棉袍」没写领子，民国剧的角色卡画成了交领宽袖的古装。
+        # 袍、衫、褂这类中式衣服要写明领子和开襟（立领 / 大襟 / 对襟 / 盘扣；道袍就写交领）
+        modern = params_raw.get("画风") == "民国厚涂"  # 古装剧的袍子本来就该是古装款，不查
+        if modern and re.search(r"袍|长衫|大褂|马褂|短褂", c["visual"]) and not re.search(r"立领|大襟|对襟|盘扣|交领|圆领|翻领", c["visual"]):
+            warnings.append(f"{w}：写了袍 / 衫 / 褂，没写领子和开襟（立领、大襟、对襟、盘扣，古装写交领）——"
+                            "出图模型会按古装画成交领宽袖")
+        # 近现代画风只给笔触不给年代（同一部剧可能有好几个年代），年代全靠定妆自己写
+        if modern and not non_human and not re.search(r"\d{4}\s*年|年代|民国", c["visual"]):
+            warnings.append(f"{w}：定妆描述没写年代（如「1936 年天津」）——民国厚涂的出卡前缀不带年代，"
+                            "没写年代的角色容易画成古装或现代装")
         if not c["voice"]:  # 非人角色（傀儡、残念等）多半不说话，只提示
             (tips if non_human else warnings).append(f"{w}：没有音色卡（不说话的角色可以忽略）")
         if c["tier"] == "main" and not c["personality"]:
@@ -446,6 +492,10 @@ def check_bible(series_dir: pathlib.Path) -> dict:
     no_hint = [it["name"] for it in bible.items.values() if it["id"] not in hinted]
     if no_hint:
         tips.append(f"这些道具没有「出图补充」，出图时可能画成西式、现代的物件：{'、'.join(no_hint)}")
+
+    # 4b) 跨集的临时人物：该升成系列角色（2026-12-14）
+    for n, eps in recurring_temp_people(series_dir, bible).items():
+        warnings.append(recurring_hint(n, eps))
 
     # 5) 持握规则里提到的角色
     for r in _md_table(text, ["角色 / 情形", "规则"]):
@@ -1164,6 +1214,10 @@ def lint(e: Episode) -> None:
             e.err("标题", f"标题里有禁用词「{bad}」（圣经制作参数）")
     lint_onscreen_names(e)
     lint_hook_is_last(e)
+    rec = recurring_temp_people(e.dir, e.bible)
+    for n in e.extras:
+        if n in rec:
+            e.warn("集头", "extras " + recurring_hint(n, rec[n]))
     lint_literal(e)
     shouts = {}
     for s in e.shots:
