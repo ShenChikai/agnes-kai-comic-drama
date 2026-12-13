@@ -299,7 +299,7 @@ function renderTab() {
           : `<span class="muted">可以上传一张自己试好的正面图，出卡时以它为准</span><span class="grow"></span>
             <button class="btn-secondary" style="padding:3px 10px" onclick="pickRef('${x.id}')">📎 参考图</button>`}</div>
         <div class="row ref-row">
-          ${x.voice_ref ? `<span>🎙 参考音 ${x.voice_ref.duration}s</span>
+          ${x.voice_ref ? `<span>🎙 参考音 ${x.voice_ref.duration}s${x.voice_ref.auto ? `<span class="muted" title="这个角色第一次单独说话的镜头出完视频后自动截的；不满意就删掉或重截"> · 自动截自 ${esc(x.voice_ref.auto)}</span>` : ''}</span>
             <button class="btn-secondary" style="padding:3px 10px" onclick="playVoice('${x.voice_ref.url}', this)">▶ 试听</button>
             <span class="grow"></span>
             <button class="btn-secondary" style="padding:3px 10px" onclick="openClip('${x.id}')">✂️ 从镜头截取</button>
@@ -484,7 +484,7 @@ async function loadExtras() {
     box.className = '';
     box.innerHTML = j.episodes.length ? j.episodes.map(e => `<div style="margin-bottom:12px"><b>第 ${e.ep} 集 ${esc(e.title || '')}</b>
       ${e.extras.map(x => `<div class="card cc" style="margin-top:6px"><div class="row"><b>${esc(x.id)} ${esc(x.name)}</b><span class="chip">群演</span></div>
-        <div class="row ref-row">${x.voice_ref ? `<span>🎙 参考音 ${x.voice_ref.duration}s</span>
+        <div class="row ref-row">${x.voice_ref ? `<span>🎙 参考音 ${x.voice_ref.duration}s${x.voice_ref.auto ? `<span class="muted" title="这个角色第一次单独说话的镜头出完视频后自动截的；不满意就删掉或重截"> · 自动截自 ${esc(x.voice_ref.auto)}</span>` : ''}</span>
           <button class="btn-secondary" style="padding:3px 10px" onclick="playVoice('${x.voice_ref.url}', this)">▶ 试听</button><span class="grow"></span>
           <button class="btn-secondary" style="padding:3px 10px" onclick="openClip('${x.id}', ${e.ep})">✂️ 从镜头截取</button>
           <button class="btn-secondary" style="padding:3px 10px" onclick="pickVoice('${x.id}', ${e.ep})">换</button>

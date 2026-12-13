@@ -57,6 +57,7 @@ def main(pid: str | None = None) -> int:
                     ignore=shutil.ignore_patterns("*_old*", "_grid", "_derive", "*.raw.mp4", "_takes", "videos_old*"))
     server.OUTPUT_BASE = tmp
     S.WORKSPACE_OUTPUT = tmp
+    server.generator.AUTO_VOICE_REF = False  # 剧目录不在临时副本里：别把假视频的声音存成真剧的参考音
     meta = json.loads((dst / "meta.json").read_text(encoding="utf-8"))
     meta.update(auto_refine=False, grid_autopick=False)  # 临时副本里关掉自动清晰化和宫格打分（它们要调对话模型）
     (dst / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")

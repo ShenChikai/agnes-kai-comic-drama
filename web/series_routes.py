@@ -212,7 +212,8 @@ def register(app, ctx: dict):
             chars.append({"id": c["id"], "name": c["name"], "tier": c["tier_raw"], "aliases": c["aliases"][1:],
                           "visual": c["visual"], "voice": c["voice"],
                           "ref": file_url(name, ref, d) if ref else None,
-                          "voice_ref": {"url": file_url(name, vr, d), "duration": round(audio_seconds(vr), 1)} if vr else None})
+                          "voice_ref": {"url": file_url(name, vr, d), "duration": round(audio_seconds(vr), 1),
+                                        "auto": voice_auto(vr)} if vr else None})
         items = [{"id": i["id"], "name": i["name"], "form": i["form"], "mark": i["mark"]}
                  for i in bible.items.values()]
         scenes = [{"id": sid, "name": n, "form": bible.scenes[n], "mark": ""} for n, sid in bible.scene_ids.items()]
@@ -736,6 +737,15 @@ def register(app, ctx: dict):
         p = d / "characters" / "voices" / f"{cid}.mp3"
         return p if p.exists() else None
 
+    def voice_auto(vr: pathlib.Path) -> str | None:
+        """参考音是出片后自动截的：返回「第1集 S03」这样的来源，手动上传 / 截取的返回 None。"""
+        import run as R
+        src = R.voice_auto_source(vr)
+        if not src:
+            return None
+        m = re.search(r"_ep(\d+)", src.get("project") or "")
+        return f"{'第' + str(int(m.group(1))) + '集 ' if m else ''}{src.get('sid') or ''}".strip()
+
     def audio_seconds(p: pathlib.Path) -> float:
         import subprocess
         r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(p)],
@@ -864,7 +874,7 @@ def register(app, ctx: dict):
                 vr = vr if vr.exists() else None
                 xs.append({"id": c["id"], "name": c.get("name"), "voice": c.get("voice", ""),
                            "voice_ref": {"url": f"/api/project-files/{p.name}/characters/voices/{vr.name}?v={int(vr.stat().st_mtime)}",
-                                         "duration": round(audio_seconds(vr), 1)} if vr else None})
+                                         "duration": round(audio_seconds(vr), 1), "auto": voice_auto(vr)} if vr else None})
             if xs:
                 out.append({"ep": e["ep"], "title": e["title"], "extras": xs})
         return jsonify({"episodes": out})
