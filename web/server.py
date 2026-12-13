@@ -1340,7 +1340,35 @@ def api_stale(project_id: str):
     meta_path = p / "meta.json"
     meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
     style_info = generator.STYLE_PRESETS.get(project_style(p, meta), generator.STYLE_PRESETS["三渲二国风"])
-    return jsonify(generator.stale_report(p, load_script(p) or {}, style_info))
+    script = load_script(p) or {}
+    out = generator.stale_report(p, script, style_info)
+    out["refs"] = storyboard_ref_issues(p, script, style_info)
+    return jsonify(out)
+
+
+def storyboard_ref_issues(p: pathlib.Path, script: dict, style_info: dict) -> dict:
+    """每镜出分镜时参考图的问题（按现在的设置算，没出图的镜头也算，出图前就能看到）：
+    {镜号: {"dropped": [超出出图模型上限、挂不上的参考图名], "missing": [缺角色卡的角色名], "limit": 上限, "model": 出图模型名}}。
+    用户 2026-12-14：Agnes 出图只能挂 4 张，挂不全时要在镜头格子里提醒。"""
+    import continuity
+    names = {c.get("id"): c.get("name") or c.get("id") for c in script.get("characters", [])}
+    try:
+        names.update({k: v.get("name") or k for k, v in json.loads((p / "items" / "manifest.json").read_text(encoding="utf-8")).items()})
+    except Exception:
+        pass
+    role_names = {"场景": "场景卡", "上一镜": "上一镜画面", "构图": "构图格子", "道具": "道具卡"}
+    out = {}
+    for scene in script.get("scenes", []):
+        try:
+            req = continuity.storyboard_request(p, scene, style_info, script)
+        except Exception:
+            continue
+        if req.get("dropped") or req.get("missing"):
+            ic = compilers.image_get(req["image_model"])
+            out[scene["id"]] = {"dropped": [names.get(d) or role_names.get(d) or d for d in req.get("dropped") or []],
+                                "missing": [names.get(m) or m for m in req.get("missing") or []],
+                                "limit": ic.max_refs, "model": ic.label}
+    return out
 
 
 def start_video_scene_job(project_id: str, p: pathlib.Path, script: dict, scene: dict, frame_info: dict,
