@@ -865,10 +865,12 @@ def collect_storyboard_refs(scene: dict, char_manifest: dict, item_manifest: dic
             dropped.append(cid)
     # 场景卡：固定场景（家、店）的空镜设定图，让布局、陈设和灯每镜一样
     sid = scene.get("scene_ref")
-    if sid and len(char_refs) < limit:
+    if sid:
         imgs = [i for i in ((scene_manifest or {}).get(sid) or {}).get("images", []) if pathlib.Path(i).exists()]
-        if imgs:
+        if imgs and len(char_refs) < limit:
             char_refs.append(imgs[0])
+        elif imgs:
+            dropped.append("场景")  # 角色已占满名额：以前悄悄不挂，现在也报出来
     item_refs = []
     # ref_items：系列剧转换器算好的「要挂卡的道具」（去掉了角色定妆里自带的随身物）；旧剧本没有就用 items
     for iid in (scene["ref_items"] if "ref_items" in scene else scene.get("items")) or []:

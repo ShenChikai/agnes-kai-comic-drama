@@ -1668,6 +1668,9 @@ async function loadStale() {
     if (soft[s.id]) tags.push(`<span style="color:#8b949e">🔗 ${esc(soft[s.id])}</span>`);
     if (locked.has(s.id)) tags.push(`<span style="color:#8b949e">🔒 已锁定</span>`);
     if (vid[s.id]) tags.push(`⚠️ 视频已过期：${esc(vid[s.id])}`);
+    const rf = (st.refs || {})[s.id];  // 参考图挂不全：出图模型有张数上限（Agnes 4 张），按 角色 > 上一镜 > 构图格子 > 场景卡 > 道具卡 取
+    if (rf && rf.missing.length) tags.push(`<span style="color:#e5534b">❌ 缺角色卡：${esc(rf.missing.join('、'))}（出不了图）</span>`);
+    if (rf && rf.dropped.length) tags.push(`<span style="color:#d29922" title="出图模型最多挂 ${rf.limit} 张参考图，按 角色 > 上一镜 > 构图格子 > 场景卡 > 道具卡 的顺序取，后面的放不下。可以减少这一镜的出场角色或道具，或者换参考图上限更高的出图模型">📎 参考图超过 ${rf.limit} 张（${esc(rf.model)}），没挂上：${esc(rf.dropped.join('、'))}</span>`);
     el.innerHTML = tags.join('　');
   });
   const nSb = Object.keys(sb).length, nVid = Object.keys(vid).length;

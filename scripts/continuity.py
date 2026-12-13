@@ -313,6 +313,8 @@ def _storyboard_request_inner(p, scene, style_info, script, char_manifest) -> di
         ranked.append((scene_img, "场景"))
     ranked += [(r, "道具") for r in items]
     keep = ranked[:ic.max_refs]
+    if prev:  # 挂了上一镜就本来不挂场景卡（上一镜已经画了这个场景），不算没挂上
+        dropped = [d for d in dropped if d != "场景"]
     dropped = dropped + [role for _, role in ranked[ic.max_refs:]]
     roles = [role for _, role in keep]
     send = [r for r, _ in keep]
