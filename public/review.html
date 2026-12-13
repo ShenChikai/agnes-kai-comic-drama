@@ -222,7 +222,9 @@ async function home() {
   $('rail').hidden = true; $('shotnav').hidden = true; $('back').style.visibility = 'hidden';
   $('ttl').textContent = '🎬 审片'; document.title = '审片 · AgnesKai 漫剧';
   const m = $('main'); m.className = 'home';
-  if (!LIST) { m.innerHTML = '<div class="empty">加载中…</div>'; try { LIST = await api('/api/review/projects'); } catch (e) { m.innerHTML = `<div class="empty">❌ ${esc(e.message)}</div>`; return; } }
+  // 每次回首页都重新取：页面开着时新转换的集、新放出去的剧也能看到（只取列表，很轻）
+  if (!LIST) m.innerHTML = '<div class="empty">加载中…</div>';
+  try { LIST = await api('/api/review/projects'); } catch (e) { if (!LIST) { m.innerHTML = `<div class="empty">❌ ${esc(e.message)}</div>`; return; } }
   const ep = e => `<a class="ep" href="#/${encodeURIComponent(e.pid)}/script/"><b>${e.episode ? '第 ' + e.episode + ' 集' : esc(e.pid)}</b>
     <span>${esc(String(e.title).replace(/^[^·]*·第\d+集·?/, '') || e.title)}${e.shots ? ' · ' + e.shots + ' 镜' : ''}</span></a>`;
   const docLink = g => g.has_docs ? `<a class="ep doc" href="#/${encodeURIComponent('~' + g.series)}/docs/"><b>📚 设定</b><span>${g.episodes.length ? '圣经 · 大纲 · 梗概' : '还没出分集，先看圣经和大纲'}</span></a>` : '';
