@@ -855,7 +855,9 @@ def collect_storyboard_refs(scene: dict, char_manifest: dict, item_manifest: dic
     """
     limit = max_refs or MAX_STORYBOARD_REFS
     char_refs, missing, dropped = [], [], []
-    for cid in scene.get("characters", []):
+    # ref_chars：系列剧转换器算好的「要挂角色卡的人」= 露脸的人（faces）；背对、远处、看不清脸的人只靠文字（2026-12-14 用户定：
+    # 某剧一个四人镜头都不露脸，挂了四张三视图，场景卡被挤掉，还多画出一个站着的主角）。旧剧本没有就用 characters
+    for cid in (scene["ref_chars"] if "ref_chars" in scene else scene.get("characters", [])):
         img = pick_storyboard_ref((char_manifest.get(cid) or {}).get("images", []))
         if not img:
             missing.append(cid)
