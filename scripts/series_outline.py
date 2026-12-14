@@ -3,11 +3,11 @@
 用户 2026-12-04：改了圣经就要重新生成全剧大纲；同日改主意，不再用 PDF，只看 md。
 
 用法：
-    .venv/Scripts/python.exe scripts/series_outline.py "output/破禁修仙"                 # 只重新生成 全剧大纲.md
-    .venv/Scripts/python.exe scripts/series_outline.py "output/破禁修仙" --pdf           # 另外把所有文档打成 PDF
-    .venv/Scripts/python.exe scripts/series_outline.py "output/破禁修仙" --pdf 圣经 卷一  # 只打文件名里带这些字的
+    .venv/Scripts/python.exe scripts/series_outline.py "output/<剧名>"                 # 只重新生成 全剧大纲.md
+    .venv/Scripts/python.exe scripts/series_outline.py "output/<剧名>" --pdf           # 另外把所有文档打成 PDF
+    .venv/Scripts/python.exe scripts/series_outline.py "output/<剧名>" --pdf 圣经 卷一  # 只打文件名里带这些字的
 
-- 全剧大纲：从圣经里标题含「全剧总纲」「分卷表」的两节（必需）和剧特有的几节（OUTLINE_SECTIONS，如「破禁之路」「守史铁律」）摘出来，写成《剧名》全剧大纲.md。
+- 全剧大纲：从圣经里标题含「全剧总纲」「分卷表」的两节（必需）和剧特有的几节（OUTLINE_SECTIONS）摘出来，写成《剧名》全剧大纲.md。
   它只是摘录，以圣经为准：要改大纲，改圣经，再跑一遍这个脚本；不要直接改大纲 md（下次会被覆盖）。
 - PDF（可选）：圣经、全剧大纲、所有「…分集梗概…」.md → 同名 .pdf，用本机 Chrome 无头打印；markdown 库见 requirements.txt。
 """
@@ -69,8 +69,8 @@ def md_to_html(text: str) -> str:
 # 大纲摘哪几节：按标题里的关键词找（编号随便），(关键词, 大纲里的标题, 是否必需)
 OUTLINE_SECTIONS = [
     ("全剧总纲", "全剧总纲", True),
-    ("破禁之路", "破禁之路", False),   # 《破禁修仙》2.2a
-    ("守史铁律", "守史铁律", False),   # 《山河密档》2.2
+    ("破禁之路", "破禁之路", False),   # 修仙剧圣经 2.2a
+    ("守史铁律", "守史铁律", False),   # 谍战剧圣经 2.2
     ("分卷表", "分卷表", True),
 ]
 CN_NUM = "一二三四五六七八九十"
@@ -128,7 +128,7 @@ def main() -> None:
     if not bibles:
         raise SystemExit(f"{d} 下没有「…设定圣经.md」")
     bible = bibles[0]
-    show = bible.stem.replace("设定圣经", "")  # 「《破禁修仙》」
+    show = bible.stem.replace("设定圣经", "")  # 「《剧名》」
     btext = bible.read_text(encoding="utf-8")
     outline = outline_md(btext, show)
     outline_path = d / f"{show}全剧大纲.md"
