@@ -1748,6 +1748,152 @@ def _copy_cards(src_dir: pathlib.Path, dst_dir: pathlib.Path, ids: list[str], fi
     return out, missing
 
 
+def carry_web_settings(s: dict, o: dict | None) -> None:
+    """重新转换时保留网页上给这一镜单独选的设置（镜头稿里没有，只存在 script.json）。"""
+    if not o:
+        return
+    if o.get("video_mode"):  # 项目页手动选的视频模式（首尾帧 / reference）
+        s["video_mode"] = o["video_mode"]
+    if o.get("video_model_web") and o.get("video_model"):  # 网页给这一镜选的视频模型（第二轮任务 2）
+        s["video_model"], s["video_model_web"] = o["video_model"], True
+    if o.get("image_model_web") and o.get("image_model"):  # 网页给这一镜选的出图模型（第四轮任务 1）
+        s["image_model"], s["image_model_web"] = o["image_model"], True
+
+
+WEB_ONLY_KEYS = ("video_mode", "video_model", "video_model_web", "image_model", "image_model_web")
+
+
+def _bare(s: dict) -> dict:
+    return {k: v for k, v in s.items() if k not in WEB_ONLY_KEYS}
+
+
+def patch_shot(e: Episode, sid: str) -> dict:
+    """制作页改了镜头稿里的一镜（用户 2026-12-14）：script.json 只换这一镜，别的镜、网页设置都不动。
+    这一镜改出了新角色、新道具、新场景卡（项目里要多拷卡片），或镜头增减了，就退回整集转换。
+    返回 {mode: shot|full, project, others_stale: [别的镜也和最新稿子/圣经对不上的镜号], redo: storyboard|video|none}。"""
+    new = build_script(e)
+    p = project_dir(e)
+    sp = p / "script.json"
+    if not sp.exists():
+        convert(e)
+        return {"mode": "full", "project": p.name, "others_stale": [], "redo": "storyboard"}
+    old = json.loads(sp.read_text(encoding="utf-8"))
+    old_by = {s["id"]: s for s in old.get("scenes", [])}
+    new_by = {s["id"]: s for s in new["scenes"]}
+    o, s = old_by.get(sid), new_by.get(sid)
+    ids = lambda sc: {c["id"] for c in sc["characters"]}
+    cards = lambda sc: ({i for x in sc["scenes"] for i in x.get("items", [])},
+                        {x["scene_ref"] for x in sc["scenes"] if x.get("scene_ref")})
+    if not o or not s or list(old_by) != list(new_by) or ids(old) != ids(new) or cards(old) != cards(new):
+        convert(e)
+        return {"mode": "full", "project": p.name, "others_stale": [], "redo": "storyboard"}
+    carry_web_settings(s, o)
+    redo = "none"
+    if any(o.get(k) != s.get(k) for k in ("keyframe", "items", "expression", "characters", "sb_visual", "camera",
+                                          "location", "time", "mood", "blocking", "scene_ref")):
+        redo = "storyboard"
+    elif _bare(o) != _bare(s):
+        redo = "video"
+    others = [x for x in new_by if x != sid and _bare(old_by[x]) != _bare(new_by[x])]
+    bak = p / f"script.{time.strftime('%Y%m%d_%H%M%S')}.json"
+    shutil.copy2(sp, bak)
+    old["scenes"] = [s if x["id"] == sid else x for x in old["scenes"]]
+    if not others:  # 整集都和最新稿子一致：角色表、集信息一起换成新的，记下依赖（系列页就不再报「要重新转换」）
+        old["characters"] = new["characters"]
+    sp.write_text(json.dumps(old, ensure_ascii=False, indent=2), encoding="utf-8")
+    if not others:
+        import deps
+        deps.save_episode_deps(p, e, old)
+    return {"mode": "shot", "project": p.name, "others_stale": others, "redo": redo}
+
+
+# ---- 镜头稿按镜读写（制作页 ✏️ 编辑一镜，用户 2026-12-14） ----
+
+def _shot_segments(text: str, sid: str) -> tuple[list[str], int, int, list[list]]:
+    """把某一镜的文字切成段：[字段名或 None, [原始行]]。返回 (全文行, 镜头起始行, 结束行, 段)。"""
+    ls = canonicalize(text).split("\n")
+    start = next((i for i, l in enumerate(ls) if re.fullmatch(rf"###\s+{re.escape(sid)}\s*", l.strip())), None)
+    if start is None:
+        raise KeyError(f"镜头稿里找不到 {sid}")
+    end = next((i for i in range(start + 1, len(ls)) if ls[i].strip().startswith("#")), len(ls))
+    segs: list[list] = []
+    cur = None
+    for l in ls[start + 1:end]:
+        s = l.strip()
+        m = KEY_RE.match(s)
+        if m and m.group(1) in SHOT_KEYS:
+            cur = [m.group(1), [l]]
+            segs.append(cur)
+            continue
+        if cur and cur[0] is not None:
+            if cur[0] in LIST_KEYS and (s.startswith("- ") or not s):
+                cur[1].append(l)
+                continue
+            if s and not s.startswith(">") and cur[0] not in LIST_KEYS:  # 续行
+                cur[1].append(l)
+                continue
+        cur = [None, [l]]
+        segs.append(cur)
+    return ls, start, end, segs
+
+
+def shot_source(text: str, sid: str) -> dict:
+    """某一镜在镜头稿里的字段 {字段: 文字}，按稿里的顺序；lines 等列表字段是「- 」开头的多行文字。"""
+    _, _, _, segs = _shot_segments(text, sid)
+    out = {}
+    for key, rows in segs:
+        if key is None:
+            continue
+        first = KEY_RE.match(rows[0].strip()).group(2).strip()
+        if key in LIST_KEYS:
+            out[key] = "\n".join(r.strip() for r in rows[1:] if r.strip().startswith("- "))
+        else:
+            out[key] = first + "".join(r.strip() for r in rows[1:])
+    return out
+
+
+def set_shot_source(text: str, sid: str, fields: dict) -> str:
+    """把 fields 写回这一镜：有的字段原地替换，没有的新加（expression 放 keyframe 前面，其余放最后），写空 = 删掉这个字段。
+    别的镜、集头、注释行一字不动。"""
+    ls, start, end, segs = _shot_segments(text, sid)
+    bad = [k for k in fields if k not in SHOT_KEYS]
+    if bad:
+        raise ValueError(f"镜头里没有这些字段：{', '.join(bad)}")
+
+    def rows_for(key, val, old_rows=()):
+        val = (val or "").strip()
+        if not val:
+            return []
+        if key in LIST_KEYS:
+            items = [x.strip() for x in val.splitlines() if x.strip()]
+            items = ["- " + (x[2:].strip() if x.startswith("- ") else x.lstrip("-").strip()) for x in items]
+            tail = []  # 原来列表后面的空行留着，镜头之间的间隔不变
+            for r in reversed(old_rows):
+                if r.strip():
+                    break
+                tail.append(r)
+            return [f"{key}:"] + items + tail
+        return [f"{key}: " + "".join(x.strip() for x in val.splitlines())]
+
+    have = {k for k, _ in segs if k}
+    for seg in segs:
+        if seg[0] in fields:
+            seg[1] = rows_for(seg[0], fields[seg[0]], seg[1])
+    for key, val in fields.items():
+        if key in have or not (val or "").strip():
+            continue
+        new = [key, rows_for(key, val)]
+        at = next((i for i, (k, _) in enumerate(segs) if k == "keyframe"), None) if key == "expression" else None
+        if at is None:
+            at = max((i for i, (k, _) in enumerate(segs) if k), default=-1) + 1
+            prev = segs[at - 1][1] if at > 0 else []
+            while prev and not prev[-1].strip():  # 接在上一个字段（常是 lines 列表）后面，空行挪到新字段之后
+                new[1].append(prev.pop())
+        segs.insert(at, new)
+    body = [r for _, rows in segs for r in rows]
+    return "\n".join(ls[:start + 1] + body + ls[end:])
+
+
 def convert(e: Episode) -> pathlib.Path:
     script = build_script(e)
     p = project_dir(e)
@@ -1777,12 +1923,7 @@ def convert(e: Episode) -> pathlib.Path:
         re_sb, re_vid = [], []
         for s in script["scenes"]:
             o = old_by.get(s["id"])
-            if o and o.get("video_mode"):  # 项目页手动选的视频模式（首尾帧 / reference）重新转换时保留
-                s["video_mode"] = o["video_mode"]
-            if o and o.get("video_model_web") and o.get("video_model"):  # 网页给这一镜选的视频模型也保留（第二轮任务 2）
-                s["video_model"], s["video_model_web"] = o["video_model"], True
-            if o and o.get("image_model_web") and o.get("image_model"):  # 网页给这一镜选的出图模型也保留（第四轮任务 1）
-                s["image_model"], s["image_model_web"] = o["image_model"], True
+            carry_web_settings(s, o)
             chars_changed = any(old_chars.get(c, {}).get("visual") != next(
                 x["visual"] for x in script["characters"] if x["id"] == c) for c in s["characters"])
             if not o or o.get("keyframe") != s["keyframe"] or o.get("items") != s["items"] \

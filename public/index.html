@@ -877,6 +877,28 @@ header p { color: var(--text-secondary); margin-top: 4px; font-size: 13px; }
   </div>
 </div>
 
+<!-- 改一镜（剧集项目）：直接改镜头稿里这一镜，右边实时看分镜提示词 -->
+<div class="modal-overlay" id="modal-shotsrc">
+  <div class="modal" style="max-width:1200px; width:95vw">
+    <h2 id="ss-title">✏️ 改镜头稿</h2>
+    <div id="ss-file" style="font-size:12px; color:var(--text-muted); margin-bottom:10px"></div>
+    <div style="display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:16px">
+      <div id="ss-fields" style="max-height:66vh; overflow:auto; padding-right:6px"></div>
+      <div style="display:flex; flex-direction:column; min-width:0">
+        <div style="font-size:13px; color:var(--text-secondary); margin-bottom:6px">分镜提示词（按左边改后的稿子实时拼，不出图）<span id="ss-busy"></span></div>
+        <div id="ss-errors" style="font-size:13px; color:#e5534b; margin-bottom:6px"></div>
+        <div id="ss-warns" style="font-size:12px; color:#d29922; margin-bottom:6px"></div>
+        <pre id="ss-prompt" style="flex:1; white-space:pre-wrap; word-break:break-all; max-height:60vh; overflow:auto; font-size:13px; line-height:1.6; background:var(--bg-secondary, #111); padding:12px; border-radius:6px; margin:0"></pre>
+      </div>
+    </div>
+    <div style="display:flex; gap:8px; margin-top:12px; align-items:center">
+      <button class="btn-primary" id="ss-save" onclick="saveShotSource()">💾 保存到镜头稿</button>
+      <button class="btn-secondary" onclick="closeModal('modal-shotsrc')">取消</button>
+      <span style="font-size:12px; color:var(--text-muted)">保存后旧稿备份在 episodes/_history/；script.json 只换这一镜，网页上选的视频模式、模型都保留</span>
+    </div>
+  </div>
+</div>
+
 <!-- Edit Scene Modal -->
 <div class="modal-overlay" id="modal-editscene">
   <div class="modal" style="max-width:600px">
@@ -2284,9 +2306,92 @@ async function renderFinal() {
   } catch (e) { alert(e.message); }
 }
 
-function editSceneBySid(sid) {
+async function editSceneBySid(sid) {
+  // 剧集转换来的项目：改镜头稿（源头）里的这一镜；别的项目还是改 script.json
+  let d = null;
+  try { d = await api(`/api/projects/${currentProject}/scenes/${sid}/source`); } catch (e) { d = null; }
+  if (d && d.fields) return openShotSource(sid, d);
   const i = (script.scenes || []).findIndex(s => s.id === sid);
   if (i >= 0) editScene(i);
+}
+
+// ---- 改镜头稿里的一镜（用户 2026-12-14）：字段分「影响分镜图」「只影响视频和剪辑」两组，右边实时拼分镜提示词 ----
+const SS_LABELS = {
+  keyframe: ['起始画面', '分镜图就画这个（视频第一帧）'], expression: ['表情', '看得见的肌肉动作，放在提示词最前面'],
+  characters: ['出场角色', '逗号分隔，写圣经名字'], items: ['道具', '逗号分隔'], camera: ['机位'], location: ['地点'],
+  time: ['时间'], visual: ['光线', '本镜的光，分镜和视频都用'], mood: ['氛围'],
+  motion: ['动作（视频）', '按秒写的动作节拍'], lines: ['台词', '每行一句：- 类型 | 角色 | 语气 | 台词'],
+  seconds: ['秒数'], faces: ['露脸', '逗号分隔'], silence: ['无人声段'], link: ['衔接上一镜', '类型 | 说明'],
+  caption: ['镜头字幕'], intro: ['人物出场字幕', '名字@右；名字@左'], model: ['视频模型'],
+};
+const SS_SB = ['keyframe', 'expression', 'characters', 'items', 'camera', 'location', 'time', 'visual', 'mood'];
+const SS_BIG = ['keyframe', 'motion', 'lines', 'expression', 'visual'];
+let SS = null;
+function openShotSource(sid, d) {
+  SS = { sid, orig: Object.fromEntries(d.fields), timer: null, seq: 0 };
+  document.getElementById('ss-title').textContent = `✏️ 改镜头稿 · ${sid}`;
+  document.getElementById('ss-file').textContent = `改的是 ${d.file} 里的 ${sid}`;
+  const keys = d.fields.map(f => f[0]);
+  if (!keys.includes('expression')) keys.splice(Math.max(0, keys.indexOf('keyframe')), 0, 'expression');  // 没写表情也给一栏
+  const field = k => {
+    const [name, tip] = SS_LABELS[k] || [k];
+    const v = esc(SS.orig[k] || '');
+    const rows = k === 'lines' ? Math.max(3, (SS.orig[k] || '').split('\n').length + 1)
+      : SS_BIG.includes(k) ? Math.min(10, Math.max(2, Math.ceil((SS.orig[k] || '').length / 38))) : 1;
+    return `<div class="form-group" style="margin-bottom:8px">
+      <label style="font-size:12px">${esc(name)} <code style="color:var(--text-muted)">${k}</code>${tip ? `<span style="color:var(--text-muted)"> · ${esc(tip)}</span>` : ''}</label>
+      ${rows === 1 ? `<input data-ss="${k}" value="${v}" style="width:100%; font-size:13px" oninput="shotSourceChanged()">`
+        : `<textarea data-ss="${k}" rows="${rows}" style="width:100%; font-size:13px; line-height:1.5; resize:vertical; min-height:0" oninput="shotSourceChanged()">${v}</textarea>`}</div>`;
+  };
+  const group = (title, ks) => ks.length ? `<div style="font-weight:600; font-size:13px; margin:6px 0 8px">${title}</div>${ks.map(field).join('')}` : '';
+  document.getElementById('ss-fields').innerHTML =
+    group('🖼️ 影响分镜图（也会进视频）', keys.filter(k => SS_SB.includes(k))) +
+    group('🎬 只影响视频和剪辑', keys.filter(k => !SS_SB.includes(k)));
+  document.getElementById('ss-save').disabled = false;
+  openModal('modal-shotsrc');
+  previewShotSource();
+}
+function shotSourceFields() {
+  const out = {};
+  document.querySelectorAll('#ss-fields [data-ss]').forEach(el => {
+    const k = el.dataset.ss;
+    if (el.value !== (SS.orig[k] || '')) out[k] = el.value;  // 只发改过的字段
+  });
+  return out;
+}
+function shotSourceChanged() { clearTimeout(SS.timer); SS.timer = setTimeout(previewShotSource, 600); }
+async function previewShotSource() {
+  const seq = ++SS.seq;
+  document.getElementById('ss-busy').textContent = ' · 拼提示词中…';
+  let d;
+  try { d = await api(`/api/projects/${currentProject}/scenes/${SS.sid}/source/preview`, { method: 'POST', body: { fields: shotSourceFields() } }); }
+  catch (e) { d = { errors: [e.message] }; }
+  if (seq !== SS.seq) return;  // 有更新的一次预览在路上
+  document.getElementById('ss-busy').textContent = '';
+  document.getElementById('ss-errors').innerHTML = (d.errors || []).map(m => '❌ ' + esc(m)).join('<br>');
+  document.getElementById('ss-warns').innerHTML = (d.warnings || []).map(m => '⚠️ ' + esc(m)).join('<br>');
+  document.getElementById('ss-prompt').textContent = d.prompt || (d.errors && d.errors.length ? '（稿子有错误，拼不出提示词）' : '');
+}
+async function saveShotSource() {
+  const fields = shotSourceFields();
+  if (!Object.keys(fields).length) return closeModal('modal-shotsrc');
+  const btn = document.getElementById('ss-save');
+  btn.disabled = true;
+  try {
+    const r = await api(`/api/projects/${currentProject}/scenes/${SS.sid}/source`, { method: 'PUT', body: { fields } });
+    closeModal('modal-shotsrc');
+    const redo = { storyboard: '分镜图要重出（视频也要跟着重出）', video: '分镜不用动，视频要重出', none: '不用重出' }[r.redo] || '';
+    let msg = r.mode === 'full' ? `✅ ${SS.sid} 已保存；这次改动涉及新角色/道具/场景卡，整集重新转换了` : `✅ ${SS.sid} 已保存到镜头稿；${redo}`;
+    if (r.others_stale && r.others_stale.length)
+      msg += `\n\n另外：这一集还有 ${r.others_stale.length} 镜（${r.others_stale.join('、')}）和最新的镜头稿/圣经对不上，这次没动它们，需要时到剧集页整集转换。`;
+    if (r.warnings && r.warnings.length) msg += '\n\n检查提醒：\n' + r.warnings.map(w => '· ' + w).join('\n');
+    script = await api(`/api/projects/${currentProject}/script`);
+    refreshProduction();
+    alert(msg);
+  } catch (e) {
+    btn.disabled = false;
+    document.getElementById('ss-errors').innerHTML = '❌ ' + esc(e.message);
+  }
 }
 
 async function deleteSceneBySid(sid) {

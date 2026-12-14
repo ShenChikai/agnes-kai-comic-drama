@@ -3118,6 +3118,12 @@ import trace_routes  # noqa: E402
 trace_routes.register(app, {"validate_project": validate_project, "load_script": load_script, "project_style": project_style,
                             "voice_url": _voice_ref_url, "PUBLIC_DIR": PUBLIC_DIR})
 
+# 制作页 ✏️ 改一镜：写回系列剧镜头稿，script.json 只换这一镜（web/shot_source_routes.py）
+import shot_source_routes  # noqa: E402
+
+shot_source_routes.register(app, {"validate_project": validate_project, "load_char_manifest": load_char_manifest,
+                                  "project_style": project_style, "generator": generator})
+
 # 分镜的构图预览（宫格）、画面推演、锁定、顺推重出：接口在 web/storyboard_routes.py（任务阶段 4）
 import storyboard_routes  # noqa: E402
 
