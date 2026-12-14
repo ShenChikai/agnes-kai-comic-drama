@@ -219,8 +219,8 @@ API Key 优先级（从高到低）：
 | Step | 内容 | 模型 / 工具 |
 |------|------|-------------|
 | 1 | 📝 剧本生成 | agnes-3.0-flash |
-| 2 | 🎨 角色三视图卡 | agnes-image-2.1-flash |
-| 3 | 🖼️ 分镜关键帧 | agnes-image-2.1-flash |
+| 2 | 🎨 角色三视图卡 | agnes-image-2.5-flash |
+| 3 | 🖼️ 分镜关键帧 | agnes-image-2.5-flash |
 | 4 | 📹 图生视频 | agnes-video-2.5-flash（720P） |
 | 5 | 🎙️ 配音 / 原声 | 视频原声 或 edge-tts（本地） |
 | 6 | 🎚️ 音频混音 | FFmpeg（本地） |
@@ -248,7 +248,7 @@ API Key 优先级（从高到低）：
 | 用途 | 模型 | 说明 |
 |------|------|------|
 | 文本生成 | `agnes-3.0-flash` | 剧本、音效描述、AI 剪辑助手 |
-| 图像生成 | `agnes-image-2.1-flash` | 文生图 + 图生图（多图参考） |
+| 图像生成 | `agnes-image-2.5-flash`（默认，可切回 `agnes-image-2.1-flash`） | 文生图 + 图生图（多图参考） |
 | 视频生成 | `agnes-video-2.5-flash` | 首帧图生视频，异步任务，仅 720P |
 
 Base URL: `https://apihub.agnes-ai.com/v1`

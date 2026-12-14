@@ -249,14 +249,14 @@ async function renderSeries() {
       <span class="chip ${c.ok ? 'ok' : 'err'}">${c.ok ? '圣经体检通过' : '圣经有错误'}</span>
       ${p.style ? `<span class="chip">${esc(p.style)}</span>` : ''}${p.aspect ? `<span class="chip">${p.aspect === 'landscape' ? '横屏' : '竖屏'}</span>` : ''}
       ${(p.os_only || []).length ? `<span class="chip">OS：${esc(p.os_only.join('、'))}</span>` : ''}
-      <span class="chip" title="系列的默认出图模型：写回圣经制作参数「出图模型」（改之前备份到 _history/）。角色卡、道具卡、场景卡马上按它出；各集项目的分镜图在重新转换后按它出，项目页上单独选过的不变">🖼️ <select id="series-imodel" style="font-size:12px;width:auto;padding:2px 4px" onchange="setSeriesImageModel(this.value)"><option>${esc(p.image_model || 'agnes-image')}</option></select></span>
+      <span class="chip" title="系列的默认出图模型：写回圣经制作参数「出图模型」（改之前备份到 _history/）。角色卡、道具卡、场景卡马上按它出；各集项目的分镜图在重新转换后按它出，项目页上单独选过的不变">🖼️ <select id="series-imodel" style="font-size:12px;width:auto;padding:2px 4px" onchange="setSeriesImageModel(this.value)"><option>${esc(p.image_model || 'agnes-image-25')}</option></select></span>
       <span class="chip" title="系列的默认视频模型：写回圣经制作参数「视频模型」（改之前备份到 _history/）。各集项目重新转换时更新；项目页上单独选过的不变。写稿规则和 lint 也按它取">🎞️ <select id="series-vmodel" style="font-size:12px;width:auto;padding:2px 4px" onchange="setSeriesModel(this.value)"><option>${esc(p.video_model || 'agnes')}</option></select></span></h1>
     <div class="tabs">
       ${[['bible', '📖 圣经体检'], ['cards', '🎨 角色与道具'], ['eps', isAnth() ? '🎬 短片' : '🎬 分集']].map(([k, t]) => `<button class="${TAB === k ? 'active' : ''}" onclick="setTab('${k}')">${t}</button>`).join('')}
     </div><div id="tab-body"></div>`;
   $('app').innerHTML = h;
   fillSeriesModel(p.video_model || 'agnes');
-  fillSeriesImageModel(p.image_model || 'agnes-image');
+  fillSeriesImageModel(p.image_model || 'agnes-image-25');
   renderTab();
   if (TAB === 'eps') resumeBatch();
 }
