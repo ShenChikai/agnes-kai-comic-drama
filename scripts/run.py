@@ -1014,6 +1014,24 @@ def image_switch_reason(project_dir: pathlib.Path, scene: dict, info: dict) -> s
     return f"出图模型已切换：现有分镜图是 {registry.image_label(used)} 出的，现在选的是 {registry.image_label(now)}"
 
 
+def voice_refs_except_own(project_dir: pathlib.Path, sid: str, voice_refs: dict) -> dict:
+    """去掉从这一镜「当前采用的版本」自动截出来的参考音（这一镜是那个角色的探路镜）。
+    探路镜出片时角色还没有参考音，出完才从它身上截；拿现在的参考音去比会报「新挂了参考音」，
+    但它的声音就是参考音本身，不算过期（用户 2026-12-14）。"""
+    import takes as T
+    cur = None
+    out = {}
+    for cid, f in voice_refs.items():
+        src = voice_auto_source(pathlib.Path(f))
+        if src and src.get("project") == pathlib.Path(project_dir).name and src.get("sid") == sid:
+            if cur is None:
+                cur = T.current_take(project_dir, sid) or ""
+            if src.get("take") and src["take"] == cur:
+                continue
+        out[cid] = f
+    return out
+
+
 def stale_report(project_dir: pathlib.Path, script: dict, style_info: dict) -> dict:
     """哪些已出的分镜/视频和现在会发出去的对不上（上游改过），并说出是哪一项变了（任务阶段 7，scripts/deps.py）。
     返回 {"storyboard": {sid: 原因}, "video": {sid: 原因}, "soft": {"storyboard": {…}, "video": {…}}, "locked": [sid],
@@ -1079,7 +1097,8 @@ def stale_report(project_dir: pathlib.Path, script: dict, style_info: dict) -> d
             elif not rec:
                 out["video"][sid] = "出片时没记指纹（旧视频）"
             elif rec.get("parts"):
-                req, label = video_request(project_dir, scene, script, style_info, info, voice_refs, preview=True)
+                req, label = video_request(project_dir, scene, script, style_info, info,
+                                           voice_refs_except_own(project_dir, sid, voice_refs), preview=True)
                 hard, soft = deps.diff(rec["parts"], deps.video_parts(project_dir, scene, script, style_info, req, label),
                                        deps.VID_CONTENT)
                 if hard:
@@ -1087,7 +1106,8 @@ def stale_report(project_dir: pathlib.Path, script: dict, style_info: dict) -> d
                 elif soft:
                     out["soft"]["video"][sid] = "；".join(soft)
             else:
-                sig, prompt = video_sig(project_dir, scene, script, style_info, info, voice_refs)
+                sig, prompt = video_sig(project_dir, scene, script, style_info, info,
+                                        voice_refs_except_own(project_dir, sid, voice_refs))
                 if rec.get("sig") != sig:
                     out["video"][sid] = ("分镜图变了（重出或清晰化过）" if rec.get("prompt") == prompt else
                                          "视频提示词变了（旧记录没有分项指纹，说不出具体是哪一项）")
