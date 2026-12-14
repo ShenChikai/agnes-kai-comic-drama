@@ -140,6 +140,18 @@ class Bible:
                     self.scene_card_camera[name] = r["场景卡机位"].strip()
         # 场景卡 ID 按表格顺序 L01、L02……，所以固定场景表和道具表一样只能往后追加
         self.scene_ids = {n: f"L{i + 1:02d}" for i, n in enumerate(self.scenes)}
+        # 固定角色卡（2026-12-14）：圣经里写「固定角色卡（不从文字重新出卡）：C03、C07」的角色，卡片是人工定下来的
+        # （比如拿旧卡局部改了表情），出卡命令和网页都跳过，不按定妆文字重抽
+        m = re.search(r"固定角色卡[^：:\n]*[：:][ \t]*([A-Z0-9、，, ]+)", text)
+        self.fixed_cards = set(re.findall(r"[A-Z]\d+", m.group(1))) if m else set()
+        # 「场景反打卡」表（可选，2026-12-14）：同一场景朝反方向拍的那张卡，ID 是主卡 ID 加 R（L14R）。
+        # 镜头 camera 的朝向和主卡机位相反时挂它；没有反打卡就不挂场景卡（scene_card_for）
+        self.scene_reverse = {}
+        for r in _md_table(text, ["反打场景", "样子"]):
+            name = re.sub(r"[（(].*$", "", r["反打场景"].strip()).strip()
+            if name in self.scenes and r["样子"].strip():
+                self.scene_reverse[name] = {"id": self.scene_ids[name] + "R", "look": r["样子"].strip(),
+                                            "camera": r.get("场景卡机位", "").strip()}
         # 4.4 人物出场字幕：剪辑时在人物身旁叠竖排楷体（名字一列大字，年龄、身份、擅长小字）
         self.intros: dict[str, dict] = {}
         for r in _md_table(text, ["角色", "字幕名字"]):
@@ -1095,6 +1107,9 @@ _SPIN = re.compile(r"转了?一圈|旋身[^。；，]{0,4}一圈|转个圈|原�
 _FAKE_VOICE = re.compile(r"说话声|人声|嘴唇动|张了张嘴|喃喃|嘟囔|低语|自言自语")
 _ENTRY = re.compile(r"刚[^。；，]{0,10}?(飞进|射进|冲进|闯进|钻进|穿过|破窗)")
 _ONGOING = re.compile(r"一寸一寸|继续往下|继续下落|越落越低|越来越低|不停地往下")
+# 靠光线藏脸的写法（检查 12）和真正挡住脸的写法
+_LIGHT_HIDE = re.compile(r"剪影|背光|逆光|暗处|阴影里|阴影中|黑暗里|黑暗中|一片黑|只看得见轮廓|只看得到轮廓|只剩轮廓")
+_GEOM_HIDE = re.compile(r"背对|背影|出画|画框外|画外|切掉|切在|挡住|遮住|挡着|遮着|帘子后|门后|只拍到|只看得到帽顶|只看得见帽顶|帽顶和肩")
 _ONGOING_END = re.compile(r"没有(关上|落到|合上|关死)|落到[^。；，]{0,6}(高|处)|停在|为止|关上|落地|合拢|撑住|抵住|扛住|卡住")
 
 
@@ -1158,6 +1173,23 @@ def lint_literal(e: Episode) -> None:
         if off and s["faces"]:
             e.warn(w, f"{'、'.join(dict.fromkeys(off))}在画外说话，画面里却有人露脸：模型会让露脸的人替他对口型；"
                       "让画面里的人背对镜头、嘴不在画面里，或把说话的人拍进来（规则 11j）")
+        # 12. 靠光线藏脸（暗处、背光、剪影、帽檐下一片黑）：出图模型照样把脸画亮，没挂卡的脸就是它自己编的
+        #     （2026-12-14 用户定：不能相信模型的光线；只认背对、出画、画框切掉、被东西挡住、俯拍只见帽顶）
+        if [c for c in s["characters"] + s["extras"] if c not in s["faces"]]:
+            for clause in re.split(r"[；;。]", kf + "。" + mo):
+                if _LIGHT_HIDE.search(clause) and re.search(r"脸|剪影|轮廓|看不清|看不见|看不到", clause) and re.search(r"脸|人影|身影|男人|女人|他|她|人|剪影", clause) and not _GEOM_HIDE.search(clause):
+                    e.warn(w, f"靠光线藏脸（「{clause.strip()[:40]}」）：出图模型照样会把脸画亮，又没挂角色卡，脸是它编的。"
+                              "要么把这人写进 faces 挂卡，要么改成背对镜头、出画、画框切掉头、被门帘/东西挡住（规则 7d-2）")
+                    break
+        # 11. 多人同框，keyframe 里没用名字写出某人的位置（写成「一个年轻人」「瘦高个」）：转换时外观列表标不上位置，
+        #     模型把排在前面那人的衣服套到最显眼的人身上，画出两个他（2026-12-14 用户反馈：主角站着躺着各一个）
+        if n_people >= 2:
+            people = s["characters"] + s["extras"]
+            pos = shot_positions(kf, {c: e.speaker_name(c) for c in people})
+            lost = [e.speaker_name(c) for c in people if c not in pos]
+            if lost:
+                e.warn(w, f"多人同框，keyframe 里没用名字写出{'、'.join(lost)}在画面哪个位置（同一句里要有名字和「画面左边/中下方」这类位置词）："
+                          "外观列表标不上位置，模型会把衣服配错、画出两个同一个人；画面里看不清脸也照样写名字（规则 9）")
         # 7. 上一镜已经演完的进场，这一镜首帧又写「刚……进来」：同一个动作会演两次（第1集 S09→S10 子弹飞进来两次）
         m = _ENTRY.search(kf)
         if m and i > 0 and re.search(r"穿过|穿进|破窗|飞进|射进|冲进|闯进|钻进|撞碎|碎裂", shots[i - 1]["motion"]):
@@ -1356,7 +1388,7 @@ def lint(e: Episode) -> None:
         # 否则两条警告互相打架：加进去报超 4 张，拿掉又报没写进 items（第 4 集，2026-12-07）
         _cards = _card_ids(e.dir)
         _sc = e.bible.scene_for(s["location"])
-        _slots = sum(1 for c in s["characters"] if c in _cards) + len(s["items"]) + \
+        _slots = sum(1 for c in s["characters"] if c in _cards and c in s["faces"]) + len(s["items"]) + \
             (1 if _sc and e.bible.scene_ids.get(_sc[0]) in _cards else 0)
         for it in e.bible.items.values():
             if it["id"] not in s["items"] and not carried_in(e.bible, it, e.mark_ep, carried) \
@@ -1373,14 +1405,22 @@ def lint(e: Episode) -> None:
                     break
         # 参考图上限：有卡的角色 + 要挂卡的道具（定妆里自带的不挂）超过 4 张时，排在后面的挂不上
         cards = _card_ids(e.dir)
-        n_char = sum(1 for c in s["characters"] if c in cards)
+        # 只有露脸的人挂角色卡（与 build_script 的 ref_chars 一致，2026-12-14）
+        face_chars = [c for c in s["characters"] if c in cards and c in s["faces"]]
+        n_char = len(face_chars)
         ref_items = [i for i in s["items"] if i in cards and not carried_in(e.bible, e.bible.items[i], e.mark_ep, carried)]
         sc = e.bible.scene_for(s["location"])
         scene_card = [e.bible.scene_ids[sc[0]]] if sc and e.bible.scene_ids.get(sc[0]) in cards else []
+        # 挂场景卡的镜头要写绝对朝向：转换器拿它和场景卡机位比，反方向时不挂或换反打卡（scene_card_for，2026-12-14 用户定）
+        if scene_card and compass_of(s["camera"]) is None:
+            e.warn(w, f"挂场景卡（{sc[0]}）的镜头，camera 没写绝对朝向（往北、朝西南……）：转换器判断不了是不是反方向拍，"
+                      "会照挂场景卡，模型照搬卡的视角。按导演阐述的站位补一个方位")
+        if scene_card and compass_of(e.bible.scene_card_camera.get(sc[0], "")) is None:
+            e.warn(w, f"场景「{sc[0]}」的场景卡机位没写朝向，和镜头比不了方向：在圣经固定场景表「场景卡机位」里写上（往北平拍……）")
         if scene_card:  # 场景卡里本来就有的道具不再挂卡（与 build_script 一致）
             ref_items = [i for i in ref_items if not any(a in sc[1] for a in e.bible.items[i]["aliases"])]
         if n_char + len(scene_card) + len(ref_items) > 4:
-            lost = (s["characters"] + scene_card + ref_items)[4:]
+            lost = (face_chars + scene_card + ref_items)[4:]
             scene_names = {v: k for k, v in e.bible.scene_ids.items()}
             names = "、".join(e.bible.chars[x]["name"] if x in e.bible.chars else
                              (scene_names[x] + "的场景卡") if x in scene_names else e.bible.items[x]["name"] for x in lost)
@@ -1485,6 +1525,66 @@ def _episode_card(e: Episode, cid: str) -> bool:
     return (d / f"{cid}_sheet.png").exists() or (d / f"{cid}_full.png").exists()
 
 
+# 朝向（场景卡挂不挂用）：「往北拍」「朝西南」「对着南墙」里的方位，北=0°，顺时针
+_COMPASS = {"北": 0, "东北": 45, "东": 90, "东南": 135, "南": 180, "西南": 225, "西": 270, "西北": 315}
+
+
+def compass_of(text: str) -> int | None:
+    """镜头或场景卡机位文字里的拍摄朝向（度），没写返回 None。只认「往/朝/向/对着」后面紧跟的方位词。"""
+    m = re.search(r"(?:往|朝|向|对着)(东北|东南|西北|西南|东|南|西|北)", text or "")
+    return _COMPASS[m.group(1)] if m else None
+
+
+def _angle(a: int, b: int) -> int:
+    d = abs(a - b) % 360
+    return min(d, 360 - d)
+
+
+def scene_card_for(b, name: str, camera: str, card_ids: set) -> tuple[str | None, str]:
+    """这一镜挂哪张场景卡：(卡 ID 或 None, 原因)。2026-12-14 用户定：
+    场景卡机位和镜头 camera 都写了朝向、两者相差 135° 以上（拍的是反方向）时不挂主卡——模型会照搬卡的视角，
+    背景就画成了身后那面墙；有朝向对得上的反打卡（「场景反打卡」表）就换挂它。任何一边没写朝向照旧挂主卡。"""
+    main = b.scene_ids.get(name)
+    main = main if main in card_ids else None
+    shot = compass_of(camera)
+    card = compass_of(b.scene_card_camera.get(name, ""))
+    if shot is None or card is None or _angle(shot, card) < 135:
+        return main, ""
+    rev = b.scene_reverse.get(name)
+    rdir = compass_of(rev["camera"]) if rev else None
+    if rev and rev["id"] in card_ids and rdir is not None and _angle(shot, rdir) <= 45:
+        return rev["id"], "反打"
+    return None, "镜头朝向和场景卡相反，不挂场景卡"
+
+
+# 画面位置词（多人描述按位置分段用）：长的在前，「画面左下角」先于「画面左」
+_POS_WORDS = ["画面左下角", "画面右下角", "画面左上角", "画面右上角", "画面中间偏左", "画面中间偏右", "画面左半边", "画面右半边",
+              "画面左侧", "画面右侧", "画面左边", "画面右边", "画面正中", "画面中间", "画面中央", "画面上方", "画面下方",
+              "画面深处", "画面前景", "前景"]
+
+
+def shot_positions(kf: str, names: dict) -> dict:
+    """keyframe 里每个人在画面的什么位置。按句（；。）找位置词，归给同一句里离它最近的人名（每人取第一次）；
+    「朝/向/往画面左侧」说的是朝向不是位置，不算。找不到的人不出现在结果里。
+    给多人描述分段用（2026-12-14 用户定：每段开头写位置加帽子、衣服颜色）。"""
+    out = {}
+    pat = re.compile("|".join(map(re.escape, _POS_WORDS)))
+    for clause in re.split(r"[；;。]", kf):
+        hits = [(m.start(), c) for c, n in names.items() if n for m in re.finditer(re.escape(n), clause)]
+        if not hits:
+            continue
+        for m in pat.finditer(clause):
+            if clause[max(0, m.start() - 1):m.start()] in ("朝", "向", "往") or clause[max(0, m.start() - 2):m.start()] in ("看向", "看着", "盯着", "望向"):
+                continue
+            free = [(abs(i - m.start()), c) for i, c in hits if c not in out]
+            if not free:
+                break
+            c = min(free)[1]
+            w = m.group(0)
+            out[c] = w if w.startswith("画面") else "画面" + w
+    return out
+
+
 def build_script(e: Episode) -> dict:
     b = e.bible
     card_ids = _card_ids(e.dir)
@@ -1542,7 +1642,8 @@ def build_script(e: Episode) -> dict:
             kf = kf.rstrip("。") + "；画面中的道具——" + "；".join(missing) + "。"
         # 固定场景：把圣经里写死的样子补进第一帧（各集的家长一样），已经写过的不重复
         scene_text = f"{scene[0]}：{scene[1].rstrip('。')}" if scene else ""
-        shot_scene = b.short(scene[0]) if scene and b.scene_ids.get(scene[0]) in card_ids else ""
+        scene_ref, scene_why = scene_card_for(b, scene[0], s["camera"], card_ids) if scene else (None, "")
+        shot_scene = b.short(scene[0]) if scene_ref else ""
         if scene and scene[1][:12] not in kf:
             kf = kf.rstrip("。") + "；场景——" + (f"{scene[0]}：{shot_scene}" if shot_scene else scene_text) + "。"
         # 多人同框：逐一写死每个人的外观（规则 9）。只给参考图时，模型会把人和衣服配错
@@ -1550,14 +1651,22 @@ def build_script(e: Episode) -> dict:
         kf = kf.rstrip("。；; ") + "。"
         people = s["characters"] + s["extras"]
         vis_by = {c["id"]: c for c in chars}
-        if len(people) >= 2:
+        # 只给露脸的人（faces）挂角色卡；背对、远处、看不清脸的人只写文字（2026-12-14 用户定，见 run.collect_storyboard_refs）
+        ref_chars = [c for c in s["characters"] if c in card_ids and c in s["faces"]]
+        if len(people) >= 2 or any(c not in ref_chars for c in people):
             def look(c):
-                """有角色卡且圣经里写了短描述的用短描述（接上本集状态），否则用完整定妆。顺序同参考图（规则 9b）。"""
+                """有角色卡且圣经里写了短描述的用短描述（接上本集状态），否则用完整定妆。
+                短描述「长相；衣服」两段时把衣服提到前面：多人同框先靠帽子、衣服颜色分人（2026-12-14 用户定）。"""
                 short = b.short(vis_by[c]["name"]) if c in card_ids else ""
                 if not short:
                     return vis_by[c]["visual"].rstrip("。")
-                return short + ("；本集：" + "；".join(e.states[c]) if e.states.get(c) else "")
-            kf += "画面中每个人的外观——" + "；".join(f"{vis_by[c]['name']}：{look(c)}" for c in people) + "。"
+                face, _, clothes = short.partition("；")
+                text = f"{clothes}；{face}" if clothes else short
+                return text + ("；本集：" + "；".join(e.states[c]) if e.states.get(c) else "")
+            pos = shot_positions(kf, {c: vis_by[c]["name"] for c in people if c in vis_by})
+            segs = [(f"{pos[c]}：{vis_by[c]['name']}，" if c in pos else f"{vis_by[c]['name']}：") + look(c)
+                    for c in people if c in vis_by]
+            kf += "画面中每个人的外观（按画面位置）——" + "；".join(segs) + "。"
         # 定妆里写了牙齿的卡通角色：单独补一句放在最后，埋在大段外貌里时出图模型照样画一颗颗的牙
         # （某部单元剧 S03 第一帧咧嘴笑露出一颗颗刻出来的牙，视频照着往下画，2026-12-02）
         for c in people:
@@ -1573,12 +1682,10 @@ def build_script(e: Episode) -> dict:
         # 固定场景的样子里本来就有的道具（树洞窝里的狗食盆）已经画在场景卡里，再挂道具卡会画出两个
         if scene and (b.scene_ids.get(scene[0]) in card_ids):
             ref_items = [i for i in ref_items if not any(a in scene[1] for a in b.items[i]["aliases"])]
-        refs = [vis_by[c]["name"] + "的角色设定图" for c in s["characters"] if c in card_ids][:n_max]
+        refs = [vis_by[c]["name"] + "的角色设定图" for c in ref_chars][:n_max]
         # 固定场景有场景卡就挂上（排在角色后、道具前），家里的布局和灯每镜才一样
-        scene_ref = b.scene_ids.get(scene[0]) if scene else None
-        scene_ref = scene_ref if scene_ref in card_ids else None
         if scene_ref and len(refs) < n_max:
-            refs.append(scene[0] + "的场景图")
+            refs.append(scene[0] + ("的反打场景图" if scene_why == "反打" else "的场景图"))
         refs += [b.items[i]["name"] + "的道具图" for i in ref_items if i in card_ids][:n_max - len(refs)]
         if refs:
             kf += f"参考图依次是：{'、'.join(refs)}。"
@@ -1591,7 +1698,7 @@ def build_script(e: Episode) -> dict:
                  for l in s["lines"]]
         scenes.append({
             "id": s["id"], "location": s["location"], "time": s["time"], "characters": s["characters"],
-            "extras": s["extras"], "faces": s["faces"], "items": s["items"], "ref_items": ref_items, "scene_ref": scene_ref, "seconds": s["seconds"], "silence": s["silence"],
+            "extras": s["extras"], "faces": s["faces"], "ref_chars": ref_chars, "items": s["items"], "ref_items": ref_items, "scene_ref": scene_ref, "seconds": s["seconds"], "silence": s["silence"],
             "keyframe": kf, "motion": motion,
             **({"expression": s["expression"]} if s.get("expression") else {}),
             **({"video_model": s["model"]} if s.get("model_explicit") else {}),  # 镜头级选模型（阶段 5 的 compiler 用）
@@ -1771,13 +1878,13 @@ def item_card_prompt(style: str, it: dict, bible) -> str:
             f"，avoid: {si.get('negative', '')}")
 
 
-def scene_card_prompt(style: str, name: str, look: str, bible) -> str:
+def scene_card_prompt(style: str, name: str, look: str, bible, camera: str | None = None) -> str:
     """场景卡出图提示词（出卡和审片页共用）。"""
     import run as generator
     # 场景卡用卡片专用的前缀，光线和色调仍用分镜那套（空镜要的是场景自己的光，不是棚拍光）
     si = {**generator.STYLE_PRESETS.get(style, generator.STYLE_PRESETS["三渲二国风"]),
           "prefix": generator.card_style(style)["prefix"]}
-    camera = bible.scene_card_camera.get(name, "全景，平视，完整展示整个空间的布局、陈设和灯光")
+    camera = camera or bible.scene_card_camera.get(name, "全景，平视，完整展示整个空间的布局、陈设和灯光")
     return (f"{si['prefix']}，场景设定图，空镜，画面里没有任何人物和动物：{name}——{look}；"
             f"{camera}，{si['lighting']}，{si['palette']}；"
             f"{si.get('quality', '')}{'' if si.get('photoreal') else '，不是写实照片'}，画面中不要出现任何可读的文字"
@@ -1797,6 +1904,11 @@ def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
     ic = compilers.image_get(compilers.card_image_model(series_cfg=cfg))  # 卡片用系列默认的出图模型（第四轮任务 1）
     print(f"🖼️ 出图模型：{ic.label}")
     chars = [c for c in bible.chars.values() if not only or c["id"] in only]
+    fixed = [c for c in chars if c["id"] in bible.fixed_cards]
+    if fixed:
+        print("  这些是固定角色卡，不重新出：" + "、".join(f"{c['id']} {c['name']}" for c in fixed)
+              + "（要改先在圣经里去掉「固定角色卡」那一行里的 ID）")
+        chars = [c for c in chars if c["id"] not in bible.fixed_cards]
     for c in chars:  # 用户提供的参考图：出卡时以它为准
         ref = char_ref(series_dir, c["id"])
         if ref:
@@ -1837,7 +1949,9 @@ def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
                              **({"prompt": prompt or old["prompt"]} if prompt or old.get("prompt") else {})}
         man_path.write_text(json.dumps(man, ensure_ascii=False, indent=2), encoding="utf-8")
     # 场景卡：固定场景的空镜设定图，分镜时挂成参考图，让反复出现的家、店每镜布局和灯光一样
-    scenes = [(sid, n, bible.scenes[n]) for n, sid in bible.scene_ids.items() if not only or sid in only]
+    scenes = [(sid, n, bible.scenes[n], None) for n, sid in bible.scene_ids.items() if not only or sid in only]
+    scenes += [(r["id"], n, r["look"], r["camera"] or None) for n, r in bible.scene_reverse.items()
+               if not only or r["id"] in only]  # 反打卡（L14R）
     if scenes:
         scene_dir = series_dir / "scenes"
         scene_dir.mkdir(parents=True, exist_ok=True)
@@ -1845,11 +1959,11 @@ def cards(series_dir: pathlib.Path, only: list[str] | None) -> None:
         man = json.loads(man_path.read_text(encoding="utf-8")) if man_path.exists() else {}
         aspect = cfg.get("aspect", "portrait")
         print(f"\n🏠 场景卡（{len(scenes)} 个）...")
-        for sid, name, look in scenes:
+        for sid, name, look, cam in scenes:
             out = scene_dir / f"{sid}.png"
             prompt = None
             if not out.exists():
-                prompt = scene_card_prompt(style, name, look, bible)
+                prompt = scene_card_prompt(style, name, look, bible, cam)
                 rl.wait()
                 try:
                     ic.generate_to_file(client, prompt=prompt, out_path=out, size=ic.size_for(aspect))
