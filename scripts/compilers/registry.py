@@ -128,18 +128,33 @@ DEFAULT = "agnes"
 # model_id；max_refs：一次最多挂几张参考图（分镜按「角色 > 上一镜 > 构图格子 > 场景卡 > 道具卡」取前 max_refs 张）；
 # aspects / sizes：支持的画幅和对应出图尺寸；integrated；price：单价（None = 不估价）。
 IMAGE_MODELS: dict[str, dict] = {
+    # 2026-12-14 起默认：接口、参数、尺寸、价格和 2.1 一样，能力更强（wiki.agnes-ai.cn agnes-image-25-flash）
+    "agnes-image-25": {
+        "kind": "image", "label": "Agnes Image 2.5 Flash", "compiler": "agnes-image", "provider": "agnes",
+        "model_id": "agnes-image-2.5-flash",
+        "max_refs": 4, "aspects": ("portrait", "landscape"),
+        "sizes": {"portrait": "768x1344", "landscape": "1344x768", "square": "1024x1024"},
+        "integrated": True, "price": None, "note": "默认；和 2.1 同接口同价，按 Agnes 套餐，不单独估价",
+    },
+    # 键名沿用「agnes-image」：12-14 之前出的分镜图、卡片记录里写的都是它
     "agnes-image": {
         "kind": "image", "label": "Agnes Image 2.1 Flash", "compiler": "agnes-image", "provider": "agnes",
         "model_id": "agnes-image-2.1-flash",
         # 上限见 scripts/agnes_client.py generate_image：reference_images 最多 4 张
         "max_refs": 4, "aspects": ("portrait", "landscape"),
         "sizes": {"portrait": "768x1344", "landscape": "1344x768", "square": "1024x1024"},
-        "integrated": True, "price": None, "note": "现有流程，按 Agnes 套餐，不单独估价",
+        "integrated": True, "price": None, "note": "12-14 之前的默认，按 Agnes 套餐，不单独估价",
     },
 }
-DEFAULT_IMAGE = "agnes-image"
-IMAGE_ALIASES = {"agnes": "agnes-image", "agnes-image-2.1-flash": "agnes-image", "agnes-image-2.1": "agnes-image",
-                 "agnesimage": "agnes-image", "agnes image": "agnes-image"}
+DEFAULT_IMAGE = "agnes-image-25"
+LEGACY_IMAGE = "agnes-image"  # 旧记录没写出图模型 = 它出的（第四轮任务 1 之前只有 2.1）
+IMAGE_ALIASES = {"agnes": DEFAULT_IMAGE, "agnesimage": DEFAULT_IMAGE, "agnes image": DEFAULT_IMAGE,
+                 "agnes-image-2.5-flash": "agnes-image-25", "agnes-image-2.5": "agnes-image-25",
+                 "agnes image 2.5": "agnes-image-25", "agnes image 2.5 flash": "agnes-image-25",
+                 "agnesimage2.5flash": "agnes-image-25", "agnes-image-2-5": "agnes-image-25",
+                 "agnes-image-2.1-flash": "agnes-image", "agnes-image-2.1": "agnes-image",
+                 "agnes image 2.1": "agnes-image", "agnes image 2.1 flash": "agnes-image",
+                 "agnesimage2.1flash": "agnes-image", "agnes-image-21": "agnes-image"}
 
 # 圣经「视频模型」、镜头稿 model: 里的写法 → 注册表的键（键里不能有点：项目 ID、变体文件名只允许字母数字下划线连字符）
 ALIASES = {

@@ -111,13 +111,15 @@ def main(pid: str | None = None) -> int:
     st_real = R.stale_report(real, json.loads((real / "script.json").read_text(encoding="utf-8")), si)
     st_tmp = R.stale_report(dst, script, si)
     ok({k: st_real[k] for k in ("storyboard", "video", "soft")} == {k: st_tmp[k] for k in ("storyboard", "video", "soft")}
-       and not st_tmp["image_switched"], "临时副本的过期报告和原项目一致，没有「出图模型已切换」")
+       and set(st_tmp["image_switched"]) == set(st_real["image_switched"]),
+       f"临时副本的过期报告和原项目一致（「出图模型已切换」{len(st_tmp['image_switched'])} 镜，旧记录是 2.1、现在默认 2.5 时就会有）")
     same = all(C.storyboard_request(dst, s, si, script)["prompt"] == C.storyboard_request(real, s, si, script)["prompt"]
                for s in scenes)
     ok(same, "分镜提示词和原项目逐字一致")
     r = c.get(f"/api/projects/{pid}/image-models").get_json()
-    ok(r["project"] == "agnes-image" and all(s["effective"] == "agnes-image" and s["model"] == "" for s in r["shots"]),
-       f"项目和每镜都是 agnes-image（圣经 {r['bible']}，卡片 {r['card']}）")
+    r_bible = r["bible"]
+    ok(r["project"] == r_bible and all(s["effective"] == r_bible and s["model"] == "" for s in r["shots"]),
+       f"项目和每镜都跟圣经走：{r_bible}（卡片 {r['card']}）")
     lst = c.get("/api/image-models").get_json()["models"]
     vids = c.get("/api/video-models").get_json()["models"]
     ok(all(m["kind"] == "image" for m in lst) and all(m["kind"] == "video" for m in vids)
@@ -133,7 +135,8 @@ def main(pid: str | None = None) -> int:
     ok(r.get("ok") and set(r["changed"]) == {a, b}, f"{a}、{b} 切到假出图模型")
     script = json.loads((dst / "script.json").read_text(encoding="utf-8"))
     st = R.stale_report(dst, script, si)
-    ok(set(st["image_switched"]) == {a, b} and a not in st["storyboard"] and b not in st["storyboard"]
+    ok({a, b} <= set(st["image_switched"]) and set(st["image_switched"]) - {a, b} <= set(st_tmp["image_switched"])
+       and "假出图模型" in st["image_switched"][a] and a not in st["storyboard"] and b not in st["storyboard"]
        and a not in st["soft"]["storyboard"], f"只报「出图模型已切换」，不算过期：{st['image_switched'].get(a)}")
     ok({k: st[k] for k in ("video",)} == {k: st_tmp[k] for k in ("video",)}, "视频的过期状态不受影响")
     board = {x["id"]: x for x in c.get(f"/api/projects/{pid}/board").get_json()["rows"]}
@@ -201,8 +204,8 @@ def main(pid: str | None = None) -> int:
     R.generate_characters(R.AgnesClient(api_key="x"), {"characters": [{"id": "C98", "name": "测试二", "visual": "灰衣老人",
                                                                        "personality": ""}]},
                           "三渲二国风", cdir, R.Checkpoint(tmp / "cards2"), R.RateLimiter(rpm=10000))
-    ok(calls and all(x["model"] == "agnes-image-2.1-flash" for x in calls), "角色卡不指定时用默认 agnes-image（不跟每镜走）")
-    ok(compilers.card_image_model(dst) == "agnes-image", "卡片出图模型 = 系列圣经的（这里是默认 agnes-image），不受每镜设置影响")
+    ok(calls and all(x["model"] == registry.IMAGE_MODELS[registry.DEFAULT_IMAGE]["model_id"] for x in calls), f"角色卡不指定时用默认 {registry.DEFAULT_IMAGE}（不跟每镜走）")
+    ok(compilers.card_image_model(dst) == r_bible, f"卡片出图模型 = 系列圣经的（这里是 {r_bible}），不受每镜设置影响")
 
     # ---- 5. 项目级、评价、圣经、系列层 ----
     print("5. 项目级、评价、圣经、系列层")
@@ -214,7 +217,7 @@ def main(pid: str | None = None) -> int:
        f"项目切到假模型：其余 {len(others)} 镜都报「已切换」，没有新的硬过期")
     r = c.put(f"/api/projects/{pid}/image-model", json={"model": ""}).get_json()
     mj = json.loads((dst / "meta.json").read_text(encoding="utf-8"))
-    ok(r["project"] == "agnes-image" and not mj.get("image_model_web"), "恢复圣经设置")
+    ok(r["project"] == r_bible and not mj.get("image_model_web"), f"恢复圣经设置（{r_bible}）")
     r = c.put(f"/api/projects/{pid}/image-model", json={"model": "不存在的模型"})
     ok(r.status_code == 400, "不认识的出图模型被拒")
     c.put(f"/api/projects/{pid}/scenes/image-model", json={"sids": [a], "model": ""})
@@ -230,9 +233,11 @@ def main(pid: str | None = None) -> int:
     txt = "| 参数 | 值 |\n|---|---|\n| 剧名 | 测试 |\n| 视频模型 | seedance |"
     t2 = S.set_param_text(txt, "出图模型", "agnes-image")
     ok(S.parse_params(t2).get("image_model") == "agnes-image" and S.parse_params(txt).get("image_model") is None
-       and S.parse_params(txt.replace("seedance |", "seedance |\n| 出图模型 | Agnes |")).get("image_model") == "agnes-image",
-       "圣经「出图模型」：能写回、能读（写 Agnes 也认）")
-    ok(S.CFG_DEFAULTS.get("image_model") == "agnes-image", "圣经没写「出图模型」时默认 agnes-image")
+       and S.parse_params(txt.replace("seedance |", "seedance |\n| 出图模型 | Agnes |")).get("image_model") == registry.DEFAULT_IMAGE
+       and S.parse_params(txt.replace("seedance |", "seedance |\n| 出图模型 | agnes-image-2.1-flash |")).get("image_model") == "agnes-image",
+       "圣经「出图模型」：能写回、能读（写 Agnes 认成默认，写 2.1 的模型 ID 认成 2.1）")
+    ok(S.CFG_DEFAULTS.get("image_model") == registry.DEFAULT_IMAGE == "agnes-image-25", "圣经没写「出图模型」时默认 agnes-image-25（2.5 Flash）")
+    ok(R.recorded_image_model({}) == ("agnes-image", "agnes-image-2.1-flash"), "没写出图模型的旧分镜记录算 2.1 出的")
     old = {"episode_md": "x", "style": "s", "video_model": "agnes", "items": {}, "chars": {}, "scenes": {}}
     ok(old.get("image_model", "agnes-image") == "agnes-image", "系列层依赖：旧记录没有出图模型一项，按 agnes-image 比，不误报")
     for sd in sorted(x for x in (ROOT / "output").iterdir() if x.is_dir() and any(x.glob("*设定圣经.md"))):

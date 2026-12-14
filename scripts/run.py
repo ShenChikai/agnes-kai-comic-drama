@@ -992,9 +992,9 @@ def recorded_video_model(project_dir: pathlib.Path, sid: str) -> str | None:
 
 
 def recorded_image_model(info: dict) -> tuple[str, str]:
-    """已出分镜图是哪个出图模型出的：(注册表的键, 模型 ID)。旧记录没写 = agnes-image（第四轮任务 1 之前只有它）。"""
+    """已出分镜图是哪个出图模型出的：(注册表的键, 模型 ID)。旧记录没写 = agnes-image（2.1 Flash，第四轮任务 1 之前只有它）。"""
     from compilers import registry
-    key = registry.image_normalize((info or {}).get("image_model")) or registry.DEFAULT_IMAGE
+    key = registry.image_normalize((info or {}).get("image_model")) or registry.LEGACY_IMAGE
     return key, (info or {}).get("image_model_id") or registry.IMAGE_MODELS[key]["model_id"]
 
 

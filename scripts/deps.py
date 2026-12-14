@@ -154,11 +154,16 @@ def legacy_reason(old_prompt: str, new_prompt: str, scene: dict, style_info: dic
 DEPS_FILE = "series_deps.json"
 
 
+def _default_image() -> str:
+    from compilers import registry
+    return registry.DEFAULT_IMAGE
+
+
 def episode_deps(e, script: dict) -> dict:
     """一集项目依赖的圣经条目（按角色、道具、场景分节）和镜头稿本身的哈希。和 series.build_script 用到的字段一致。"""
     b = e.bible
     out = {"episode_md": h(e.path.read_text(encoding="utf-8")), "style": e.cfg.get("style", ""),
-           "video_model": e.cfg.get("video_model", "agnes"), "image_model": e.cfg.get("image_model", "agnes-image"),
+           "video_model": e.cfg.get("video_model", "agnes"), "image_model": e.cfg.get("image_model") or _default_image(),
            "items": {}, "chars": {}, "scenes": {}}
     for c in script.get("characters", []):
         cid = c["id"]

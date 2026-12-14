@@ -1856,7 +1856,7 @@ function renderModelBar() {
   const bible = (VM.models.find(m => m.key === VM.proj.bible) || {}).label || VM.proj.bible;
   const cur = VM.models.find(m => m.key === VM.proj.project) || {};
   // 出图模型（第四轮任务 1）：和视频模型并排，各自只列自己那一类
-  const ip = VM.iproj || { project: 'agnes-image', bible: 'agnes-image', shots: [] };
+  const ip = VM.iproj || { project: 'agnes-image-25', bible: 'agnes-image-25', shots: [] };
   const iopts = VM.imodels.map(m => `<option value="${m.key}" ${ip.project === m.key ? 'selected' : ''}>${esc(imLabel(m))}</option>`).join('');
   const ibible = (VM.imodels.find(m => m.key === ip.bible) || {}).label || ip.bible;
   const icur = VM.imodels.find(m => m.key === ip.project) || {};
@@ -1891,7 +1891,7 @@ function renderShotModel(sid) {
   const by = s.video_by && s.video_by !== s.effective
     ? `<span style="color:#a371f7" title="切模型不让已出的视频过期，要不要重出你定">现有视频是 ${esc((VM.models.find(m => m.key === s.video_by) || {}).label || s.video_by)} 出的</span>` : '';
   // 出图模型（第四轮任务 1）
-  const is = ((VM.iproj || {}).shots || []).find(x => x.id === sid) || { model: '', effective: 'agnes-image' };
+  const is = ((VM.iproj || {}).shots || []).find(x => x.id === sid) || { model: '', effective: 'agnes-image-25' };
   const ieff = VM.imodels.find(m => m.key === is.effective) || { label: is.effective };
   const iopt = (val, txt) => `<option value="${val}" ${is.model === val ? 'selected' : ''}>${esc(txt)}</option>`;
   const iby = is.image_by && is.image_by !== is.effective

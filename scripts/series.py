@@ -219,7 +219,7 @@ PARAM_KEYS = {"剧名": "title", "项目前缀": "project_prefix", "画风": "st
 REQUIRED_PARAMS = ["剧名", "项目前缀", "画风", "OS角色"]
 CFG_DEFAULTS = {"genre": "仙侠", "aspect": "portrait", "os_only": [], "profanity": [], "banned_words": [],
                 "profanity_per_volume": 3, "episodes_per_volume": 15, "kind": "serial",
-                "video_model": "agnes", "image_model": "agnes-image"}
+                "video_model": "agnes", "image_model": VR.DEFAULT_IMAGE}
 KINDS = {"连续剧": "serial", "单元剧": "anthology"}
 
 

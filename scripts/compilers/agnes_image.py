@@ -139,7 +139,7 @@ class AgnesImageCompiler:
     """出图编译器：分镜提示词、参考图名额、出图尺寸、出图调用。以后接别的出图模型照这个接口写一个类，在注册表加一项。"""
     kind = "image"
 
-    def __init__(self, key: str = "agnes-image"):
+    def __init__(self, key: str = registry.DEFAULT_IMAGE):
         self.key = key
         self.spec = registry.IMAGE_MODELS[key]
         self.max_refs = int(self.spec["max_refs"])
